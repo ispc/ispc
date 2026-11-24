@@ -19,7 +19,7 @@ declare <4 x i32> @__pseudo_gather_base_offsets32_i32(ptr, i32, <4 x i32>, <4 x 
 declare <4 x float> @__pseudo_gather_base_offsets64_float(ptr, i32, <4 x i64>, <4 x i32>)
 declare <4 x float> @__pseudo_gather_factored_base_offsets64_float(ptr, <4 x i64>, i32, <4 x i64>, <4 x i32>)
 declare <4 x float> @__pseudo_gather_factored_base_offsets32_float(ptr, <4 x i32>, i32, <4 x i32>, <4 x i32>)
-declare <4 x float> @__pseudo_gather64_float(<4 x i64>, <4 x i32>)
+declare <4 x float> @__pseudo_gather_float(<4 x ptr>, <4 x i32>)
 declare void @__pseudo_scatter_base_offsets64_i8(ptr, i32, <4 x i64>, <4 x i8>, <4 x i32>)
 
 ; 32-bit offsets on a 64-bit target: the lowering extends them, the index
@@ -246,9 +246,9 @@ define <4 x float> @variable_scale(ptr %base, i32 %scale, <4 x i32> %mask) {
 ; CHECK: mask: <4 x i32> <i32 -1, i32 -1, i32 0, i32 0> (mixed)
 ; CHECK-NEXT: source: unknown
 ; CHECK-NEXT: common base: unknown
-; CHECK-NEXT: lane pattern of addresses: linear, stride 4, all lanes; lane 0 defined
+; CHECK:      lane pattern of addresses: linear, stride 4, all lanes; lane 0 defined
 define <4 x float> @constant_addresses(<4 x i32> %mask) {
-  %v = call <4 x float> @__pseudo_gather64_float(<4 x i64> <i64 4096, i64 4100, i64 4104, i64 4108>, <4 x i32> <i32 -1, i32 -1, i32 0, i32 0>)
+  %v = call <4 x float> @__pseudo_gather_float(<4 x ptr> inttoptr (<4 x i64> <i64 4096, i64 4100, i64 4104, i64 4108> to <4 x ptr>), <4 x i32> <i32 -1, i32 -1, i32 0, i32 0>)
   ret <4 x float> %v
 }
 
@@ -258,13 +258,14 @@ define <4 x float> @constant_addresses(<4 x i32> %mask) {
 ; CHECK: common base: i64 %b (ptrtoint)
 ; CHECK-NEXT: offsets: 0 + <4 x i64> <i64 0, i64 4, i64 8, i64 12>
 ; CHECK-NEXT: provenance: unknown
-; CHECK-NEXT: lane pattern of addresses: unknown; lane 0 not known defined
+; CHECK:      lane pattern of addresses: unknown; lane 0 not known defined
 define <4 x float> @linear_but_not_proven(ptr %base, <4 x i64> %u, <4 x i32> %mask) {
   %b = ptrtoint ptr %base to i64
   %s = insertelement <4 x i64> poison, i64 %b, i32 0
   %bases = shufflevector <4 x i64> %s, <4 x i64> poison, <4 x i32> zeroinitializer
   %addresses = add <4 x i64> %bases, <i64 0, i64 4, i64 8, i64 12>
-  %v = call <4 x float> @__pseudo_gather64_float(<4 x i64> %addresses, <4 x i32> %mask)
+  %addresses.ptrs = inttoptr <4 x i64> %addresses to <4 x ptr>
+  %v = call <4 x float> @__pseudo_gather_float(<4 x ptr> %addresses.ptrs, <4 x i32> %mask)
   ret <4 x float> %v
 }
 
@@ -281,5 +282,6 @@ define <4 x float> @linear_but_not_proven(ptr %base, <4 x i64> %u, <4 x i32> %ma
 ; IR-NEXT: %s = insertelement <4 x i64> poison, i64 %b, i32 0
 ; IR-NEXT: %bases = shufflevector <4 x i64> %s, <4 x i64> poison, <4 x i32> zeroinitializer
 ; IR-NEXT: %addresses = add <4 x i64> %bases, <i64 0, i64 4, i64 8, i64 12>
-; IR-NEXT: %v = call <4 x float> @__pseudo_gather64_float(<4 x i64> %addresses, <4 x i32> %mask)
+; IR-NEXT: %addresses.ptrs = inttoptr <4 x i64> %addresses to <4 x ptr>
+; IR-NEXT: %v = call <4 x float> @__pseudo_gather_float(<4 x ptr> %addresses.ptrs, <4 x i32> %mask)
 ; IR-NEXT: ret <4 x float> %v

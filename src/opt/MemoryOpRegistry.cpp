@@ -112,6 +112,12 @@ bool lIsIntVector(llvm::Type *t, unsigned lanes, unsigned bits) {
            (bits == 0 || vt->getElementType()->getIntegerBitWidth() == bits);
 }
 
+/** A fixed vector of lanes pointers. */
+bool lIsPointerVector(llvm::Type *t, unsigned lanes) {
+    llvm::FixedVectorType *vt = llvm::dyn_cast<llvm::FixedVectorType>(t);
+    return vt != nullptr && vt->getNumElements() == lanes && vt->getElementType()->isPointerTy();
+}
+
 /** A fixed vector of lanes elements of type elem. */
 bool lIsElementVector(llvm::Type *t, unsigned lanes, llvm::Type *elem) {
     llvm::FixedVectorType *vt = llvm::dyn_cast<llvm::FixedVectorType>(t);
@@ -134,13 +140,11 @@ struct Registry {
         // initialization.
         const Family families[] = {
             // Pseudo gathers and scatters, emitted by the frontend and
-            // ImproveMemoryOps.
-            {{MemoryOpKind::Gather, MemoryOpForm::General, MemoryOpFlavor::Pseudo, 32},
-             {__pseudo_gather32_i8, __pseudo_gather32_i16, __pseudo_gather32_half, __pseudo_gather32_i32,
-              __pseudo_gather32_float, __pseudo_gather32_i64, __pseudo_gather32_double}},
-            {{MemoryOpKind::Gather, MemoryOpForm::General, MemoryOpFlavor::Pseudo, 64},
-             {__pseudo_gather64_i8, __pseudo_gather64_i16, __pseudo_gather64_half, __pseudo_gather64_i32,
-              __pseudo_gather64_float, __pseudo_gather64_i64, __pseudo_gather64_double}},
+            // ImproveMemoryOps. The general ones take a vector of pointers
+            // (offsetBits 0).
+            {{MemoryOpKind::Gather, MemoryOpForm::General, MemoryOpFlavor::Pseudo, 0},
+             {__pseudo_gather_i8, __pseudo_gather_i16, __pseudo_gather_half, __pseudo_gather_i32, __pseudo_gather_float,
+              __pseudo_gather_i64, __pseudo_gather_double}},
             {{MemoryOpKind::Gather, MemoryOpForm::BaseOffsets, MemoryOpFlavor::Pseudo, 32},
              {__pseudo_gather_base_offsets32_i8, __pseudo_gather_base_offsets32_i16,
               __pseudo_gather_base_offsets32_half, __pseudo_gather_base_offsets32_i32,
@@ -161,12 +165,9 @@ struct Registry {
               __pseudo_gather_factored_base_offsets64_half, __pseudo_gather_factored_base_offsets64_i32,
               __pseudo_gather_factored_base_offsets64_float, __pseudo_gather_factored_base_offsets64_i64,
               __pseudo_gather_factored_base_offsets64_double}},
-            {{MemoryOpKind::Scatter, MemoryOpForm::General, MemoryOpFlavor::Pseudo, 32},
-             {__pseudo_scatter32_i8, __pseudo_scatter32_i16, __pseudo_scatter32_half, __pseudo_scatter32_i32,
-              __pseudo_scatter32_float, __pseudo_scatter32_i64, __pseudo_scatter32_double}},
-            {{MemoryOpKind::Scatter, MemoryOpForm::General, MemoryOpFlavor::Pseudo, 64},
-             {__pseudo_scatter64_i8, __pseudo_scatter64_i16, __pseudo_scatter64_half, __pseudo_scatter64_i32,
-              __pseudo_scatter64_float, __pseudo_scatter64_i64, __pseudo_scatter64_double}},
+            {{MemoryOpKind::Scatter, MemoryOpForm::General, MemoryOpFlavor::Pseudo, 0},
+             {__pseudo_scatter_i8, __pseudo_scatter_i16, __pseudo_scatter_half, __pseudo_scatter_i32,
+              __pseudo_scatter_float, __pseudo_scatter_i64, __pseudo_scatter_double}},
             {{MemoryOpKind::Scatter, MemoryOpForm::BaseOffsets, MemoryOpFlavor::Pseudo, 32},
              {__pseudo_scatter_base_offsets32_i8, __pseudo_scatter_base_offsets32_i16,
               __pseudo_scatter_base_offsets32_half, __pseudo_scatter_base_offsets32_i32,
@@ -263,8 +264,8 @@ struct Registry {
               __masked_store_blend_float, __masked_store_blend_i64, __masked_store_blend_double}},
         };
 
-        // Prefetches take i64 addresses on every target (stdlib.ispc casts
-        // the pointer to int64) and have no element type.
+        // Prefetches have no element type. The pseudo prefetches take a
+        // vector of pointers, their lowerings i64 addresses on every target.
         const PrefetchInfo prefetches[] = {
             {MemoryOpFlavor::Pseudo, PrefetchHint::Read1, __pseudo_prefetch_read_varying_1},
             {MemoryOpFlavor::Pseudo, PrefetchHint::Read2, __pseudo_prefetch_read_varying_2},
@@ -302,7 +303,7 @@ struct Registry {
             key.kind = MemoryOpKind::Prefetch;
             key.form = MemoryOpForm::General;
             key.flavor = p.flavor;
-            key.offsetBits = 64;
+            key.offsetBits = p.flavor == MemoryOpFlavor::Pseudo ? 0 : 64;
             key.hint = p.hint;
             ops.push_back({p.name, key, lLayout(key.kind, key.form)});
         }
@@ -369,7 +370,11 @@ bool HasMemoryOpSignature(const MemoryOp &op, llvm::FunctionType *type) {
     if (lanes > ISPC_MAX_NVEC) {
         return false;
     }
-    if (layout.addresses >= 0 && !lIsIntVector(param(layout.addresses), lanes, op.offsetBits())) {
+    if (layout.addresses >= 0 && op.offsetBits() == 0 && !lIsPointerVector(param(layout.addresses), lanes)) {
+        return false;
+    }
+    if (layout.addresses >= 0 && op.offsetBits() != 0 &&
+        !lIsIntVector(param(layout.addresses), lanes, op.offsetBits())) {
         return false;
     }
     if (layout.base >= 0 && !param(layout.base)->isPointerTy()) {

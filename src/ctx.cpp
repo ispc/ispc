@@ -2972,6 +2972,25 @@ void FunctionEmitContext::sliceSlots(llvm::Value *ptr, const PointerType *sliceP
     *offsetSlots = VaryingByteGEP(ptr, llvm::ConstantVector::get(offsetLanes), "slice_offset_slots");
 }
 
+/** The vector of pointers ptrs as the pointer operand of a pseudo gather or
+    scatter of type type, which takes only the addresses: in its address
+    space, with an addrspacecast if it is in another one. On Xe the pointers
+    keep their integers, as a varying pointer did as a vector of integers: a
+    cast of a generic pointer to the private space of the operand would say
+    that it points to private memory, while it may point to global memory. */
+static llvm::Value *lCastToAddressSpaceOf(FunctionEmitContext *ctx, llvm::Value *ptrs, llvm::Type *type) {
+    if (ptrs == nullptr || ptrs->getType() == type) {
+        return ptrs;
+    }
+    if (g->target->isXeTarget()) {
+        llvm::Type *intType = g->target->getDataLayout()->getIntPtrType(ptrs->getType());
+        llvm::Value *address =
+            ctx->CastInst(llvm::Instruction::PtrToInt, ptrs, intType, llvm::Twine(ptrs->getName()) + "_ptr2int");
+        return ctx->CastInst(llvm::Instruction::IntToPtr, address, type, llvm::Twine(ptrs->getName()) + "_cast");
+    }
+    return ctx->CastInst(llvm::Instruction::AddrSpaceCast, ptrs, type, llvm::Twine(ptrs->getName()) + "_cast");
+}
+
 llvm::Value *FunctionEmitContext::gather(llvm::Value *ptr, const PointerType *ptrType, llvm::Value *mask,
                                          const llvm::Twine &name) {
     // We should have a varying pointer if we get here...
@@ -3045,26 +3064,26 @@ llvm::Value *FunctionEmitContext::gather(llvm::Value *ptr, const PointerType *pt
     }
     const char *funcName = nullptr;
     if (pt != nullptr) {
-        funcName = g->target->is32Bit() ? builtin::__pseudo_gather32_i32 : builtin::__pseudo_gather64_i64;
+        funcName = g->target->is32Bit() ? builtin::__pseudo_gather_i32 : builtin::__pseudo_gather_i64;
     }
     // bool type is stored as i8.
     else if (returnType->IsBoolType()) {
-        funcName = g->target->is32Bit() ? builtin::__pseudo_gather32_i8 : builtin::__pseudo_gather64_i8;
+        funcName = builtin::__pseudo_gather_i8;
     } else if (llvmReturnType == LLVMTypes::DoubleVectorType) {
-        funcName = g->target->is32Bit() ? builtin::__pseudo_gather32_double : builtin::__pseudo_gather64_double;
+        funcName = builtin::__pseudo_gather_double;
     } else if (llvmReturnType == LLVMTypes::Int64VectorType) {
-        funcName = g->target->is32Bit() ? builtin::__pseudo_gather32_i64 : builtin::__pseudo_gather64_i64;
+        funcName = builtin::__pseudo_gather_i64;
     } else if (llvmReturnType == LLVMTypes::FloatVectorType) {
-        funcName = g->target->is32Bit() ? builtin::__pseudo_gather32_float : builtin::__pseudo_gather64_float;
+        funcName = builtin::__pseudo_gather_float;
     } else if (llvmReturnType == LLVMTypes::Float16VectorType) {
-        funcName = g->target->is32Bit() ? builtin::__pseudo_gather32_half : builtin::__pseudo_gather64_half;
+        funcName = builtin::__pseudo_gather_half;
     } else if (llvmReturnType == LLVMTypes::Int32VectorType) {
-        funcName = g->target->is32Bit() ? builtin::__pseudo_gather32_i32 : builtin::__pseudo_gather64_i32;
+        funcName = builtin::__pseudo_gather_i32;
     } else if (llvmReturnType == LLVMTypes::Int16VectorType) {
-        funcName = g->target->is32Bit() ? builtin::__pseudo_gather32_i16 : builtin::__pseudo_gather64_i16;
+        funcName = builtin::__pseudo_gather_i16;
     } else {
         AssertPos(currentPos, llvmReturnType == LLVMTypes::Int8VectorType);
-        funcName = g->target->is32Bit() ? builtin::__pseudo_gather32_i8 : builtin::__pseudo_gather64_i8;
+        funcName = builtin::__pseudo_gather_i8;
     }
 
     llvm::Function *gatherFunc = m->module->getFunction(funcName);
@@ -3077,8 +3096,9 @@ llvm::Value *FunctionEmitContext::gather(llvm::Value *ptr, const PointerType *pt
     }
 #endif
 
-    // The pseudo gathers take the addresses as integers.
-    llvm::Value *gatherCall = CallInst(gatherFunc, nullptr, PtrToIntInst(ptr), mask, name);
+    // The pseudo gathers take pointers of one address space.
+    ptr = lCastToAddressSpaceOf(this, ptr, gatherFunc->getFunctionType()->getParamType(0));
+    llvm::Value *gatherCall = CallInst(gatherFunc, nullptr, ptr, mask, name);
     addMemoryAccessId(gatherCall);
 
     // Add metadata about the source file location so that the
@@ -3487,23 +3507,23 @@ void FunctionEmitContext::scatter(llvm::Value *value, llvm::Value *ptr, const Ty
     }
     const char *funcName = nullptr;
     if (pt != nullptr) {
-        funcName = g->target->is32Bit() ? builtin::__pseudo_scatter32_i32 : builtin::__pseudo_scatter64_i64;
+        funcName = g->target->is32Bit() ? builtin::__pseudo_scatter_i32 : builtin::__pseudo_scatter_i64;
         // Pointers are scattered as integers.
         value = PtrToIntInst(value);
     } else if (llvmStorageType == LLVMTypes::DoubleVectorType) {
-        funcName = g->target->is32Bit() ? builtin::__pseudo_scatter32_double : builtin::__pseudo_scatter64_double;
+        funcName = builtin::__pseudo_scatter_double;
     } else if (llvmStorageType == LLVMTypes::Int64VectorType) {
-        funcName = g->target->is32Bit() ? builtin::__pseudo_scatter32_i64 : builtin::__pseudo_scatter64_i64;
+        funcName = builtin::__pseudo_scatter_i64;
     } else if (llvmStorageType == LLVMTypes::FloatVectorType) {
-        funcName = g->target->is32Bit() ? builtin::__pseudo_scatter32_float : builtin::__pseudo_scatter64_float;
+        funcName = builtin::__pseudo_scatter_float;
     } else if (llvmStorageType == LLVMTypes::Float16VectorType) {
-        funcName = g->target->is32Bit() ? builtin::__pseudo_scatter32_half : builtin::__pseudo_scatter64_half;
+        funcName = builtin::__pseudo_scatter_half;
     } else if (llvmStorageType == LLVMTypes::Int32VectorType) {
-        funcName = g->target->is32Bit() ? builtin::__pseudo_scatter32_i32 : builtin::__pseudo_scatter64_i32;
+        funcName = builtin::__pseudo_scatter_i32;
     } else if (llvmStorageType == LLVMTypes::Int16VectorType) {
-        funcName = g->target->is32Bit() ? builtin::__pseudo_scatter32_i16 : builtin::__pseudo_scatter64_i16;
+        funcName = builtin::__pseudo_scatter_i16;
     } else if (llvmStorageType == LLVMTypes::Int8VectorType) {
-        funcName = g->target->is32Bit() ? builtin::__pseudo_scatter32_i8 : builtin::__pseudo_scatter64_i8;
+        funcName = builtin::__pseudo_scatter_i8;
     }
 
     llvm::Function *scatterFunc = m->module->getFunction(funcName);
@@ -3517,9 +3537,8 @@ void FunctionEmitContext::scatter(llvm::Value *value, llvm::Value *ptr, const Ty
         mask = XeSimdCFPredicate(mask);
     }
 #endif
-    // The pseudo scatters take the addresses as integers.
     std::vector<llvm::Value *> args;
-    args.push_back(PtrToIntInst(ptr));
+    args.push_back(lCastToAddressSpaceOf(this, ptr, scatterFunc->getFunctionType()->getParamType(0)));
     args.push_back(value);
     args.push_back(mask);
     llvm::Value *inst = CallInst(scatterFunc, nullptr, args);
@@ -3875,7 +3894,12 @@ llvm::Value *FunctionEmitContext::CallInst(llvm::Value *func, const FunctionType
     // passed arguments if needed
     if (g->target->isXeTarget() && funcType) {
 #ifdef ISPC_XE_ENABLED
-        llvm::FunctionType *llvmFuncType = funcType->LLVMFunctionType(g->ctx, disableMask);
+        // The signature of a known function as it was declared: the pseudo
+        // memory operations keep vectors of pointers
+        // (FunctionType::CreateLLVMFunction()).
+        llvm::Function *callee = llvm::dyn_cast<llvm::Function>(func);
+        llvm::FunctionType *llvmFuncType =
+            callee != nullptr ? callee->getFunctionType() : funcType->LLVMFunctionType(g->ctx, disableMask);
         Assert(args.size() <= llvmFuncType->getFunctionNumParams());
         for (size_t i = 0; i < args.size(); i++) {
             llvm::Value *adrCast = args[i];

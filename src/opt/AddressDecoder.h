@@ -75,6 +75,12 @@ struct AddressTerm {
         operand and narrow equals it. */
     enum class Extension : uint8_t { None, Sign, Zero, ZeroNonNeg } extension = Extension::None;
     llvm::Value *narrow = nullptr;
+    /** The width of the extended value: index == ext(trunc(narrow, narrowBits))
+        * narrowScale. It is the width of narrow, or less for an extension that
+        InstCombine spelled with shifts or a mask at the index width, like
+        ashr (shl %x, 32), 30, which is sext(trunc %x to i32) * 4. */
+    unsigned narrowBits = 0;
+    llvm::APInt narrowScale;
     /** Bytes per unit of the index, at the index width: the stride of the
         GEP's indexed type, times the constant of a mul or shl at the index
         width that the decoder looked through. */
@@ -140,9 +146,9 @@ struct AddressDecode {
     are a valid refinement. */
 std::optional<AddressDecode> DecodeVaryingAddress(llvm::Value *ptrs, const llvm::DataLayout &DL);
 
-/** The vector of pointers that the integer addresses of a General access
-    were converted from: a ptrtoint to the pointer width, from an address
-    space that is the same memory as the default one; nullptr otherwise. */
+/** The addresses of a General access if they are a vector of pointers in an
+    address space that is the same memory as the default one; nullptr
+    otherwise. */
 llvm::Value *GetPointerAddresses(llvm::Value *addresses, const llvm::DataLayout &DL);
 
 } // namespace ispc

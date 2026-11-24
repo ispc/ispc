@@ -1156,17 +1156,21 @@ class FunctionType : public Type {
     /** This method returns std::vector of LLVM types of function arguments.
         The \c disableMask parameter indicates whether the mask parameter should be
         included to the list of arguments types. */
-    std::vector<llvm::Type *> LLVMFunctionArgTypes(llvm::LLVMContext *ctx, bool disableMask = false) const;
+    std::vector<llvm::Type *> LLVMFunctionArgTypes(llvm::LLVMContext *ctx, bool disableMask = false,
+                                                   bool xePointersAsIntegers = true) const;
 
     /** This method returns the LLVM FunctionType that corresponds to this
         function type.  The \c disableMask parameter indicates whether the
         llvm::FunctionType should have the trailing mask parameter, if
         present, removed from the return function signature. */
-    llvm::FunctionType *LLVMFunctionType(llvm::LLVMContext *ctx, bool disableMask = false) const;
+    llvm::FunctionType *LLVMFunctionType(llvm::LLVMContext *ctx, bool disableMask = false,
+                                         bool xePointersAsIntegers = true) const;
 
     /** This method creates LLVM Function that corresponds to this function type with provided name.
         The \c disableMask parameter indicates whether the llvm::FunctionType should have the trailing mask parameter,
-       if present, removed from the return function signature. */
+       if present, removed from the return function signature. On Xe, varying pointers are passed and returned as
+       integers (LLVMFunctionArgTypes()), except by the pseudo memory operations, which take vectors of pointers
+       and are replaced before code generation. */
     llvm::Function *CreateLLVMFunction(const std::string &name, llvm::LLVMContext *ctx, bool disableMask = false) const;
 
     /* This method returns appropriate llvm::CallingConv for the function*/

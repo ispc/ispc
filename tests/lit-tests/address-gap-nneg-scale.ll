@@ -8,7 +8,7 @@
 ; REQUIRES: X86_ENABLED
 ; XFAIL: *
 
-declare <8 x float> @__pseudo_gather64_float(<8 x i64>, <8 x i32>)
+declare <8 x float> @__pseudo_gather_float(<8 x ptr>, <8 x i32>)
 declare <8 x float> @__pseudo_gather_base_offsets64_float(ptr, i32, <8 x i64>, <8 x i32>)
 declare <8 x float> @__pseudo_gather_base_offsets32_float(ptr, i32, <8 x i32>, <8 x i32>)
 declare <8 x float> @__masked_load_float(ptr, <8 x i32>)
@@ -27,6 +27,7 @@ define <8 x float> @nneg_product(ptr %base, <8 x i32> %x, <8 x i32> %mask) {
   %scaled = mul <8 x i32> %x, <i32 4, i32 4, i32 4, i32 4, i32 4, i32 4, i32 4, i32 4>
   %off = zext nneg <8 x i32> %scaled to <8 x i64>
   %addresses = add <8 x i64> %bases, %off
-  %v = call <8 x float> @__pseudo_gather64_float(<8 x i64> %addresses, <8 x i32> %mask)
+  %addresses.ptrs = inttoptr <8 x i64> %addresses to <8 x ptr>
+  %v = call <8 x float> @__pseudo_gather_float(<8 x ptr> %addresses.ptrs, <8 x i32> %mask)
   ret <8 x float> %v
 }

@@ -192,9 +192,27 @@ static bool lReplacePseudoGS(llvm::CallInst *callInst) {
     bool gotPosition = LLVMGetSourcePosFromMetadata(callInst, &pos);
 
     llvm::Module *M = callInst->getModule();
+    // The general pseudo forms take a vector of pointers, their lowerings
+    // integers: of the pointer width for gathers and scatters, of 64 bits
+    // for prefetches.
+    llvm::Value *ints = nullptr;
+    if (op->form() == MemoryOpForm::General && op->offsetBits() == 0) {
+        llvm::Value *ptrs = callInst->getArgOperand(op->layout.addresses);
+        const llvm::DataLayout &DL = M->getDataLayout();
+        unsigned bits = isPrefetch ? 64 : DL.getPointerSizeInBits(ptrs->getType()->getPointerAddressSpace());
+        lowered.offsetBits = bits;
+        llvm::Type *intType =
+            llvm::FixedVectorType::get(llvm::IntegerType::get(M->getContext(), bits),
+                                       llvm::cast<llvm::FixedVectorType>(ptrs->getType())->getNumElements());
+        ints = new llvm::PtrToIntInst(ptrs, intType, llvm::Twine(ptrs->getName()) + "_ptr2int",
+                                      ISPC_INSERTION_POINT_INSTRUCTION(callInst));
+    }
     llvm::Function *target = GetMemoryOpFunction(M, lowered);
     Assert(target != nullptr);
     callInst->setCalledFunction(target);
+    if (ints != nullptr) {
+        callInst->setArgOperand(op->layout.addresses, ints);
+    }
     // Check for alloca and if not alloca - generate __gather and change arguments
     if (gotPosition && (g->target->getVectorWidth() > 1) && (g->opt.level > 0)) {
         if (isGather) {

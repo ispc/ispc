@@ -511,6 +511,8 @@ list(APPEND OPT_SOURCES
     src/opt/LowerVaryingGEPs.cpp
     src/opt/LowerVaryingGEPs.h
     src/opt/LowerAMXBuiltinsPass.h
+    src/opt/LowerPointerVectors.cpp
+    src/opt/LowerPointerVectors.h
     src/opt/MangleOpenCLBuiltins.cpp
     src/opt/MangleOpenCLBuiltins.h
     src/opt/MemoryAccess.cpp

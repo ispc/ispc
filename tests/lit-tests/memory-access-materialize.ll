@@ -12,10 +12,9 @@
 
 @table = global [16 x float] zeroinitializer
 
-declare <4 x float> @__pseudo_gather64_float(<4 x i64>, <4 x i32>)
-declare void @__pseudo_scatter64_float(<4 x i64>, <4 x float>, <4 x i32>)
-declare <4 x i32> @__pseudo_gather64_i32(<4 x i64>, <4 x i32>)
-declare <4 x i32> @__pseudo_gather32_i32(<4 x i32>, <4 x i32>)
+declare <4 x float> @__pseudo_gather_float(<4 x ptr>, <4 x i32>)
+declare void @__pseudo_scatter_float(<4 x ptr>, <4 x float>, <4 x i32>)
+declare <4 x i32> @__pseudo_gather_i32(<4 x ptr>, <4 x i32>)
 declare <4 x float> @__masked_load_float(ptr, <4 x i32>)
 declare <4 x i32> @__masked_load_i32(ptr, <4 x i32>)
 declare void @__pseudo_masked_store_float(ptr, <4 x float>, <4 x i32>)
@@ -37,6 +36,7 @@ declare <4 x i32> @__pseudo_gather_base_offsets32_i32(ptr, i32, <4 x i32>, <4 x 
 ; offsets directly.
 ; CHECK-LABEL: define <4 x float> @insert_chain(
 ; CHECK:      %addresses = add <4 x i64> %v3, %offsets
+; CHECK-NEXT:      %addresses.ptrs = inttoptr {{.*}} %addresses to {{.*}}
 ; CHECK-NEXT: {{%.*}} = add <4 x i64> zeroinitializer, %offsets
 ; CHECK-NEXT: [[BASE:%.*]] = inttoptr i64 %b to ptr
 ; CHECK:      [[V:%.*]] = call <4 x float> @__pseudo_gather_factored_base_offsets64_float(ptr [[BASE]], <4 x i64> %offsets, i32 1, <4 x i64> zeroinitializer, <4 x i32> %mask)
@@ -48,7 +48,8 @@ define <4 x float> @insert_chain(ptr %base, <4 x i64> %offsets, <4 x i32> %mask)
   %v2 = insertelement <4 x i64> %v1, i64 %b, i32 2
   %v3 = insertelement <4 x i64> %v2, i64 %b, i32 3
   %addresses = add <4 x i64> %v3, %offsets
-  %v = call <4 x float> @__pseudo_gather64_float(<4 x i64> %addresses, <4 x i32> %mask)
+  %addresses.ptrs = inttoptr <4 x i64> %addresses to <4 x ptr>
+  %v = call <4 x float> @__pseudo_gather_float(<4 x ptr> %addresses.ptrs, <4 x i32> %mask)
   ret <4 x float> %v
 }
 
@@ -56,11 +57,12 @@ define <4 x float> @insert_chain(ptr %base, <4 x i64> %offsets, <4 x i32> %mask)
 ; operand.
 ; CHECK-LABEL: define void @nested_adds(
 ; CHECK:      %addresses = add <4 x i64> %c, %inner
+; CHECK-NEXT:      %addresses.ptrs = inttoptr {{.*}} %addresses to {{.*}}
 ; CHECK-NEXT: [[SUM:%.*]] = add <4 x i64> zeroinitializer, %a
 ; CHECK-NEXT: {{%.*}} = add <4 x i64> [[SUM]], %c
 ; CHECK-NEXT: [[BASE:%.*]] = inttoptr i64 %b to ptr
 ; CHECK-NEXT: [[VAR:%.*]] = add <4 x i64> %a, %c
-; CHECK-NOT:  @__pseudo_scatter64_float
+; CHECK-NOT:  @__pseudo_scatter_float
 ; CHECK:      call void @__pseudo_scatter_factored_base_offsets64_float(ptr [[BASE]], <4 x i64> [[VAR]], i32 1, <4 x i64> zeroinitializer, <4 x float> %values, <4 x i32> %mask)
 ; CHECK-NEXT: ret void
 define void @nested_adds(ptr %base, <4 x i64> %a, <4 x i64> %c, <4 x float> %values, <4 x i32> %mask) {
@@ -69,7 +71,8 @@ define void @nested_adds(ptr %base, <4 x i64> %a, <4 x i64> %c, <4 x float> %val
   %bases = shufflevector <4 x i64> %s, <4 x i64> poison, <4 x i32> zeroinitializer
   %inner = add <4 x i64> %a, %bases
   %addresses = add <4 x i64> %c, %inner
-  call void @__pseudo_scatter64_float(<4 x i64> %addresses, <4 x float> %values, <4 x i32> %mask)
+  %addresses.ptrs = inttoptr <4 x i64> %addresses to <4 x ptr>
+  call void @__pseudo_scatter_float(<4 x ptr> %addresses.ptrs, <4 x float> %values, <4 x i32> %mask)
   ret void
 }
 
@@ -80,6 +83,7 @@ define void @nested_adds(ptr %base, <4 x i64> %a, <4 x i64> %c, <4 x float> %val
 ; CHECK-NEXT: [[SPLAT:%.*]] = shufflevector <4 x i64> <i64 8, i64 poison, i64 poison, i64 poison>, <4 x i64> poison, <4 x i32> zeroinitializer
 ; CHECK-NEXT: %plus = add <4 x i64> %s, <i64 8, i64 poison, i64 poison, i64 poison>
 ; CHECK:      %addresses = add <4 x i64> %bases, %offsets
+; CHECK-NEXT:      %addresses.ptrs = inttoptr {{.*}} %addresses to {{.*}}
 ; CHECK-NEXT: [[SUM:%.*]] = add <4 x i64> zeroinitializer, [[SPLAT]]
 ; CHECK-NEXT: {{%.*}} = add <4 x i64> [[SUM]], %offsets
 ; CHECK-NEXT: [[BASE:%.*]] = inttoptr i64 %b to ptr
@@ -92,7 +96,8 @@ define <4 x float> @broadcast_constant(ptr %base, <4 x i64> %offsets, <4 x i32> 
   %plus = add <4 x i64> %s, <i64 8, i64 poison, i64 poison, i64 poison>
   %bases = shufflevector <4 x i64> %plus, <4 x i64> poison, <4 x i32> zeroinitializer
   %addresses = add <4 x i64> %bases, %offsets
-  %v = call <4 x float> @__pseudo_gather64_float(<4 x i64> %addresses, <4 x i32> %mask)
+  %addresses.ptrs = inttoptr <4 x i64> %addresses to <4 x ptr>
+  %v = call <4 x float> @__pseudo_gather_float(<4 x ptr> %addresses.ptrs, <4 x i32> %mask)
   ret <4 x float> %v
 }
 
@@ -103,6 +108,7 @@ define <4 x float> @broadcast_constant(ptr %base, <4 x i64> %offsets, <4 x i32> 
 ; CHECK-NEXT: [[SPLAT:%.*]] = shufflevector <4 x i64> %part, <4 x i64> poison, <4 x i32> zeroinitializer
 ; CHECK-NEXT: %plus = add <4 x i64> %part, %s
 ; CHECK-NEXT: %addresses = shufflevector <4 x i64> %plus, <4 x i64> poison, <4 x i32> zeroinitializer
+; CHECK-NEXT: %addresses.ptrs = inttoptr {{.*}} %addresses to {{.*}}
 ; CHECK-NEXT: {{%.*}} = add <4 x i64> zeroinitializer, [[SPLAT]]
 ; CHECK-NEXT: [[BASE:%.*]] = inttoptr i64 %b to ptr
 ; CHECK:      [[PTR:%.*]] = getelementptr i8, ptr [[BASE]], i64 {{%.*}}
@@ -116,13 +122,15 @@ define <4 x float> @broadcast_part(ptr %base, <4 x i64> %vec, <4 x i32> %mask) {
   %part = shl <4 x i64> %vec, <i64 2, i64 poison, i64 poison, i64 poison>
   %plus = add <4 x i64> %part, %s
   %addresses = shufflevector <4 x i64> %plus, <4 x i64> poison, <4 x i32> zeroinitializer
-  %v = call <4 x float> @__pseudo_gather64_float(<4 x i64> %addresses, <4 x i32> %mask)
+  %addresses.ptrs = inttoptr <4 x i64> %addresses to <4 x ptr>
+  %v = call <4 x float> @__pseudo_gather_float(<4 x ptr> %addresses.ptrs, <4 x i32> %mask)
   ret <4 x float> %v
 }
 
 ; A vector zext of the bases is replayed as a scalar zext of the base.
 ; CHECK-LABEL: define <4 x float> @cast_chain(
 ; CHECK:      %addresses = add <4 x i64> %bases, %offsets
+; CHECK-NEXT:      %addresses.ptrs = inttoptr {{.*}} %addresses to {{.*}}
 ; CHECK-NEXT: [[CAST:%.*]] = zext i32 %b to i64
 ; CHECK-NEXT: {{%.*}} = add <4 x i64> zeroinitializer, %offsets
 ; CHECK-NEXT: [[BASE:%.*]] = inttoptr i64 [[CAST]] to ptr
@@ -134,20 +142,23 @@ define <4 x float> @cast_chain(ptr %base, <4 x i64> %offsets, <4 x i32> %mask) {
   %bases32 = shufflevector <4 x i32> %s, <4 x i32> poison, <4 x i32> zeroinitializer
   %bases = zext <4 x i32> %bases32 to <4 x i64>
   %addresses = add <4 x i64> %bases, %offsets
-  %v = call <4 x float> @__pseudo_gather64_float(<4 x i64> %addresses, <4 x i32> %mask)
+  %addresses.ptrs = inttoptr <4 x i64> %addresses to <4 x ptr>
+  %v = call <4 x float> @__pseudo_gather_float(<4 x ptr> %addresses.ptrs, <4 x i32> %mask)
   ret <4 x float> %v
 }
 
 ; A constant splat of a global's address.
 ; CHECK-LABEL: define <4 x float> @constant_splat(
 ; CHECK:      %addresses = add <4 x i64>
+; CHECK-NEXT:      %addresses.ptrs = inttoptr {{.*}} %addresses to {{.*}}
 ; CHECK-NEXT: {{%.*}} = add <4 x i64> zeroinitializer, %offsets
 ; CHECK-NEXT: [[BASE:%.*]] = inttoptr i64 ptrtoint (ptr @table to i64) to ptr
 ; CHECK:      [[V:%.*]] = call <4 x float> @__pseudo_gather_factored_base_offsets64_float(ptr [[BASE]], <4 x i64> %offsets, i32 1, <4 x i64> zeroinitializer, <4 x i32> %mask)
 ; CHECK-NEXT: ret <4 x float> [[V]]
 define <4 x float> @constant_splat(<4 x i64> %offsets, <4 x i32> %mask) {
   %addresses = add <4 x i64> splat (i64 ptrtoint (ptr @table to i64)), %offsets
-  %v = call <4 x float> @__pseudo_gather64_float(<4 x i64> %addresses, <4 x i32> %mask)
+  %addresses.ptrs = inttoptr <4 x i64> %addresses to <4 x ptr>
+  %v = call <4 x float> @__pseudo_gather_float(<4 x ptr> %addresses.ptrs, <4 x i32> %mask)
   ret <4 x float> %v
 }
 
@@ -155,13 +166,15 @@ define <4 x float> @constant_splat(<4 x i64> %offsets, <4 x i32> %mask) {
 ; offset sum.
 ; CHECK-LABEL: define <4 x float> @constant_lanes_plus(
 ; CHECK:      %addresses = add <4 x i64>
+; CHECK-NEXT:      %addresses.ptrs = inttoptr {{.*}} %addresses to {{.*}}
 ; CHECK-NEXT: {{%.*}} = add <4 x i64> <i64 0, i64 4, i64 8, i64 12>, %extra
 ; CHECK-NEXT: [[BASE:%.*]] = inttoptr i64 ptrtoint (ptr @table to i64) to ptr
 ; CHECK:      [[V:%.*]] = call <4 x float> @__pseudo_gather_factored_base_offsets64_float(ptr [[BASE]], <4 x i64> %extra, i32 1, <4 x i64> <i64 0, i64 4, i64 8, i64 12>, <4 x i32> %mask)
 ; CHECK-NEXT: ret <4 x float> [[V]]
 define <4 x float> @constant_lanes_plus(<4 x i64> %extra, <4 x i32> %mask) {
   %addresses = add <4 x i64> <i64 ptrtoint (ptr @table to i64), i64 add (i64 ptrtoint (ptr @table to i64), i64 4), i64 add (i64 ptrtoint (ptr @table to i64), i64 8), i64 add (i64 ptrtoint (ptr @table to i64), i64 12)>, %extra
-  %v = call <4 x float> @__pseudo_gather64_float(<4 x i64> %addresses, <4 x i32> %mask)
+  %addresses.ptrs = inttoptr <4 x i64> %addresses to <4 x ptr>
+  %v = call <4 x float> @__pseudo_gather_float(<4 x ptr> %addresses.ptrs, <4 x i32> %mask)
   ret <4 x float> %v
 }
 
@@ -173,13 +186,14 @@ define <4 x float> @constant_lanes_plus(<4 x i64> %extra, <4 x i32> %mask) {
 ; CHECK-NEXT: [[V:%.*]] = call <4 x float> @__masked_load_float(ptr [[PTR]], <4 x i32> %mask)
 ; CHECK-NEXT: ret <4 x float> [[V]]
 define <4 x float> @constant_lanes_only(<4 x i32> %mask) {
-  %v = call <4 x float> @__pseudo_gather64_float(<4 x i64> <i64 ptrtoint (ptr @table to i64), i64 add (i64 ptrtoint (ptr @table to i64), i64 4), i64 add (i64 ptrtoint (ptr @table to i64), i64 8), i64 add (i64 ptrtoint (ptr @table to i64), i64 12)>, <4 x i32> %mask)
+  %v = call <4 x float> @__pseudo_gather_float(<4 x ptr> inttoptr (<4 x i64> <i64 ptrtoint (ptr @table to i64), i64 add (i64 ptrtoint (ptr @table to i64), i64 4), i64 add (i64 ptrtoint (ptr @table to i64), i64 8), i64 add (i64 ptrtoint (ptr @table to i64), i64 12)> to <4 x ptr>), <4 x i32> %mask)
   ret <4 x float> %v
 }
 
 ; Addresses extracted from an aggregate built with insertvalue.
 ; CHECK-LABEL: define <4 x float> @aggregate(
 ; CHECK:      %extracted = extractvalue { <4 x i64>, <4 x i64> } %agg1, 1
+; CHECK-NEXT:      %extracted.ptrs = inttoptr {{.*}} %extracted to {{.*}}
 ; CHECK-NEXT: {{%.*}} = add <4 x i64> zeroinitializer, %offsets
 ; CHECK-NEXT: [[BASE:%.*]] = inttoptr i64 %b to ptr
 ; CHECK:      [[V:%.*]] = call <4 x float> @__pseudo_gather_factored_base_offsets64_float(ptr [[BASE]], <4 x i64> %offsets, i32 1, <4 x i64> zeroinitializer, <4 x i32> %mask)
@@ -192,7 +206,8 @@ define <4 x float> @aggregate(ptr %base, <4 x i64> %offsets, <4 x i64> %unrelate
   %agg0 = insertvalue { <4 x i64>, <4 x i64> } poison, <4 x i64> %unrelated, 0
   %agg1 = insertvalue { <4 x i64>, <4 x i64> } %agg0, <4 x i64> %addresses, 1
   %extracted = extractvalue { <4 x i64>, <4 x i64> } %agg1, 1
-  %v = call <4 x float> @__pseudo_gather64_float(<4 x i64> %extracted, <4 x i32> %mask)
+  %extracted.ptrs = inttoptr <4 x i64> %extracted to <4 x ptr>
+  %v = call <4 x float> @__pseudo_gather_float(<4 x ptr> %extracted.ptrs, <4 x i32> %mask)
   ret <4 x float> %v
 }
 
@@ -200,6 +215,7 @@ define <4 x float> @aggregate(ptr %base, <4 x i64> %offsets, <4 x i64> %unrelate
 ; --addressing=32 and keeps the 64-bit form under --addressing=64.
 ; CHECK-LABEL: define <4 x i32> @sext_index(
 ; CHECK:      %addresses = add <4 x i64> %bases, %wide
+; CHECK-NEXT:      %addresses.ptrs = inttoptr {{.*}} %addresses to {{.*}}
 ; CHECK-NEXT: {{%.*}} = add <4 x i64> zeroinitializer, %wide
 ; CHECK-NEXT: [[BASE:%.*]] = inttoptr i64 %b to ptr
 ; A32:        [[V:%.*]] = call <4 x i32> @__pseudo_gather_factored_base_offsets32_i32(ptr [[BASE]], <4 x i32> %scaled, i32 1, <4 x i32> {{%.*}}, <4 x i32> %mask)
@@ -212,7 +228,8 @@ define <4 x i32> @sext_index(ptr %base, <4 x i32> %index, <4 x i32> %mask) {
   %scaled = shl <4 x i32> %index, splat (i32 2)
   %wide = sext <4 x i32> %scaled to <4 x i64>
   %addresses = add <4 x i64> %bases, %wide
-  %v = call <4 x i32> @__pseudo_gather64_i32(<4 x i64> %addresses, <4 x i32> %mask)
+  %addresses.ptrs = inttoptr <4 x i64> %addresses to <4 x ptr>
+  %v = call <4 x i32> @__pseudo_gather_i32(<4 x ptr> %addresses.ptrs, <4 x i32> %mask)
   ret <4 x i32> %v
 }
 
@@ -220,6 +237,7 @@ define <4 x i32> @sext_index(ptr %base, <4 x i32> %index, <4 x i32> %mask) {
 ; gather, masked load, then an ordinary load for the all-on mask.
 ; CHECK-LABEL: define <4 x float> @chain_to_load(
 ; CHECK:      %addresses = add <4 x i64>
+; CHECK-NEXT:      %addresses.ptrs = inttoptr {{.*}} %addresses to {{.*}}
 ; CHECK-NEXT: {{%.*}} = add <4 x i64> <i64 0, i64 4, i64 8, i64 12>, zeroinitializer
 ; CHECK-NEXT: [[BASE:%.*]] = inttoptr i64 ptrtoint (ptr @table to i64) to ptr
 ; A32:        [[PTR:%.*]] = getelementptr i8, ptr [[BASE]], i64 {{%.*}}
@@ -228,13 +246,15 @@ define <4 x i32> @sext_index(ptr %base, <4 x i32> %index, <4 x i32> %mask) {
 ; CHECK-NEXT: ret <4 x float> [[V]]
 define <4 x float> @chain_to_load(<4 x i64> %extra) {
   %addresses = add <4 x i64> <i64 ptrtoint (ptr @table to i64), i64 add (i64 ptrtoint (ptr @table to i64), i64 4), i64 add (i64 ptrtoint (ptr @table to i64), i64 8), i64 add (i64 ptrtoint (ptr @table to i64), i64 12)>, zeroinitializer
-  %v = call <4 x float> @__pseudo_gather64_float(<4 x i64> %addresses, <4 x i32> splat (i32 -1))
+  %addresses.ptrs = inttoptr <4 x i64> %addresses to <4 x ptr>
+  %v = call <4 x float> @__pseudo_gather_float(<4 x ptr> %addresses.ptrs, <4 x i32> splat (i32 -1))
   ret <4 x float> %v
 }
 
 ; A scatter under an all-off mask becomes a masked store that is removed.
 ; CHECK-LABEL: define void @store_removed(
 ; CHECK:      %addresses = add <4 x i64> %bases, <i64 0, i64 4, i64 8, i64 12>
+; CHECK-NEXT:      %addresses.ptrs = inttoptr {{.*}} %addresses to {{.*}}
 ; CHECK-NEXT: {{%.*}} = add <4 x i64> zeroinitializer, <i64 0, i64 4, i64 8, i64 12>
 ; CHECK-NEXT: inttoptr i64 %b to ptr
 ; CHECK-NOT:  call
@@ -244,7 +264,8 @@ define void @store_removed(ptr %base, <4 x i64> %offsets, <4 x float> %values) {
   %s = insertelement <4 x i64> poison, i64 %b, i32 0
   %bases = shufflevector <4 x i64> %s, <4 x i64> poison, <4 x i32> zeroinitializer
   %addresses = add <4 x i64> %bases, <i64 0, i64 4, i64 8, i64 12>
-  call void @__pseudo_scatter64_float(<4 x i64> %addresses, <4 x float> %values, <4 x i32> zeroinitializer)
+  %addresses.ptrs = inttoptr <4 x i64> %addresses to <4 x ptr>
+  call void @__pseudo_scatter_float(<4 x ptr> %addresses.ptrs, <4 x float> %values, <4 x i32> zeroinitializer)
   ret void
 }
 
@@ -258,26 +279,9 @@ define <4 x float> @keeps_metadata(ptr %base, <4 x i64> %offsets, <4 x i32> %mas
   %s = insertelement <4 x i64> poison, i64 %b, i32 0
   %bases = shufflevector <4 x i64> %s, <4 x i64> poison, <4 x i32> zeroinitializer
   %addresses = add <4 x i64> %bases, %offsets
-  %v = call <4 x float> @__pseudo_gather64_float(<4 x i64> %addresses, <4 x i32> %mask), !filename !0, !first_line !1, !first_column !2, !last_line !1, !last_column !3
+  %addresses.ptrs = inttoptr <4 x i64> %addresses to <4 x ptr>
+  %v = call <4 x float> @__pseudo_gather_float(<4 x ptr> %addresses.ptrs, <4 x i32> %mask), !filename !0, !first_line !1, !first_column !2, !last_line !1, !last_column !3
   ret <4 x float> %v
-}
-
-; With 32-bit addresses the offsets have the addresses' type; the old
-; matcher used the target's pointer width for its zero vector, which did
-; not match in this case.
-; CHECK-LABEL: define <4 x i32> @addresses32(
-; CHECK:      %addresses = add <4 x i32> %bases, %offsets
-; CHECK-NEXT: {{%.*}} = add <4 x i32> zeroinitializer, %offsets
-; CHECK-NEXT: [[BASE:%.*]] = inttoptr i32 %b to ptr
-; CHECK:      [[V:%.*]] = call <4 x i32> @__pseudo_gather_factored_base_offsets32_i32(ptr [[BASE]], <4 x i32> %offsets, i32 1, <4 x i32> zeroinitializer, <4 x i32> %mask)
-; CHECK-NEXT: ret <4 x i32> [[V]]
-define <4 x i32> @addresses32(ptr %base, <4 x i32> %offsets, <4 x i32> %mask) {
-  %b = ptrtoint ptr %base to i32
-  %s = insertelement <4 x i32> poison, i32 %b, i32 0
-  %bases = shufflevector <4 x i32> %s, <4 x i32> poison, <4 x i32> zeroinitializer
-  %addresses = add <4 x i32> %bases, %offsets
-  %v = call <4 x i32> @__pseudo_gather32_i32(<4 x i32> %addresses, <4 x i32> %mask)
-  ret <4 x i32> %v
 }
 
 !0 = !{!"kernel.ispc"}

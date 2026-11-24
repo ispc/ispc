@@ -559,6 +559,9 @@ static std::optional<MemoryPlan> lPlanBasedForm(const MemoryAccess &access) {
     const bool native = isGather ? g->target->useGather() : g->target->useScatter();
     MemoryOpKey replacement = access.op->key;
     replacement.form = native ? MemoryOpForm::BaseOffsets : MemoryOpForm::Factored;
+    // The offsets have the width of the pointers.
+    const llvm::DataLayout &DL = callInst->getModule()->getDataLayout();
+    replacement.offsetBits = DL.getPointerSizeInBits(access.addresses()->getType()->getPointerAddressSpace());
     MemoryOpKey narrowed = replacement;
     narrowed.offsetBits = 32;
     llvm::Module *M = callInst->getModule();

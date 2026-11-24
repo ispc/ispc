@@ -10,14 +10,14 @@
 ; RUN: %{ispc-opt} --target=sse4-i32x4 --passes=print-memory-access %s -o - 2>/dev/null | FileCheck --check-prefix=IR %s
 ; REQUIRES: X86_ENABLED
 
-declare <4 x float> @__pseudo_gather64_float(<4 x i64>, <4 x i32>)
-declare <4 x i16> @__pseudo_gather32_i16(<4 x i32>, <4 x i32>)
-declare void @__pseudo_scatter64_double(<4 x i64>, <4 x double>, <4 x i32>)
+declare <4 x float> @__pseudo_gather_float(<4 x ptr>, <4 x i32>)
+declare <4 x i16> @__pseudo_gather_i16(<4 x ptr>, <4 x i32>)
+declare void @__pseudo_scatter_double(<4 x ptr>, <4 x double>, <4 x i32>)
 declare <4 x half> @__pseudo_gather_base_offsets32_half(ptr, i32, <4 x i32>, <4 x i32>)
 declare void @__pseudo_scatter_base_offsets64_i8(ptr, i32, <4 x i64>, <4 x i8>, <4 x i32>)
 declare <4 x i32> @__pseudo_gather_factored_base_offsets64_i32(ptr, <4 x i64>, i32, <4 x i64>, <4 x i1>)
 declare void @__pseudo_scatter_factored_base_offsets32_i64(ptr, <4 x i32>, i32, <4 x i32>, <4 x i64>, <4 x i32>)
-declare void @__pseudo_prefetch_read_varying_1(<4 x i64>, <4 x i32>)
+declare void @__pseudo_prefetch_read_varying_1(<4 x ptr>, <4 x i32>)
 declare void @__prefetch_write_varying_3(<4 x i64>, <4 x i32>)
 declare <4 x i16> @__masked_load_i16(ptr, <4 x i1>)
 declare <4 x double> @__masked_load_blend_double(ptr, <4 x i32>)
@@ -27,48 +27,57 @@ declare void @__masked_store_i64(ptr, <4 x i64>, <4 x i32>)
 declare <4 x i32> @__gather32_generic_i32(<4 x i32>, <4 x i32>)
 declare void @__scatter_base_offsets64_float(ptr, i32, <4 x i64>, <4 x float>, <4 x i32>)
 ; Declarations with a known name and another signature, for @malformed.
-declare <4 x i8> @__pseudo_gather64_i8(<4 x i64>, <4 x i32>, <4 x i32>)
+declare <4 x i8> @__pseudo_gather_i8(<4 x ptr>, <4 x i32>, <4 x i32>)
 declare <4 x i64> @__pseudo_gather_base_offsets64_i64(ptr, i32, <4 x i32>, <4 x i32>)
 declare <4 x double> @__pseudo_gather_factored_base_offsets64_double(ptr, <4 x i64>, <4 x i32>, <4 x i64>, <4 x i32>)
-declare void @__pseudo_scatter64_float(<4 x i64>, <4 x i32>, <4 x i32>)
+declare void @__pseudo_scatter_float(<4 x ptr>, <4 x i32>, <4 x i32>)
 declare <4 x i32> @__masked_load_i32(i64, <4 x i1>)
-declare void @__pseudo_prefetch_read_varying_2(<4 x i64>, <4 x float>)
+declare void @__pseudo_prefetch_read_varying_2(<4 x ptr>, <4 x float>)
 declare void @__masked_store_i32(ptr, <8 x i32>, <4 x i32>)
-declare <4 x i32> @__pseudo_gather32_i32(...)
-declare <128 x i8> @__pseudo_gather32_i8(<128 x i32>, <128 x i32>)
-declare <4 x i32> @__pseudo_gather32_float(<4 x i32>, <4 x i32>)
-declare <8 x i16> @__pseudo_gather64_i16(<4 x i64>, <4 x i32>)
-declare i32 @__pseudo_scatter32_i8(<4 x i32>, <4 x i8>, <4 x i32>)
+declare <4 x i32> @__pseudo_gather_i32(...)
+declare <128 x double> @__pseudo_gather_double(<128 x ptr>, <128 x i32>)
+declare <4 x i32> @__pseudo_gather_half(<4 x ptr>, <4 x i32>)
+declare <8 x i64> @__pseudo_gather_i64(<4 x ptr>, <4 x i32>)
+declare i32 @__pseudo_scatter_half(<4 x ptr>, <4 x half>, <4 x i32>)
+declare void @__pseudo_scatter_i8(<4 x i64>, <4 x i8>, <4 x i32>)
 declare i32 @__prefetch_read_varying_1(<4 x i64>, <4 x i32>)
 declare <4 x float> @__masked_load_float(ptr, <4 x i32>)
 
 ; CHECK-LABEL: memory accesses of @general:
-; CHECK-NEXT: gather __pseudo_gather64_float: general, pseudo, float (4 bytes), 4 lanes, 64-bit addresses
+; CHECK-NEXT: gather __pseudo_gather_float: general, pseudo, float (4 bytes), 4 lanes, pointer addresses
 ; CHECK-NEXT:   result: <4 x float> %g
-; CHECK-NEXT:   addresses: <4 x i64> %addresses
+; CHECK-NEXT:   addresses: <4 x ptr> %ptrs
 ; CHECK-NEXT:   mask: <4 x i32> %mask (unknown)
 ; CHECK-NEXT:   source: unknown
 ; CHECK-NEXT:   common base: unknown
+; CHECK-NEXT:   address: per-lane base <4 x ptr> %ptrs (argument)
+; CHECK-NEXT:     lanes: 0 0 0 0 (i64)
 ; CHECK-NEXT:   lane pattern of addresses: unknown; lane 0 not known defined
-; CHECK-NEXT: gather __pseudo_gather32_i16: general, pseudo, i16 (2 bytes), 4 lanes, 32-bit addresses
-; CHECK-NEXT:   result: <4 x i16> %g32
-; CHECK-NEXT:   addresses: <4 x i32> %addresses32
+; CHECK-NEXT: gather __pseudo_gather_i16: general, pseudo, i16 (2 bytes), 4 lanes, pointer addresses
+; CHECK-NEXT:   result: <4 x i16> %g16
+; CHECK-NEXT:   addresses: <4 x ptr> %ptrs
 ; CHECK-NEXT:   mask: <4 x i32> splat (i32 -1) (all on)
 ; CHECK-NEXT:   source: unknown
 ; CHECK-NEXT:   common base: unknown
+; CHECK-NEXT:   address: per-lane base <4 x ptr> %ptrs (argument)
+; CHECK-NEXT:     lanes: 0 0 0 0 (i64)
 ; CHECK-NEXT:   lane pattern of addresses: unknown; lane 0 not known defined
-; CHECK-NEXT: scatter __pseudo_scatter64_double: general, pseudo, double (8 bytes), 4 lanes, 64-bit addresses
-; CHECK-NEXT:   addresses: <4 x i64> %addresses
+; CHECK-NEXT: scatter __pseudo_scatter_double: general, pseudo, double (8 bytes), 4 lanes, pointer addresses
+; CHECK-NEXT:   addresses: <4 x ptr> %ptrs
 ; CHECK-NEXT:   value: <4 x double> %values
 ; CHECK-NEXT:   mask: <4 x i32> <i32 -1, i32 0, i32 -1, i32 0> (mixed)
 ; CHECK-NEXT:   source: unknown
 ; CHECK-NEXT:   common base: unknown
+; CHECK-NEXT:   address: per-lane base <4 x ptr> %ptrs (argument)
+; CHECK-NEXT:     lanes: 0 0 0 0 (i64)
 ; CHECK-NEXT:   lane pattern of addresses: unknown; lane 0 not known defined
-; CHECK-NEXT: prefetch __pseudo_prefetch_read_varying_1: general, pseudo, 4 lanes, 64-bit addresses
-; CHECK-NEXT:   addresses: <4 x i64> %addresses
+; CHECK-NEXT: prefetch __pseudo_prefetch_read_varying_1: general, pseudo, 4 lanes, pointer addresses
+; CHECK-NEXT:   addresses: <4 x ptr> %ptrs
 ; CHECK-NEXT:   mask: <4 x i32> zeroinitializer (all off)
 ; CHECK-NEXT:   source: unknown
 ; CHECK-NEXT:   common base: unknown
+; CHECK-NEXT:   address: per-lane base <4 x ptr> %ptrs (argument)
+; CHECK-NEXT:     lanes: 0 0 0 0 (i64)
 ; CHECK-NEXT:   lane pattern of addresses: unknown; lane 0 not known defined
 ; CHECK-NEXT: prefetch __prefetch_write_varying_3: general, lowered, 4 lanes, 64-bit addresses
 ; CHECK-NEXT:   addresses: <4 x i64> %addresses
@@ -76,11 +85,11 @@ declare <4 x float> @__masked_load_float(ptr, <4 x i32>)
 ; CHECK-NEXT:   source: unknown
 ; CHECK-NEXT:   common base: unknown
 ; CHECK-NEXT:   lane pattern of addresses: unknown; lane 0 not known defined
-define <4 x float> @general(<4 x i64> %addresses, <4 x i32> %addresses32, <4 x double> %values, <4 x i32> %mask) {
-  %g = call <4 x float> @__pseudo_gather64_float(<4 x i64> %addresses, <4 x i32> %mask)
-  %g32 = call <4 x i16> @__pseudo_gather32_i16(<4 x i32> %addresses32, <4 x i32> splat (i32 -1))
-  call void @__pseudo_scatter64_double(<4 x i64> %addresses, <4 x double> %values, <4 x i32> <i32 -1, i32 0, i32 -1, i32 0>)
-  call void @__pseudo_prefetch_read_varying_1(<4 x i64> %addresses, <4 x i32> zeroinitializer)
+define <4 x float> @general(<4 x ptr> %ptrs, <4 x i64> %addresses, <4 x double> %values, <4 x i32> %mask) {
+  %g = call <4 x float> @__pseudo_gather_float(<4 x ptr> %ptrs, <4 x i32> %mask)
+  %g16 = call <4 x i16> @__pseudo_gather_i16(<4 x ptr> %ptrs, <4 x i32> splat (i32 -1))
+  call void @__pseudo_scatter_double(<4 x ptr> %ptrs, <4 x double> %values, <4 x i32> <i32 -1, i32 0, i32 -1, i32 0>)
+  call void @__pseudo_prefetch_read_varying_1(<4 x ptr> %ptrs, <4 x i32> zeroinitializer)
   call void @__prefetch_write_varying_3(<4 x i64> %addresses, <4 x i32> %mask)
   ret <4 x float> %g
 }
@@ -200,30 +209,34 @@ define <4 x i32> @lowered_forms(ptr %p, <4 x i32> %addresses, <4 x i64> %offsets
 
 ; The ISPC source position comes from the call's metadata when present.
 ; CHECK-LABEL: memory accesses of @with_position:
-; CHECK-NEXT: gather __pseudo_gather64_float: general, pseudo, float (4 bytes), 4 lanes, 64-bit addresses
+; CHECK-NEXT: gather __pseudo_gather_float: general, pseudo, float (4 bytes), 4 lanes, pointer addresses
 ; CHECK-NEXT:   result: <4 x float> %g
-; CHECK-NEXT:   addresses: <4 x i64> %addresses
+; CHECK-NEXT:   addresses: <4 x ptr> %addresses
 ; CHECK-NEXT:   mask: <4 x i32> %mask (unknown)
 ; CHECK-NEXT:   source: kernel.ispc:12:7
 ; CHECK-NEXT:   common base: unknown
+; CHECK-NEXT:   address: per-lane base <4 x ptr> %addresses (argument)
+; CHECK-NEXT:     lanes: 0 0 0 0 (i64)
 ; CHECK-NEXT:   lane pattern of addresses: unknown; lane 0 not known defined
-define <4 x float> @with_position(<4 x i64> %addresses, <4 x i32> %mask) {
-  %g = call <4 x float> @__pseudo_gather64_float(<4 x i64> %addresses, <4 x i32> %mask), !filename !0, !first_line !1, !first_column !2, !last_line !1, !last_column !3
+define <4 x float> @with_position(<4 x ptr> %addresses, <4 x i32> %mask) {
+  %g = call <4 x float> @__pseudo_gather_float(<4 x ptr> %addresses, <4 x i32> %mask), !filename !0, !first_line !1, !first_column !2, !last_line !1, !last_column !3
   ret <4 x float> %g
 }
 
 ; Malformed position metadata, as hand-written IR may carry, reports no
 ; position instead of being trusted.
 ; CHECK-LABEL: memory accesses of @with_bad_position:
-; CHECK-NEXT: gather __pseudo_gather64_float:
+; CHECK-NEXT: gather __pseudo_gather_float:
 ; CHECK-NEXT:   result: <4 x float> %g
-; CHECK-NEXT:   addresses: <4 x i64> %addresses
+; CHECK-NEXT:   addresses: <4 x ptr> %addresses
 ; CHECK-NEXT:   mask: <4 x i32> %mask (unknown)
 ; CHECK-NEXT:   source: unknown
 ; CHECK-NEXT:   common base: unknown
+; CHECK-NEXT:   address: per-lane base <4 x ptr> %addresses (argument)
+; CHECK-NEXT:     lanes: 0 0 0 0 (i64)
 ; CHECK-NEXT:   lane pattern of addresses: unknown; lane 0 not known defined
-define <4 x float> @with_bad_position(<4 x i64> %addresses, <4 x i32> %mask) {
-  %g = call <4 x float> @__pseudo_gather64_float(<4 x i64> %addresses, <4 x i32> %mask), !filename !4, !first_line !0, !first_column !2, !last_line !1, !last_column !3
+define <4 x float> @with_bad_position(<4 x ptr> %addresses, <4 x i32> %mask) {
+  %g = call <4 x float> @__pseudo_gather_float(<4 x ptr> %addresses, <4 x i32> %mask), !filename !4, !first_line !0, !first_column !2, !last_line !1, !last_column !3
   ret <4 x float> %g
 }
 
@@ -239,38 +252,41 @@ define <4 x float> @with_bad_position(<4 x i64> %addresses, <4 x i32> %mask) {
 ; differs from the function's, a non-pointer base, a non-integer mask, a
 ; value with another lane count than the mask, a variadic declaration, more
 ; lanes than any target has, a result of another element type or lane count,
-; a scatter or prefetch that returns a value, and a call whose function type
-; differs from the callee's.
+; a scatter or prefetch that returns a value, integer addresses for a form
+; that takes pointers, and a call whose function type differs from the
+; callee's.
 ; CHECK-LABEL: memory accesses of @malformed:
-; CHECK-NEXT: malformed __pseudo_gather64_i8: not decoded
+; CHECK-NEXT: malformed __pseudo_gather_i8: not decoded
 ; CHECK-NEXT: malformed __pseudo_gather_base_offsets64_i64: not decoded
 ; CHECK-NEXT: malformed __pseudo_gather_factored_base_offsets64_double: not decoded
-; CHECK-NEXT: malformed __pseudo_scatter64_float: not decoded
+; CHECK-NEXT: malformed __pseudo_scatter_float: not decoded
 ; CHECK-NEXT: malformed __masked_load_i32: not decoded
 ; CHECK-NEXT: malformed __pseudo_prefetch_read_varying_2: not decoded
 ; CHECK-NEXT: malformed __masked_store_i32: not decoded
-; CHECK-NEXT: malformed __pseudo_gather32_i32: not decoded
-; CHECK-NEXT: malformed __pseudo_gather32_i8: not decoded
-; CHECK-NEXT: malformed __pseudo_gather32_float: not decoded
-; CHECK-NEXT: malformed __pseudo_gather64_i16: not decoded
-; CHECK-NEXT: malformed __pseudo_scatter32_i8: not decoded
+; CHECK-NEXT: malformed __pseudo_gather_i32: not decoded
+; CHECK-NEXT: malformed __pseudo_gather_double: not decoded
+; CHECK-NEXT: malformed __pseudo_gather_half: not decoded
+; CHECK-NEXT: malformed __pseudo_gather_i64: not decoded
+; CHECK-NEXT: malformed __pseudo_scatter_half: not decoded
+; CHECK-NEXT: malformed __pseudo_scatter_i8: not decoded
 ; CHECK-NEXT: malformed __prefetch_read_varying_1: not decoded
 ; CHECK-NEXT: malformed __masked_load_float: not decoded
 ; CHECK-NOT: gather
 ; CHECK-NOT: scatter
-define void @malformed(<4 x i64> %addresses, <4 x i32> %offsets32, <4 x i64> %offsets64, <4 x i32> %ints, <8 x i32> %wide, <4 x i32> %mask, <4 x float> %floats, i64 %int, <128 x i32> %huge) {
-  %a = call <4 x i8> @__pseudo_gather64_i8(<4 x i64> %addresses, <4 x i32> %mask, <4 x i32> %mask)
+define void @malformed(<4 x ptr> %ptrs, <4 x i64> %addresses, <4 x i32> %offsets32, <4 x i64> %offsets64, <4 x i32> %ints, <8 x i32> %wide, <4 x i32> %mask, <4 x float> %floats, i64 %int, <128 x i32> %huge, <128 x ptr> %hugeptrs) {
+  %a = call <4 x i8> @__pseudo_gather_i8(<4 x ptr> %ptrs, <4 x i32> %mask, <4 x i32> %mask)
   %b = call <4 x i64> @__pseudo_gather_base_offsets64_i64(ptr null, i32 1, <4 x i32> %offsets32, <4 x i32> %mask)
   %c = call <4 x double> @__pseudo_gather_factored_base_offsets64_double(ptr null, <4 x i64> %offsets64, <4 x i32> %mask, <4 x i64> %offsets64, <4 x i32> %mask)
-  call void @__pseudo_scatter64_float(<4 x i64> %addresses, <4 x i32> %ints, <4 x i32> %mask)
+  call void @__pseudo_scatter_float(<4 x ptr> %ptrs, <4 x i32> %ints, <4 x i32> %mask)
   %d = call <4 x i32> @__masked_load_i32(i64 %int, <4 x i1> zeroinitializer)
-  call void @__pseudo_prefetch_read_varying_2(<4 x i64> %addresses, <4 x float> %floats)
+  call void @__pseudo_prefetch_read_varying_2(<4 x ptr> %ptrs, <4 x float> %floats)
   call void @__masked_store_i32(ptr null, <8 x i32> %wide, <4 x i32> %mask)
-  %e = call <4 x i32> (...) @__pseudo_gather32_i32(<4 x i32> %offsets32, <4 x i32> %mask)
-  %f = call <128 x i8> @__pseudo_gather32_i8(<128 x i32> %huge, <128 x i32> %huge)
-  %g = call <4 x i32> @__pseudo_gather32_float(<4 x i32> %offsets32, <4 x i32> %mask)
-  %h = call <8 x i16> @__pseudo_gather64_i16(<4 x i64> %addresses, <4 x i32> %mask)
-  %i = call i32 @__pseudo_scatter32_i8(<4 x i32> %offsets32, <4 x i8> zeroinitializer, <4 x i32> %mask)
+  %e = call <4 x i32> (...) @__pseudo_gather_i32(<4 x ptr> %ptrs, <4 x i32> %mask)
+  %f = call <128 x double> @__pseudo_gather_double(<128 x ptr> %hugeptrs, <128 x i32> %huge)
+  %g = call <4 x i32> @__pseudo_gather_half(<4 x ptr> %ptrs, <4 x i32> %mask)
+  %h = call <8 x i64> @__pseudo_gather_i64(<4 x ptr> %ptrs, <4 x i32> %mask)
+  %i = call i32 @__pseudo_scatter_half(<4 x ptr> %ptrs, <4 x half> zeroinitializer, <4 x i32> %mask)
+  call void @__pseudo_scatter_i8(<4 x i64> %addresses, <4 x i8> zeroinitializer, <4 x i32> %mask)
   %j = call i32 @__prefetch_read_varying_1(<4 x i64> %addresses, <4 x i32> %mask)
   %k = call <4 x float> @__masked_load_float(ptr null, <4 x i64> %addresses)
   ret void
@@ -280,47 +296,55 @@ define void @malformed(<4 x i64> %addresses, <4 x i32> %offsets32, <4 x i64> %of
 ; as a whole, proves no status: choosing those lanes is a refinement, not a
 ; fact about the mask.
 ; CHECK-LABEL: memory accesses of @undef_mask_lanes:
-; CHECK-NEXT: gather __pseudo_gather64_float:
+; CHECK-NEXT: gather __pseudo_gather_float:
 ; CHECK-NEXT:   result: <4 x float> %on
-; CHECK-NEXT:   addresses: <4 x i64> %addresses
+; CHECK-NEXT:   addresses: <4 x ptr> %addresses
 ; CHECK-NEXT:   mask: <4 x i32> <i32 -1, i32 undef, i32 undef, i32 undef> (unknown)
 ; CHECK-NEXT:   source: unknown
 ; CHECK-NEXT:   common base: unknown
+; CHECK-NEXT:   address: per-lane base <4 x ptr> %addresses (argument)
+; CHECK-NEXT:     lanes: 0 0 0 0 (i64)
 ; CHECK-NEXT:   lane pattern of addresses: unknown; lane 0 not known defined
-; CHECK-NEXT: gather __pseudo_gather64_float:
+; CHECK-NEXT: gather __pseudo_gather_float:
 ; CHECK-NEXT:   result: <4 x float> %off
-; CHECK-NEXT:   addresses: <4 x i64> %addresses
+; CHECK-NEXT:   addresses: <4 x ptr> %addresses
 ; CHECK-NEXT:   mask: <4 x i32> <i32 0, i32 poison, i32 poison, i32 poison> (unknown)
 ; CHECK-NEXT:   source: unknown
 ; CHECK-NEXT:   common base: unknown
+; CHECK-NEXT:   address: per-lane base <4 x ptr> %addresses (argument)
+; CHECK-NEXT:     lanes: 0 0 0 0 (i64)
 ; CHECK-NEXT:   lane pattern of addresses: unknown; lane 0 not known defined
-; CHECK-NEXT: gather __pseudo_gather64_float:
+; CHECK-NEXT: gather __pseudo_gather_float:
 ; CHECK-NEXT:   result: <4 x float> %undef
-; CHECK-NEXT:   addresses: <4 x i64> %addresses
+; CHECK-NEXT:   addresses: <4 x ptr> %addresses
 ; CHECK-NEXT:   mask: <4 x i32> undef (unknown)
 ; CHECK-NEXT:   source: unknown
 ; CHECK-NEXT:   common base: unknown
+; CHECK-NEXT:   address: per-lane base <4 x ptr> %addresses (argument)
+; CHECK-NEXT:     lanes: 0 0 0 0 (i64)
 ; CHECK-NEXT:   lane pattern of addresses: unknown; lane 0 not known defined
-; CHECK-NEXT: gather __pseudo_gather64_float:
+; CHECK-NEXT: gather __pseudo_gather_float:
 ; CHECK-NEXT:   result: <4 x float> %poison
-; CHECK-NEXT:   addresses: <4 x i64> %addresses
+; CHECK-NEXT:   addresses: <4 x ptr> %addresses
 ; CHECK-NEXT:   mask: <4 x i32> poison (unknown)
 ; CHECK-NEXT:   source: unknown
 ; CHECK-NEXT:   common base: unknown
+; CHECK-NEXT:   address: per-lane base <4 x ptr> %addresses (argument)
+; CHECK-NEXT:     lanes: 0 0 0 0 (i64)
 ; CHECK-NEXT:   lane pattern of addresses: unknown; lane 0 not known defined
-define <4 x float> @undef_mask_lanes(<4 x i64> %addresses) {
-  %on = call <4 x float> @__pseudo_gather64_float(<4 x i64> %addresses, <4 x i32> <i32 -1, i32 undef, i32 undef, i32 undef>)
-  %off = call <4 x float> @__pseudo_gather64_float(<4 x i64> %addresses, <4 x i32> <i32 0, i32 poison, i32 poison, i32 poison>)
-  %undef = call <4 x float> @__pseudo_gather64_float(<4 x i64> %addresses, <4 x i32> undef)
-  %poison = call <4 x float> @__pseudo_gather64_float(<4 x i64> %addresses, <4 x i32> poison)
+define <4 x float> @undef_mask_lanes(<4 x ptr> %addresses) {
+  %on = call <4 x float> @__pseudo_gather_float(<4 x ptr> %addresses, <4 x i32> <i32 -1, i32 undef, i32 undef, i32 undef>)
+  %off = call <4 x float> @__pseudo_gather_float(<4 x ptr> %addresses, <4 x i32> <i32 0, i32 poison, i32 poison, i32 poison>)
+  %undef = call <4 x float> @__pseudo_gather_float(<4 x ptr> %addresses, <4 x i32> undef)
+  %poison = call <4 x float> @__pseudo_gather_float(<4 x ptr> %addresses, <4 x i32> poison)
   ret <4 x float> %on
 }
 
 ; IR-LABEL: define <4 x float> @general(
-; IR-NEXT: %g = call <4 x float> @__pseudo_gather64_float(<4 x i64> %addresses, <4 x i32> %mask)
-; IR-NEXT: %g32 = call <4 x i16> @__pseudo_gather32_i16(<4 x i32> %addresses32, <4 x i32> splat (i32 -1))
-; IR-NEXT: call void @__pseudo_scatter64_double(<4 x i64> %addresses, <4 x double> %values, <4 x i32> <i32 -1, i32 0, i32 -1, i32 0>)
-; IR-NEXT: call void @__pseudo_prefetch_read_varying_1(<4 x i64> %addresses, <4 x i32> zeroinitializer)
+; IR-NEXT: %g = call <4 x float> @__pseudo_gather_float(<4 x ptr> %ptrs, <4 x i32> %mask)
+; IR-NEXT: %g16 = call <4 x i16> @__pseudo_gather_i16(<4 x ptr> %ptrs, <4 x i32> splat (i32 -1))
+; IR-NEXT: call void @__pseudo_scatter_double(<4 x ptr> %ptrs, <4 x double> %values, <4 x i32> <i32 -1, i32 0, i32 -1, i32 0>)
+; IR-NEXT: call void @__pseudo_prefetch_read_varying_1(<4 x ptr> %ptrs, <4 x i32> zeroinitializer)
 ; IR-NEXT: call void @__prefetch_write_varying_3(<4 x i64> %addresses, <4 x i32> %mask)
 ; IR-NEXT: ret <4 x float> %g
 ; IR-LABEL: define <4 x half> @base_offsets(

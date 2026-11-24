@@ -10,7 +10,7 @@
 
 // REQUIRES: X86_ENABLED
 
-// STORE: @llvm.compiler.used = appending global [25 x ptr] [
+// STORE: @llvm.compiler.used = appending global [24 x ptr] [
 // STORE-SAME: ptr @__pseudo_masked_store_i32
 // STORE-SAME: ptr @__masked_store_i32
 // STORE-NOT: @__masked_store_i8

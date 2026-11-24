@@ -12,15 +12,14 @@ target datalayout = "e-m:e-p:32:32-p270:32:32-p271:32:32-p272:64:64-i128:128-f64
 
 @big = global i32 0
 
-declare <4 x float> @__pseudo_gather32_float(<4 x i32>, <4 x i32>)
+declare <4 x float> @__pseudo_gather_float(<4 x ptr>, <4 x i32>)
 
 ; CHECK-LABEL: memory accesses of @big_field:
 ; CHECK:      address: uniform base ptr getelementptr (%Big, ptr @big, i32 0, i32 1) (scalar, gep), based on root, object of 4 bytes{{$}}
 ; CHECK-NEXT:   term: <4 x i32> %i * 1
 define <4 x float> @big_field(<4 x i32> %i, <4 x i32> %m) {
   %p = getelementptr i8, ptr getelementptr (%Big, ptr @big, i32 0, i32 1), <4 x i32> %i
-  %a = ptrtoint <4 x ptr> %p to <4 x i32>
-  %v = call <4 x float> @__pseudo_gather32_float(<4 x i32> %a, <4 x i32> %m)
+  %v = call <4 x float> @__pseudo_gather_float(<4 x ptr> %p, <4 x i32> %m)
   ret <4 x float> %v
 }
 
@@ -30,7 +29,6 @@ define <4 x float> @big_field(<4 x i32> %i, <4 x i32> %m) {
 ; CHECK:        lanes: 0 0 0 0 (i32)
 define <4 x float> @wide_stride(ptr %r, <4 x i32> %i, <4 x i32> %m) {
   %p = getelementptr [4294967296 x i8], ptr %r, <4 x i32> %i
-  %a = ptrtoint <4 x ptr> %p to <4 x i32>
-  %v = call <4 x float> @__pseudo_gather32_float(<4 x i32> %a, <4 x i32> %m)
+  %v = call <4 x float> @__pseudo_gather_float(<4 x ptr> %p, <4 x i32> %m)
   ret <4 x float> %v
 }

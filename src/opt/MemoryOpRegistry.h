@@ -61,7 +61,8 @@ struct MemoryOpKey {
     MemoryElement element = MemoryElement::None;
     MemoryOpFlavor flavor = MemoryOpFlavor::Pseudo;
     /** Lane width in bits of the addresses or offsets operand; 0 for the
-        Pointer form, which has no integer address operand. */
+        Pointer form, which has no integer address operand, and for the
+        general pseudo forms, whose addresses are a vector of pointers. */
     uint8_t offsetBits = 0;
     PrefetchHint hint = PrefetchHint::None;
 };
@@ -112,7 +113,8 @@ unsigned GetMemoryElementBytes(MemoryElement element);
 /** True when type is the signature of op for some lane count: the
     parameters its layout names, in order, with an integer vector mask of at
     most ISPC_MAX_NVEC lanes that gives the lane count of every other
-    vector, address and offset lanes of op's offset width, a pointer base,
+    vector, address and offset lanes of op's offset width (addresses that are
+    a vector of pointers if the offset width is 0), a pointer base,
     an i32 scale, a delta of the offsets' type, and op's element type for
     the stored value or the result. Variadic types never match. */
 bool HasMemoryOpSignature(const MemoryOp &op, llvm::FunctionType *type);
