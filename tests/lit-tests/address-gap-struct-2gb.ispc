@@ -1,9 +1,7 @@
-// Known address gap: with 32-bit addressing, the byte offset 2^31 of a struct
-// member read through a varying pointer is sign extended, so the gather reads
-// p - 2 GB instead of p + 2 GB. Through a uniform pointer, and with 64-bit
-// addressing, it is right (address-gaps-ok.ispc).
-//
-// XFAIL until member offsets of 2 GB or more are zero extended. See
+// With 32-bit addressing, the byte offset 2^31 of a struct member read
+// through a varying pointer is added at 64 bits, so the gather reads p + 2 GB,
+// not p - 2 GB as when it was sign extended from 32 bits. Through a uniform
+// pointer, and with 64-bit addressing, see address-gaps-ok.ispc. See
 // address-gaps.inc for the kernels.
 
 // RUN: %{ispc} --pic --target=sse4-i32x4 -O2 --woff -h %t-sse4.h %S/address-gaps.inc -o %t-sse4.o
@@ -18,4 +16,3 @@
 
 // Like 3985-1.ispc, this assumes that x86-64 hosts support AVX2.
 // REQUIRES: LINUX_HOST && X86_ENABLED && X86_64_HOST
-// XFAIL: *

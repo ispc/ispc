@@ -1906,28 +1906,28 @@ static llvm::Value *lEmitBinaryPointerArith(BinaryExpr::Op op, llvm::Value *valu
                 ctx->BinaryOperator(llvm::Instruction::Sub, value0, value1, type0, WrapSemantics::None, "ptr_diff");
 
             // Now divide by the size of the type that the pointer
-            // points to in order to return the difference in elements.
-            llvm::Type *llvmElementType = ptrType->GetBaseType()->LLVMType(g->ctx);
-            llvm::Value *size = g->target->SizeOf(llvmElementType, ctx->GetCurrentBasicBlock());
+            // points to in order to return the difference in elements: its
+            // size in memory, by which pointer addition steps (a varying
+            // bool is stored as one byte per lane). With 32-bit addressing
+            // on a 64-bit target the difference is a 32-bit value, but the
+            // byte delta is divided at 64 bits first: a difference in
+            // elements that fits in 32 bits may be a byte delta that doesn't,
+            // like 2^29 elements of 4 bytes.
+            llvm::Type *llvmElementType = ptrType->GetBaseType()->LLVMStorageType(g->ctx);
+            const bool narrowed = g->target->is32Bit() == false && g->opt.force32BitAddressing == true;
+            llvm::Value *size = narrowed ? LLVMInt64(g->target->getDataLayout()->getTypeStoreSize(llvmElementType))
+                                         : g->target->SizeOf(llvmElementType, ctx->GetCurrentBasicBlock());
             if (ptrType->IsVaryingType()) {
                 size = ctx->SmearUniform(size);
             }
-
-            if (g->target->is32Bit() == false && g->opt.force32BitAddressing == true) {
-                // If we're doing 32-bit addressing math on a 64-bit
-                // target, then trunc the delta down to a 32-bit value.
-                // (Thus also matching what will be a 32-bit value
-                // returned from SizeOf above.)
-                if (ptrType->IsUniformType()) {
-                    delta = ctx->TruncInst(delta, LLVMTypes::Int32Type, "trunc_ptr_delta");
-                } else {
-                    delta = ctx->TruncInst(delta, LLVMTypes::Int32VectorType, "trunc_ptr_delta");
-                }
+            llvm::Value *elements =
+                ctx->BinaryOperator(llvm::Instruction::SDiv, delta, size, type0, WrapSemantics::None, "element_diff");
+            if (narrowed) {
+                elements = ctx->TruncInst(elements,
+                                          ptrType->IsUniformType() ? LLVMTypes::Int32Type : LLVMTypes::Int32VectorType,
+                                          "element_diff32");
             }
-
-            // And now do the actual division
-            return ctx->BinaryOperator(llvm::Instruction::SDiv, delta, size, type0, WrapSemantics::None,
-                                       "element_diff");
+            return elements;
         } else {
             // ptr - integer
             llvm::Value *zero = lLLVMConstantValue(type1, g->ctx, 0.);
@@ -9356,7 +9356,8 @@ llvm::Value *SizeOfExpr::GetValue(FunctionEmitContext *ctx) const {
         t = t->GetReferenceTarget();
     }
 
-    llvm::Type *llvmType = t->LLVMType(g->ctx);
+    // The size in memory, as in GetConstant().
+    llvm::Type *llvmType = t->LLVMStorageType(g->ctx);
     if (llvmType == nullptr) {
         return nullptr;
     }
@@ -9436,6 +9437,27 @@ SizeOfExpr *SizeOfExpr::Instantiate(TemplateInstantiation &templInst) const {
     return new SizeOfExpr(type->ResolveDependence(templInst), pos);
 }
 
+/** Returns true if the size of type in memory depends on the target: a
+    varying type has an element per lane, and a uniform short vector is padded
+    to a number of elements that depends on the data type width of the target,
+    as uniform int8<4> is 4 bytes on sse4-i32x4 and 8 on avx2-i16x16. */
+static bool lSizeDependsOnTarget(const Type *type) {
+    if (type->IsVaryingType() || CastType<VectorType>(type) != nullptr) {
+        return true;
+    }
+    if (const ArrayType *at = CastType<ArrayType>(type)) {
+        return lSizeDependsOnTarget(at->GetElementType());
+    }
+    if (const StructType *st = CastType<StructType>(type)) {
+        for (int i = 0; i < st->GetElementCount(); ++i) {
+            if (lSizeDependsOnTarget(st->GetElementType(i))) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
 std::pair<llvm::Constant *, bool> SizeOfExpr::GetConstant(const Type *rtype) const {
     const Type *t = expr ? expr->GetType() : type;
     if (t == nullptr) {
@@ -9446,12 +9468,10 @@ std::pair<llvm::Constant *, bool> SizeOfExpr::GetConstant(const Type *rtype) con
         t = t->GetReferenceTarget();
     }
 
-    bool isNotValidForMultiTargetGlobal = false;
-    if (t->IsVaryingType()) {
-        isNotValidForMultiTargetGlobal = true;
-    }
+    bool isNotValidForMultiTargetGlobal = lSizeDependsOnTarget(t);
 
-    llvm::Type *llvmType = t->LLVMType(g->ctx);
+    // The size in memory: a varying bool is stored as one byte per lane.
+    llvm::Type *llvmType = t->LLVMStorageType(g->ctx);
     if (llvmType == nullptr) {
         return std::pair<llvm::Constant *, bool>(nullptr, false);
     }
@@ -10744,30 +10764,37 @@ llvm::Value *NewExpr::GetValue(FunctionEmitContext *ctx) const {
     // Compute the total amount of memory to allocate, allocSize, as the
     // product of the number of elements to allocate and the size of a
     // single element.
-    llvm::Type *llvmAllocType = allocType->LLVMType(g->ctx);
+    // The size in memory, which is also the stride of pointer arithmetic.
+    llvm::Type *llvmAllocType = allocType->LLVMStorageType(g->ctx);
     Assert(llvmAllocType);
     llvm::Value *eltSize = g->target->SizeOf(llvmAllocType, ctx->GetCurrentBasicBlock());
+    if (!g->target->is32Bit() && countValue->getType()->getScalarType() != LLVMTypes::Int64Type) {
+        // A 64-bit runtime takes 64-bit sizes, which a 32-bit count times
+        // the element size may need.
+        countValue =
+            ctx->ZExtInst(countValue, isVarying ? LLVMTypes::Int64VectorType : LLVMTypes::Int64Type, "count64");
+        eltSize = LLVMInt64(g->target->getDataLayout()->getTypeStoreSize(llvmAllocType));
+    }
     if (isVarying) {
         eltSize = ctx->SmearUniform(eltSize, "smear_size");
     }
+    // The count is unsigned (TypeCheck()).
     llvm::Value *allocSize =
-        ctx->BinaryOperator(llvm::Instruction::Mul, countValue, eltSize, nullptr, WrapSemantics::NSW, "alloc_size");
+        ctx->BinaryOperator(llvm::Instruction::Mul, countValue, eltSize, nullptr, WrapSemantics::NUW, "alloc_size");
 
     // Determine which allocation builtin function to call: uniform or
-    // varying, and taking 32-bit or 64-bit allocation counts.
+    // varying, for a 32-bit or 64-bit runtime.
     llvm::Function *func = nullptr;
     if (isVarying) {
         if (g->target->is32Bit()) {
             func = m->module->getFunction(builtin::__new_varying32_32rt);
-        } else if (g->opt.force32BitAddressing) {
-            func = m->module->getFunction(builtin::__new_varying32_64rt);
         } else {
             func = m->module->getFunction(builtin::__new_varying64_64rt);
         }
     } else {
         // FIXME: __new_uniform_32rt should take i32
         if (allocSize->getType() != LLVMTypes::Int64Type) {
-            allocSize = ctx->SExtInst(allocSize, LLVMTypes::Int64Type, "alloc_size64");
+            allocSize = ctx->ZExtInst(allocSize, LLVMTypes::Int64Type, "alloc_size64");
         }
         if (g->target->is32Bit()) {
             func = m->module->getFunction(builtin::__new_uniform_32rt);

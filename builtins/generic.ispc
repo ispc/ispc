@@ -1394,13 +1394,21 @@ EXT READNONE varying double __shuffle2_double(varying double v0, varying double 
 // on Windows we have to use _aligned_malloc/_aligned_free,
 // while on Unix we use posix_memalign/free
 
+// The sizes that the allocators take are size_t, as wide as the pointers of
+// the runtime.
+#if RUNTIME == 64
+#define ALLOC_SIZE_T uint64
+#else
+#define ALLOC_SIZE_T uint32
+#endif
+
 #if BUILD_OS == UNIX
-EXT uniform int32 posix_memalign(uniform int8 * uniform * uniform, uniform int32, uniform int32);
+EXT uniform int32 posix_memalign(uniform int8 * uniform * uniform, uniform ALLOC_SIZE_T, uniform ALLOC_SIZE_T);
 EXT void free(uniform int8 *uniform);
 #endif // BUILD_OS == UNIX
 
 #if BUILD_OS == WINDOWS
-EXT uniform int8 *uniform _aligned_malloc(uniform int32, uniform int32);
+EXT uniform int8 *uniform _aligned_malloc(uniform ALLOC_SIZE_T, uniform ALLOC_SIZE_T);
 EXT void _aligned_free(uniform int8 *uniform);
 #endif // BUILD_OS == WINDOWS
 
@@ -1439,7 +1447,7 @@ EXT uniform int8 *uniform __new_uniform_64rt(uniform int64 size) {
 UNMANGLED CDECL varying int64 __new_varying32_64rt(varying int32 size) {
     varying int64 addr = 0;
     foreach_active(i) {
-        uniform int32 s = __extract(size, i);
+        uniform uint32 s = __extract(size, i);
         uniform int8 *uniform ptr = 0;
         posix_memalign(&ptr, __memory_alignment, s);
         addr = __insert(addr, i, (uniform int64)ptr);
@@ -1490,7 +1498,7 @@ EXT uniform int8 *uniform __new_uniform_64rt(uniform int64 size) { return _align
 UNMANGLED CDECL varying int64 __new_varying32_64rt(varying int32 size) {
     varying int64 addr = 0;
     foreach_active(i) {
-        uniform int32 s = __extract(size, i);
+        uniform uint32 s = __extract(size, i);
         uniform int8 *uniform ptr = _aligned_malloc(s, __memory_alignment);
         addr = __insert(addr, i, (uniform int64)ptr);
     }
