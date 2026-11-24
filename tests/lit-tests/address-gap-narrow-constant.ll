@@ -7,7 +7,7 @@
 ; REQUIRES: X86_ENABLED
 ; XFAIL: *
 
-declare <4 x float> @__pseudo_gather64_float(<4 x i64>, <4 x i32>)
+declare <4 x float> @__pseudo_gather_float(<4 x ptr>, <4 x i32>)
 declare <4 x float> @__pseudo_gather_factored_base_offsets64_float(ptr, <4 x i64>, i32, <4 x i64>, <4 x i32>)
 declare <4 x float> @__pseudo_gather_factored_base_offsets32_float(ptr, <4 x i32>, i32, <4 x i32>, <4 x i32>)
 declare <4 x float> @__masked_load_float(ptr, <4 x i32>)
@@ -25,6 +25,7 @@ define <4 x float> @unfolded_displacement(ptr %base, <4 x i32> %x, <4 x i32> %ma
   %c = add <4 x i64> <i64 2147483647, i64 2147483647, i64 2147483647, i64 2147483647>, <i64 1, i64 1, i64 1, i64 1>
   %off = add <4 x i64> %sx, %c
   %addresses = add <4 x i64> %bases, %off
-  %v = call <4 x float> @__pseudo_gather64_float(<4 x i64> %addresses, <4 x i32> %mask)
+  %addresses.ptrs = inttoptr <4 x i64> %addresses to <4 x ptr>
+  %v = call <4 x float> @__pseudo_gather_float(<4 x ptr> %addresses.ptrs, <4 x i32> %mask)
   ret <4 x float> %v
 }

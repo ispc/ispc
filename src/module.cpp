@@ -18,6 +18,7 @@
 #include "llvmutil.h"
 #include "opt.h"
 #include "opt/LowerVaryingGEPs.h"
+#include "opt/MemoryOpRegistry.h"
 #include "stmt.h"
 #include "sym.h"
 #include "type.h"
@@ -1295,7 +1296,13 @@ void Module::AddFunctionDeclaration(const std::string &name, const FunctionType 
             return;
         }
     }
-    llvm::Function *function = functionType->CreateLLVMFunction(functionName, g->ctx, /*disableMask*/ isExternCorSYCL);
+    // The pseudo memory operations take varying addresses as vectors of
+    // pointers also on Xe: they are replaced before the device compiler sees
+    // them.
+    const MemoryOp *memoryOp = LookupMemoryOp(functionName);
+    bool xePointersAsIntegers = memoryOp == nullptr || memoryOp->flavor() != MemoryOpFlavor::Pseudo;
+    llvm::Function *function =
+        functionType->CreateLLVMFunction(functionName, g->ctx, /*disableMask*/ isExternCorSYCL, xePointersAsIntegers);
 
     if (g->target_os == TargetOS::windows) {
         // Make export functions callable from DLLs.

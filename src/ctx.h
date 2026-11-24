@@ -451,6 +451,15 @@ class FunctionEmitContext {
     llvm::Value *PtrToIntInst(llvm::Value *value, llvm::Type *type, const llvm::Twine &name = "");
     llvm::Value *IntToPtrInst(llvm::Value *value, llvm::Type *type, const llvm::Twine &name = "");
 
+    /** Given the vector of pointers ptrs, return it as the addresses operand,
+        of type type, of a pseudo gather, scatter or prefetch, which takes
+        only the addresses: in its address space, with an addrspacecast if it
+        is in another one. On Xe the pointers keep their integers, as a
+        varying pointer did as a vector of integers: a cast of a generic
+        pointer to the private space of the operand would say that it points
+        to private memory, while it may point to global memory. */
+    llvm::Value *CastToPseudoAddresses(llvm::Value *ptrs, llvm::Type *type);
+
     llvm::Instruction *TruncInst(llvm::Value *value, llvm::Type *type, const llvm::Twine &name = "");
     llvm::Instruction *CastInst(llvm::Instruction::CastOps op, llvm::Value *value, llvm::Type *type,
                                 const llvm::Twine &name = "");
