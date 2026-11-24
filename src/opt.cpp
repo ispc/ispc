@@ -383,6 +383,8 @@ void ispc::Optimize(llvm::Module *module, int optLevel) {
             // the CFG mess SROAPass may created if allowed to modify CFG, so forbid that.
             optPM.addFunctionPass(llvm::SROAPass(llvm::SROAOptions::PreserveCFG));
             optPM.addFunctionPass(ReplaceLLVMIntrinsics());
+            // SPIR-V has no vectors of pointers.
+            optPM.addFunctionPass(LowerPointerVectorsPass());
             optPM.addFunctionPass(CheckIRForXeTarget());
             optPM.addFunctionPass(MangleOpenCLBuiltins());
             optPM.commitFunctionToModulePassManager();
@@ -686,6 +688,8 @@ void ispc::Optimize(llvm::Module *module, int optLevel) {
 #ifdef ISPC_XE_ENABLED
         if (g->target->isXeTarget()) {
             optPM.initFunctionPassManager();
+            // SPIR-V has no vectors of pointers.
+            optPM.addFunctionPass(LowerPointerVectorsPass());
             optPM.addFunctionPass(CheckIRForXeTarget());
             optPM.addFunctionPass(MangleOpenCLBuiltins());
             optPM.commitFunctionToModulePassManager();
