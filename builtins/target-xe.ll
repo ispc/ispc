@@ -1161,7 +1161,7 @@ define <WIDTH x $1>
 
 define <WIDTH x $1>
 @__gather_base_offsets64_$1(i8 * %ptr, i32 %offset_scale, <WIDTH x i64> %offsets, <WIDTH x MASK> %vecmask) nounwind readonly alwaysinline {
-  %offset_scale64 = zext i32 %offset_scale to i64
+  %offset_scale64 = sext i32 %offset_scale to i64
   %scale = insertelement <WIDTH x i64> poison, i64 %offset_scale64, i32 0
   %scale_shuffle = shufflevector <WIDTH x i64> %scale, <WIDTH x i64> poison, <WIDTH x i32> zeroinitializer
   %new_offsets_scaled = mul <WIDTH x i64> %offsets, %scale_shuffle
@@ -1258,7 +1258,7 @@ define void
 
 define void
 @__scatter_base_offsets64_$1(i8* %ptr, i32 %offset_scale, <WIDTH x i64> %offsets, <WIDTH x $1> %vals, <WIDTH x MASK> %vecmask) nounwind {
-  %offset_scale64 = zext i32 %offset_scale to i64
+  %offset_scale64 = sext i32 %offset_scale to i64
   %scale = insertelement <WIDTH x i64> poison, i64 %offset_scale64, i32 0
   %scale_shuffle = shufflevector <WIDTH x i64> %scale, <WIDTH x i64> poison, <WIDTH x i32> zeroinitializer
   %new_offsets_scaled = mul <WIDTH x i64> %offsets, %scale_shuffle

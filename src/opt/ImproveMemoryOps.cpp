@@ -981,14 +981,13 @@ static llvm::Instruction *lReverseVector(llvm::Value *v, llvm::Instruction *inse
                                        ISPC_INSERTION_POINT_INSTRUCTION(insertBefore));
 }
 
-/** The scale of a gather or scatter as a vector of vecType. The factored
-    lowerings sign extend the i32 scale (lOffsetAddress in
-    ReplacePseudoMemoryOps.cpp), so a factored scale may be negative; the base-offset
-    lowerings zero extend their hardware scale of 1, 2, 4 or 8. */
-static llvm::Constant *lGetOffsetScaleVec(llvm::Value *offsetScale, llvm::Type *vecType, bool isSigned) {
+/** The scale of a gather or scatter as a vector of vecType. The i32 scale is
+    signed in every based form, as the lowerings sign extend it (lOffsetAddress
+    in ReplacePseudoMemoryOps.cpp). */
+static llvm::Constant *lGetOffsetScaleVec(llvm::Value *offsetScale, llvm::Type *vecType) {
     llvm::ConstantInt *offsetScaleInt = llvm::dyn_cast<llvm::ConstantInt>(offsetScale);
     Assert(offsetScaleInt != nullptr);
-    int64_t scaleValue = isSigned ? offsetScaleInt->getSExtValue() : (int64_t)offsetScaleInt->getZExtValue();
+    int64_t scaleValue = offsetScaleInt->getSExtValue();
 
     std::vector<llvm::Constant *> scales;
     for (int i = 0; i < g->target->getVectorWidth(); ++i) {
@@ -1047,7 +1046,7 @@ static std::optional<MemoryPlan> lPlanLoadStore(const MemoryAccess &access) {
         llvm::Value *constOffsets = access.delta();
 
         // Compute the full offset vector: offsetScale * varyingOffsets + constOffsets
-        llvm::Constant *offsetScaleVec = lGetOffsetScaleVec(offsetScale, varyingOffsets->getType(), /*isSigned*/ true);
+        llvm::Constant *offsetScaleVec = lGetOffsetScaleVec(offsetScale, varyingOffsets->getType());
 
         llvm::Value *scaledVarying =
             llvm::BinaryOperator::Create(llvm::Instruction::Mul, offsetScaleVec, varyingOffsets, "scaled_varying",
@@ -1063,7 +1062,7 @@ static std::optional<MemoryPlan> lPlanLoadStore(const MemoryAccess &access) {
         if (offsetScaleInt != nullptr && offsetScaleInt->isOne()) {
             fullOffsets = offsets;
         } else {
-            llvm::Value *offsetScaleVec = lGetOffsetScaleVec(offsetScale, offsets->getType(), /*isSigned*/ false);
+            llvm::Value *offsetScaleVec = lGetOffsetScaleVec(offsetScale, offsets->getType());
             fullOffsets = llvm::BinaryOperator::Create(llvm::Instruction::Mul, offsetScaleVec, offsets,
                                                        "scaled_offsets", ISPC_INSERTION_POINT_INSTRUCTION(callInst));
         }
@@ -1170,6 +1169,34 @@ static std::optional<MemoryPlan> lPlanLoadStore(const MemoryAccess &access) {
     }
 }
 
+/** The byte offsets of the lanes of a based form from its base, as its
+    lowering computes them: sext(offsets) * scale + sext(delta) at the width
+    of the base pointer. For 32-bit offsets with 64-bit pointers they are
+    computed again at 64 bits: the 32-bit full offsets of lPlanLoadStore()
+    may wrap where the addresses don't. Other offsets are returned as they
+    are. */
+static llvm::Value *lWidenFullOffsets(const MemoryAccess &access, llvm::Value *fullOffsets) {
+    llvm::CallInst *callInst = access.call;
+    const llvm::DataLayout &DL = callInst->getModule()->getDataLayout();
+    unsigned pointerBits = DL.getPointerSizeInBits(access.base()->getType()->getPointerAddressSpace());
+    if (access.offsetBits() == 0 || access.offsetBits() >= pointerBits) {
+        return fullOffsets;
+    }
+    llvm::FixedVectorType *wideType =
+        llvm::FixedVectorType::get(llvm::IntegerType::get(*g->ctx, pointerBits), access.laneCount());
+    llvm::IRBuilder<> builder(callInst);
+    llvm::Value *offsets = builder.CreateSExt(access.offsets(), wideType, "offsets_wide");
+    // The scale is signed in every based form, as in the lowering
+    // (lOffsetAddress in ReplacePseudoMemoryOps).
+    llvm::ConstantInt *scale = llvm::cast<llvm::ConstantInt>(access.scale());
+    llvm::Value *wide = builder.CreateMul(
+        offsets, llvm::ConstantInt::get(wideType, scale->getValue().sext(pointerBits)), "scaled_wide");
+    if (access.delta() != nullptr) {
+        wide = builder.CreateAdd(wide, builder.CreateSExt(access.delta(), wideType, "delta_wide"), "full_wide");
+    }
+    return wide;
+}
+
 /** Emits a Broadcast, Load, ReverseLoad, Store or ReverseStore plan of
     lPlanLoadStore() in place of the access. */
 static llvm::Instruction *lEmitLoadStore(const MemoryAccess &access, const MemoryPlan &plan) {
@@ -1178,7 +1205,7 @@ static llvm::Instruction *lEmitLoadStore(const MemoryAccess &access, const Memor
     // @__pseudo_gather_base_offsets32_i8(ptr, i32, <WIDTH x i32>, <WIDTH x MASK>)
     llvm::Type *baseType = LLVMTypes::Int8Type;
     llvm::Value *base = plan.base;
-    llvm::Value *fullOffsets = plan.offsets;
+    llvm::Value *fullOffsets = lWidenFullOffsets(access, plan.offsets);
     llvm::Value *mask = access.mask();
 
     SourcePos pos;
