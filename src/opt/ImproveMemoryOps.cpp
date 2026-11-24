@@ -57,6 +57,8 @@ static bool lSplitIsNUW(llvm::Value *vec) {
     Finally, if there aren't any constant (or, respectivaly, variable)
     components, the corresponding return value may be set to nullptr.
  */
+static bool lSplitIsNSW(llvm::Value *vec);
+
 static void lExtractConstantOffset(llvm::Value *vec, llvm::Value **constOffset, llvm::Value **variableOffset,
                                    llvm::Instruction *insertBefore) {
     if (llvm::isa<llvm::ConstantVector>(vec) || llvm::isa<llvm::ConstantDataVector>(vec) ||
@@ -83,6 +85,16 @@ static void lExtractConstantOffset(llvm::Value *vec, llvm::Value **constOffset, 
                 *variableOffset = vec;
                 return;
             }
+        }
+        // Likewise sext(c + v) is sext(c) + sext(v) only if c + v doesn't wrap
+        // as a signed value: (int8)(x + 1) for x = 127 is -128, not 128. And
+        // a cast other than an extension or a truncation doesn't keep a sum.
+        if ((opcode == llvm::Instruction::SExt && !lSplitIsNSW(cast->getOperand(0))) ||
+            (opcode != llvm::Instruction::SExt && opcode != llvm::Instruction::ZExt &&
+             opcode != llvm::Instruction::Trunc)) {
+            *constOffset = nullptr;
+            *variableOffset = vec;
+            return;
         }
 
         // Check the cast target.
@@ -255,8 +267,12 @@ static bool lIsIntegerSplat(llvm::Value *v, int *splat) {
         return false;
     }
 
-    int64_t splatVal = ci->getSExtValue();
-    *splat = (int)splatVal;
+    // A multiplier that doesn't fit an int isn't one of the small scales;
+    // truncating it would drop its high bits.
+    if (ci->getBitWidth() > 64 || ci->getSExtValue() != (int)ci->getSExtValue()) {
+        return false;
+    }
+    *splat = (int)ci->getSExtValue();
     return true;
 }
 
@@ -275,9 +291,7 @@ static llvm::Value *lExtract248Scale(llvm::Value *splatOperand, int splatValue, 
 
         if ((splatValue % scale) == 0) {
             // *result = otherOperand * splatOperand / scale;
-            llvm::Value *splatScaleVec = (splatOperand->getType() == LLVMTypes::Int32VectorType)
-                                             ? LLVMInt32Vector(scale)
-                                             : LLVMInt64Vector(scale);
+            llvm::Value *splatScaleVec = llvm::ConstantInt::get(splatOperand->getType(), scale);
             llvm::Value *splatDiv = llvm::BinaryOperator::Create(llvm::Instruction::SDiv, splatOperand, splatScaleVec,
                                                                  "div", ISPC_INSERTION_POINT_INSTRUCTION(insertBefore));
             *result = llvm::BinaryOperator::Create(llvm::Instruction::Mul, splatDiv, otherOperand, "mul",
@@ -331,7 +345,7 @@ static llvm::Value *lExtractNUWScale(llvm::Value **vec) {
     8x to one of two registers being added together for an addressing
     calculation.
  */
-static llvm::Value *lExtractOffsetVector248Scale(llvm::Value **vec) {
+static llvm::Value *lExtractOffsetVector248Scale(llvm::Value **vec, bool noWrap) {
     llvm::CastInst *cast = llvm::dyn_cast<llvm::CastInst>(*vec);
     if (cast != nullptr) {
         llvm::Value *castOp = cast->getOperand(0);
@@ -339,9 +353,15 @@ static llvm::Value *lExtractOffsetVector248Scale(llvm::Value **vec) {
         if (cast->getOpcode() == llvm::Instruction::ZExt && !cast->hasNonNeg()) {
             // zext(x * s) is zext(x) * s only if x * s doesn't wrap.
             scale = lExtractNUWScale(&castOp);
+        } else if (cast->getOpcode() == llvm::Instruction::SExt || cast->getOpcode() == llvm::Instruction::ZExt) {
+            // sext(x * s) is sext(x) * s only if x * s doesn't wrap as a
+            // signed value, and the same for the sums below: only operators
+            // with nsw are looked through. A zext nneg is handled like a sext.
+            scale = lExtractOffsetVector248Scale(&castOp, true);
         } else {
-            // Check the cast target. A zext nneg is handled like a sext.
-            scale = lExtractOffsetVector248Scale(&castOp);
+            // Another cast, like a truncation or a bitcast of a float, doesn't
+            // keep a factor of its operand.
+            return LLVMInt32(1);
         }
         if (scale == nullptr) {
             return nullptr;
@@ -366,17 +386,25 @@ static llvm::Value *lExtractOffsetVector248Scale(llvm::Value **vec) {
         return LLVMInt32(1);
     }
 
+    // Below a sign extension, an operator that may wrap isn't looked through.
+    if (noWrap) {
+        llvm::OverflowingBinaryOperator *ob = llvm::dyn_cast<llvm::OverflowingBinaryOperator>(bop);
+        llvm::PossiblyDisjointInst *pd = llvm::dyn_cast<llvm::PossiblyDisjointInst>(bop);
+        if (ob != nullptr ? !ob->hasNoSignedWrap() : !(pd != nullptr && pd->isDisjoint())) {
+            return LLVMInt32(1);
+        }
+    }
     llvm::Value *op0 = bop->getOperand(0), *op1 = bop->getOperand(1);
     if ((bop->getOpcode() == llvm::Instruction::Add) || IsOrEquivalentToAdd(bop)) {
         if (llvm::isa<llvm::ConstantAggregateZero>(op0)) {
             *vec = op1;
-            return lExtractOffsetVector248Scale(vec);
+            return lExtractOffsetVector248Scale(vec, noWrap);
         } else if (llvm::isa<llvm::ConstantAggregateZero>(op1)) {
             *vec = op0;
-            return lExtractOffsetVector248Scale(vec);
+            return lExtractOffsetVector248Scale(vec, noWrap);
         } else {
-            llvm::Value *s0 = lExtractOffsetVector248Scale(&op0);
-            llvm::Value *s1 = lExtractOffsetVector248Scale(&op1);
+            llvm::Value *s0 = lExtractOffsetVector248Scale(&op0, noWrap);
+            llvm::Value *s1 = lExtractOffsetVector248Scale(&op1, noWrap);
             if (s0 == s1) {
                 *vec = llvm::BinaryOperator::Create(llvm::Instruction::Add, op0, op1, "new_add",
                                                     ISPC_INSERTION_POINT_INSTRUCTION(bop));
@@ -469,14 +497,12 @@ static bool lOffsets32BitSafe(llvm::Value **variableOffsetPtr, llvm::Value **con
             if (LLVMExtractVectorInts(constOffset, elts, &nElts)) {
                 return false;
             }
-            // FIXME: otherwise we just assume that all constant offsets
-            // can actually always fit into 32-bits...  (This could be
-            // wrong, but it should be only in pretty esoteric cases).  We
-            // make this assumption for now since we sometimes generate
-            // constants that need constant folding before we really have a
-            // constant vector out of them, and
-            // llvm::ConstantFoldInstruction() doesn't seem to be doing
-            // enough for us in some cases if we call it from here.
+            // A constant part that isn't folded yet fits if its sign bits
+            // show that it is the sign extension of its low 32 bits; a lane
+            // of (programIndex & 1) << 32 doesn't.
+            if (llvm::ComputeNumSignBits(constOffset, insertBefore->getModule()->getDataLayout()) <= 32) {
+                return false;
+            }
             constOffset = new llvm::TruncInst(constOffset, LLVMTypes::Int32VectorType,
                                               llvm::Twine(constOffset->getName()) + "_trunc",
                                               ISPC_INSERTION_POINT_INSTRUCTION(insertBefore));
@@ -486,26 +512,6 @@ static bool lOffsets32BitSafe(llvm::Value **variableOffsetPtr, llvm::Value **con
     *variableOffsetPtr = variableOffset;
     *constOffsetPtr = constOffset;
     return true;
-}
-
-/** Check to see if the offset value is composed of a string of Adds,
-    SExts, and Constant Vectors that are 32-bit safe.  Recursively
-    explores the operands of Add instructions (as they might themselves
-    be adds that eventually terminate in constant vectors or a SExt.)
- */
-
-static bool lIs32BitSafeHelper(llvm::Value *v) {
-    // handle Adds, SExts, Constant Vectors
-    if (llvm::BinaryOperator *bop = llvm::dyn_cast<llvm::BinaryOperator>(v)) {
-        if ((bop->getOpcode() == llvm::Instruction::Add) || IsOrEquivalentToAdd(bop)) {
-            return lIs32BitSafeHelper(bop->getOperand(0)) && lIs32BitSafeHelper(bop->getOperand(1));
-        }
-        return false;
-    } else if (llvm::SExtInst *sext = llvm::dyn_cast<llvm::SExtInst>(v)) {
-        return sext->getOperand(0)->getType() == LLVMTypes::Int32VectorType;
-    } else {
-        return lVectorIs32BitInts(v);
-    }
 }
 
 /** Check to see if the single offset vector can safely be represented with
@@ -523,13 +529,11 @@ static bool lOffsets32BitSafe(llvm::Value **offsetPtr, llvm::Instruction *insert
         // sext of a 32-bit vector -> the 32-bit vector is good
         *offsetPtr = sext->getOperand(0);
         return true;
-    } else if (lIs32BitSafeHelper(offset)) {
-        // The only constant vector we should have here is a vector of
-        // all zeros (i.e. a ConstantAggregateZero, but just in case,
-        // do the more general check with lVectorIs32BitInts().
-
-        // Alternatively, offset could be a sequence of adds terminating
-        // in safe constant vectors or a SExt.
+    } else if (lVectorIs32BitInts(offset) ||
+               llvm::ComputeNumSignBits(offset, insertBefore->getModule()->getDataLayout()) > 32) {
+        // A constant vector that fits, or a value whose sign bits show that
+        // it is the sign extension of its low 32 bits. A sum of two sign
+        // extended 32-bit values, for one, may not be.
         *offsetPtr = new llvm::TruncInst(offset, LLVMTypes::Int32VectorType, llvm::Twine(offset->getName()) + "_trunc",
                                          ISPC_INSERTION_POINT_INSTRUCTION(insertBefore));
         return true;
@@ -1038,7 +1042,7 @@ static std::optional<MemoryPlan> lPlanBasedForm(const MemoryAccess &access) {
         // See if the offsets are scaled by 2, 4, or 8.  If so,
         // extract that scale factor and rewrite the offsets to remove
         // it.
-        llvm::Value *offsetScale = lExtractOffsetVector248Scale(&offsetVector);
+        llvm::Value *offsetScale = lExtractOffsetVector248Scale(&offsetVector, false);
 
         // If we're doing 32-bit addressing on a 64-bit target, here we
         // will see if we can call one of the 32-bit variants of the pseudo
@@ -1071,7 +1075,7 @@ static std::optional<MemoryPlan> lPlanBasedForm(const MemoryAccess &access) {
         // extract that scale factor and rewrite variableOffset to remove
         // it.  (This also is pulled out so that we can match the scales by
         // 2/4/8 offered by x86 addressing operators.)
-        llvm::Value *offsetScale = lExtractOffsetVector248Scale(&variableOffset);
+        llvm::Value *offsetScale = lExtractOffsetVector248Scale(&variableOffset, false);
 
         // If we're doing 32-bit addressing on a 64-bit target, here we
         // will see if we can call one of the 32-bit variants of the pseudo
@@ -1089,6 +1093,52 @@ static std::optional<MemoryPlan> lPlanBasedForm(const MemoryAccess &access) {
     return plan;
 }
 
+/** True when v is computed from constants alone, as lExtractConstantOffset()
+    takes it: a constant, or a cast, sum or product of such values, like
+    zext(true). */
+static bool lIsConstantPart(llvm::Value *v, int depth = 0) {
+    if (llvm::isa<llvm::Constant>(v)) {
+        return true;
+    }
+    if (depth > 8) {
+        return false;
+    }
+    if (llvm::CastInst *cast = llvm::dyn_cast<llvm::CastInst>(v)) {
+        return lIsConstantPart(cast->getOperand(0), depth + 1);
+    }
+    llvm::BinaryOperator *bop = llvm::dyn_cast<llvm::BinaryOperator>(v);
+    return bop != nullptr && lIsConstantPart(bop->getOperand(0), depth + 1) &&
+           lIsConstantPart(bop->getOperand(1), depth + 1);
+}
+
+/** True when v, not itself a constant, has a constant addend that
+    lExtractConstantOffset() would split off: a sum, or a product or cast of
+    one, with a constant somewhere in it. */
+static bool lHasConstantAddend(llvm::Value *v, int depth = 0) {
+    if (llvm::isa<llvm::Constant>(v) || depth > 8) {
+        return depth > 8;
+    }
+    if (llvm::CastInst *cast = llvm::dyn_cast<llvm::CastInst>(v)) {
+        return lHasConstantAddend(cast->getOperand(0), depth + 1);
+    }
+    llvm::BinaryOperator *bop = llvm::dyn_cast<llvm::BinaryOperator>(v);
+    if (bop == nullptr) {
+        return false;
+    }
+    const bool add = bop->getOpcode() == llvm::Instruction::Add || bop->getOpcode() == llvm::Instruction::Sub ||
+                     IsOrEquivalentToAdd(bop);
+    const bool product = bop->getOpcode() == llvm::Instruction::Mul || bop->getOpcode() == llvm::Instruction::Shl;
+    if (!add && !product) {
+        return false;
+    }
+    for (llvm::Value *op : bop->operands()) {
+        if ((add && lIsConstantPart(op)) || lHasConstantAddend(op, depth + 1)) {
+            return true;
+        }
+    }
+    return false;
+}
+
 /** True when no add, shl or mul that lExtractConstantOffset() splits vec at
     may wrap as a signed value: then sext(c + v) is sext(c) + sext(v). Casts
     are not looked through. */
@@ -1103,13 +1153,30 @@ static bool lSplitIsNSW(llvm::Value *vec) {
     if (bop == nullptr) {
         return true;
     }
+    // A disjoint or is a sum that wraps neither way, and it is split as one.
+    const bool disjointOr = IsOrEquivalentToAdd(bop);
+    if (bop->getOpcode() == llvm::Instruction::Add || disjointOr) {
+        // Splitting (v0 + c) + v1 makes the new sum v0 + v1, which may wrap
+        // where the original sums don't (int8 (-100 + 50) + -70). With two
+        // variable operands, neither may have a constant addend.
+        llvm::Value *op0 = bop->getOperand(0), *op1 = bop->getOperand(1);
+        const bool twoVariable = !llvm::isa<llvm::Constant>(op0) && !llvm::isa<llvm::Constant>(op1);
+        if (twoVariable && (lHasConstantAddend(op0) || lHasConstantAddend(op1))) {
+            return false;
+        }
+        return (disjointOr || bop->hasNoSignedWrap()) && lSplitIsNSW(op0) && lSplitIsNSW(op1);
+    }
     switch (bop->getOpcode()) {
-    case llvm::Instruction::Add:
     case llvm::Instruction::Shl:
     case llvm::Instruction::Mul:
-        return bop->hasNoSignedWrap() && lSplitIsNSW(bop->getOperand(0)) && lSplitIsNSW(bop->getOperand(1));
+        // A product is split by distributing it over the parts of its
+        // operands: (c + v) * k is c * k + v * k, and v * k may wrap where the
+        // product doesn't (int8 (-65 + 1) * 2). Only a product of operands
+        // without a constant addend is split.
+        return bop->hasNoSignedWrap() && !lHasConstantAddend(bop->getOperand(0)) &&
+               !lHasConstantAddend(bop->getOperand(1));
     default:
-        return !IsOrEquivalentToAdd(bop) || (lSplitIsNSW(bop->getOperand(0)) && lSplitIsNSW(bop->getOperand(1)));
+        return true;
     }
 }
 

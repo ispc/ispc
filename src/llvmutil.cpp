@@ -578,7 +578,9 @@ static bool lValuesAreEqual(llvm::Value *v0, llvm::Value *v1, std::vector<llvm::
     llvm::CastInst *cast0 = llvm::dyn_cast<llvm::CastInst>(v0);
     llvm::CastInst *cast1 = llvm::dyn_cast<llvm::CastInst>(v1);
     if (cast0 != nullptr && cast1 != nullptr) {
-        if (cast0->getOpcode() != cast1->getOpcode()) {
+        // Casts of one value to different types, like ptrtoint to i32 and to
+        // i33, aren't equal.
+        if (cast0->getOpcode() != cast1->getOpcode() || cast0->getType() != cast1->getType()) {
             return false;
         }
         return lValuesAreEqual(cast0->getOperand(0), cast1->getOperand(0), seenPhi0, seenPhi1);
@@ -1472,6 +1474,12 @@ static bool lVectorIsLinear(llvm::Value *v, int vectorLength, int stride, std::v
 
     llvm::CastInst *ci = llvm::dyn_cast<llvm::CastInst>(v);
     if (ci != nullptr) {
+        // An integer cast keeps the sequence; a conversion through floating
+        // point may round it, like (int)(float16)(b + programIndex).
+        if (ci->getOpcode() != llvm::Instruction::SExt && ci->getOpcode() != llvm::Instruction::ZExt &&
+            ci->getOpcode() != llvm::Instruction::Trunc) {
+            return false;
+        }
         return lVectorIsLinear(ci->getOperand(0), vectorLength, stride, seenPhis);
     }
 
