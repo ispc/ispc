@@ -178,6 +178,17 @@ define <4 x float> @extension_by_shifts(ptr %a, <4 x i64> %x, <4 x i32> %m) {
   ret <4 x float> %r
 }
 
+; Lanes made from the integer of a global plus a constant, as LLVM folds
+; (uintptr)&g + 4 * programIndex: the global is the base, the constants are the
+; lanes.
+; CHECK-LABEL: memory accesses of @int_to_ptr_lanes:
+; CHECK:      address: uniform base ptr @g (scalar), based on root, object of 256 bytes{{$}}
+; CHECK-NEXT:   lanes: 0 4 8 12 (i64)
+define <4 x float> @int_to_ptr_lanes(<4 x i32> %m) {
+  %v = call <4 x float> @__pseudo_gather_float(<4 x ptr> <ptr @g, ptr inttoptr (i64 add (i64 ptrtoint (ptr @g to i64), i64 4) to ptr), ptr inttoptr (i64 add (i64 ptrtoint (ptr @g to i64), i64 8) to ptr), ptr inttoptr (i64 add (i64 ptrtoint (ptr @g to i64), i64 12) to ptr)>, <4 x i32> %m)
+  ret <4 x float> %v
+}
+
 ; Per-lane pointers have no common base, whatever they are indexed with.
 ; CHECK-LABEL: memory accesses of @per_lane:
 ; CHECK:      address: per-lane base <4 x ptr> %q (argument, gep)

@@ -8,9 +8,11 @@
 ; RUN: %{ispc-opt} --target=avx2-i32x8 --addressing=64 --passes=improve-memory-ops %s -o - | FileCheck --check-prefixes=CHECK,A64 %s
 ; REQUIRES: X86_ENABLED
 
-; Integer addresses built from the ptrtoint of @table stay general gathers: a
-; base made of that integer would fold back to @table and give the lanes its
-; provenance (#3983). The other integer bases here are loaded from memory.
+; Integer addresses built from the ptrtoint of @table and offsets that may
+; hold any integer stay general gathers: a base made of that integer would
+; fold back to @table and give the lanes its provenance even if the offsets
+; reach another object (#3983). With constant offsets @table is the base. The
+; other integer bases here are loaded from memory.
 @table = global [16 x float] zeroinitializer
 
 declare <8 x float> @__pseudo_gather_float(<8 x ptr>, <8 x i32>)
@@ -131,9 +133,10 @@ define <8 x i32> @sext_index(ptr %base, <8 x i32> %index, <8 x i32> %mask) {
 }
 
 ; CHECK-LABEL: define <8 x float> @chain_to_load(
-; CHECK: call <8 x float> @__pseudo_gather_{{float|i32}}(
-; CHECK-NOT: base_offsets
-; CHECK: ret <8 x float>
+; CHECK: [[BASE:%.*]] = inttoptr i64 ptrtoint (ptr @table to i64) to ptr
+; CHECK: [[PTR:%.*]] = getelementptr i8, ptr [[BASE]], i{{32|64}} {{.*}}
+; CHECK-NEXT: [[V:%.*]] = load <8 x float>, ptr [[PTR]], align 4
+; CHECK-NEXT: ret <8 x float> [[V]]
 define <8 x float> @chain_to_load(<8 x i64> %extra) {
   %addresses = add <8 x i64> <i64 ptrtoint (ptr @table to i64), i64 add (i64 ptrtoint (ptr @table to i64), i64 4), i64 add (i64 ptrtoint (ptr @table to i64), i64 8), i64 add (i64 ptrtoint (ptr @table to i64), i64 12), i64 add (i64 ptrtoint (ptr @table to i64), i64 16), i64 add (i64 ptrtoint (ptr @table to i64), i64 20), i64 add (i64 ptrtoint (ptr @table to i64), i64 24), i64 add (i64 ptrtoint (ptr @table to i64), i64 28)>, zeroinitializer
   %addresses.ptrs = inttoptr <8 x i64> %addresses to <8 x ptr>
