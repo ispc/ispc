@@ -732,6 +732,12 @@ static std::optional<MemoryPlan> lBuildDecodedBasedForm(const MemoryAccess &acce
     // may find only one of the two, after GlobalDCE.
     llvm::Function *wideFunc = GetMemoryOpFunction(M, replacement);
     llvm::Function *narrowFunc = GetMemoryOpFunction(M, narrowed);
+    // The Xe gathers and scatters take 64-bit addresses, and their 32-bit
+    // offset forms extend the offsets to 64 bits: with 64-bit pointers the
+    // 64-bit forms are taken directly.
+    if (g->target->isXeTarget() && bits == 64) {
+        narrowFunc = nullptr;
+    }
     if (wideFunc == nullptr && narrowFunc == nullptr) {
         return std::nullopt;
     }
