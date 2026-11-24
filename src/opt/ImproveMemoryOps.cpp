@@ -1572,7 +1572,16 @@ static bool lLane0WrapsLast(llvm::Value *v, llvm::SmallPtrSetImpl<llvm::Value *>
     for (int k = 0; k < 2; ++k) {
         int nElts = 0;
         int64_t elts[ISPC_MAX_NVEC];
-        if (!LLVMExtractVectorInts(bop->getOperand(1 - k), elts, &nElts) || elts[0] < 0) {
+        if (!LLVMExtractVectorInts(bop->getOperand(1 - k), elts, &nElts)) {
+            continue;
+        }
+        // The lanes as signed values of their width: LLVMExtractVectorInts()
+        // zero extends them.
+        const unsigned bits = bop->getType()->getScalarSizeInBits();
+        for (int i = 0; i < nElts; ++i) {
+            elts[i] = llvm::SignExtend64(elts[i], bits);
+        }
+        if (elts[0] < 0) {
             continue;
         }
         bool smallest = true;
