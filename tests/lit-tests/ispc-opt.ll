@@ -2,7 +2,6 @@
 
 ; CHECK-PRINT: Module passes:
 ; CHECK-PRINT-NEXT:   remove-persistent-funcs
-; CHECK-PRINT-NEXT:   lower-varying-geps
 ; CHECK-PRINT-NEXT: Function passes:
 ; CHECK-PRINT-NEXT:   gather-coalesce
 ; CHECK-PRINT-NEXT:   improve-memory-ops

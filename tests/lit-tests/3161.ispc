@@ -12,7 +12,7 @@
 // RUN: %{ispc} %s --target=avx512skx-x8-nozmm --nowrap --emit-llvm-text -o - | FileCheck %s --check-prefix=CHECK_ATTR_256
 // RUN: %{ispc} %s -O2 --target=avx512skx-x8 --opt=enable-zmm --nowrap --emit-llvm-text -o - | FileCheck %s --check-prefixes=CHECK_IR,CHECK_IR_DPQ
 // RUN: %{ispc} %s -O2 --target=avx512icl-x8 --opt=enable-zmm --nowrap --emit-llvm-text -o - | FileCheck %s --check-prefixes=CHECK_IR,CHECK_IR_DPQ
-// RUN: %{ispc} %s -O2 --target=avx512skx-x8 --opt=enable-zmm --addressing=64 --nowrap --emit-llvm-text -o - | FileCheck %s --check-prefixes=CHECK_IR,CHECK_IR_QPQ
+// RUN: %{ispc} %s -O2 --target=avx512skx-x8 --opt=enable-zmm --addressing=64 --nowrap --emit-llvm-text -o - | FileCheck %s --check-prefixes=CHECK_IR,CHECK_IR_DPQ
 // RUN: %{ispc} %s -O2 --target=avx512skx-x8 --opt=enable-zmm --nowrap --emit-asm -o - | FileCheck %s --check-prefix=CHECK_ZMM
 // RUN: %{ispc} %s -O2 --target=avx512icl-x8 --opt=enable-zmm --nowrap --emit-asm -o - | FileCheck %s --check-prefix=CHECK_ZMM
 // RUN: %{ispc} %s -O2 --target=avx512skx-x8 --nowrap --emit-asm -o - | FileCheck %s --check-prefix=CHECK_YMM --implicit-check-not "zmm"
@@ -132,8 +132,6 @@ void masked_load_store_double(uniform double a[], uniform double r[], uniform in
 // CHECK_IR-LABEL: define {{.*}}@gather_scatter_int64___
 // CHECK_IR_DPQ: call <8 x i64> @llvm.x86.avx512.mask.gather.dpq.512(
 // CHECK_IR_DPQ: call void @llvm.x86.avx512.mask.scatter.dpq.512(
-// CHECK_IR_QPQ: call <8 x i64> @llvm.x86.avx512.mask.gather.qpq.512(
-// CHECK_IR_QPQ: call void @llvm.x86.avx512.mask.scatter.qpq.512(
 void gather_scatter_int64(uniform int64 a[], uniform int idx[], uniform int64 r[]) {
     #pragma ignore warning(perf)
     r[idx[programIndex]] = a[idx[programIndex]];

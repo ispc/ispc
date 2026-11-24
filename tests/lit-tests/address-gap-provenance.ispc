@@ -7,7 +7,9 @@
 // The runtime oracle and passing configurations share the same kernel in
 // address-provenance.inc. AVX2 executes the reproducer; the AVX-512 IR check
 // needs no AVX-512 execution hardware.
-// Remove XFAIL when the representation/lowering rewrite preserves the reload.
+// Integer-built addresses whose uniform part is the ptrtoint of a pointer
+// stay a general scatter: a base made of that integer would fold back to the
+// pointer and its provenance.
 
 // RUN: %{ispc} %S/address-provenance.inc --target=avx512skx-x16 -O2 --nowrap --woff --emit-llvm-text -o - | FileCheck %s
 // RUN: %{ispc} --pic --target=avx2-i32x8 -O2 --woff -h %t.h %S/address-provenance.inc -o %t.o
@@ -20,7 +22,6 @@
 // mask and the partial iterations are gated in address-provenance.ispc.
 // Like 3985-1.ispc, the AVX2 execution assumes an AVX2-capable x86-64 host.
 // REQUIRES: LINUX_HOST && X86_ENABLED && X86_64_HOST
-// XFAIL: *
 
 // CHECK-LABEL: define void @same_block(
 // CHECK: load <16 x float>, ptr @destination

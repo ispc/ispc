@@ -17,7 +17,6 @@
 #include "ispc_version.h"
 #include "llvmutil.h"
 #include "opt.h"
-#include "opt/LowerVaryingGEPs.h"
 #include "stmt.h"
 #include "sym.h"
 #include "type.h"
@@ -438,9 +437,6 @@ int Module::CompileFile() {
     }
 
     debugDumpModule(module, "GenerateIR", pre_stage++);
-    // The optimizer expects varying addresses as integers for now. After the
-    // dump, which shows the vectors of pointers that the frontend emits.
-    LowerVaryingGEPs(*module);
 
     if (!g->genStdlib) {
         llvm::TimeTraceScope TimeScope("DefineStdlib");
@@ -469,13 +465,12 @@ int Module::CompileFile() {
     if (!g->genStdlib) {
         llvm::TimeTraceScope TimeScope("Optimize");
         if (errorCount == 0) {
-            // The optimizer expects varying addresses as integers, also in
-            // globals: a load of integers from a vector of pointers isn't
-            // folded. Also before the outputs are written, and in a
-            // multi-target compilation before the initializers are moved to
-            // the dispatch module.
-            LLVMStorePointerVectorGlobalsAsIntegers(module);
             Optimize(module, g->opt.level);
+            // Once the loads from the globals are optimized: LLVM doesn't
+            // fold a load of pointers from a vector of integers. Before the
+            // outputs are written; in a multi-target compilation also before
+            // the initializers are moved to the dispatch module.
+            LLVMStorePointerVectorGlobalsAsIntegers(module);
         }
     }
 
@@ -2047,6 +2042,32 @@ bool Module::writeZEBin() {
 }
 #endif // ISPC_XE_ENABLED
 
+#if ISPC_LLVM_VERSION >= ISPC_LLVM_23_0
+/** Workaround for an LLVM 23 regression in X86 FastISel, which -O0 uses.
+    LLVM 23 represents the null vector of pointers as a ConstantPointerNull
+    of vector type, and X86FastEmitStore() replaces any ConstantPointerNull
+    with a scalar integer zero, so a 256- or 512-bit store of such a vector
+    fails with "Cannot emit physreg copy instruction". Store the integer zero
+    vector of the pointer width instead: the bytes in memory are the same.
+    Remove once fixed upstream. */
+static void lStoreNullPointerVectorsAsIntegers(llvm::Module *M) {
+    const llvm::DataLayout &DL = M->getDataLayout();
+    for (llvm::Function &F : *M) {
+        for (llvm::BasicBlock &BB : F) {
+            for (llvm::Instruction &I : BB) {
+                llvm::StoreInst *store = llvm::dyn_cast<llvm::StoreInst>(&I);
+                if (store == nullptr || !store->getValueOperand()->getType()->isVectorTy() ||
+                    !llvm::isa<llvm::ConstantPointerNull>(store->getValueOperand())) {
+                    continue;
+                }
+                llvm::Type *intType = DL.getIntPtrType(store->getValueOperand()->getType());
+                store->setOperand(0, llvm::Constant::getNullValue(intType));
+            }
+        }
+    }
+}
+#endif
+
 bool Module::writeObjectFileOrAssembly(llvm::Module *M, Output &CO) {
     llvm::TargetMachine *targetMachine = g->target->GetTargetMachine();
     Assert(targetMachine);
@@ -2091,6 +2112,13 @@ bool Module::writeObjectFileOrAssembly(llvm::Module *M, Output &CO) {
     Arch arch = g->target->getArch();
     if ((arch == Arch::arm || arch == Arch::aarch64) && !M->getModuleFlag("float-abi")) {
         M->addModuleFlag(llvm::Module::Error, "float-abi", llvm::MDString::get(M->getContext(), "hard"));
+    }
+#endif
+#if ISPC_LLVM_VERSION >= ISPC_LLVM_23_0
+    Arch targetArch = g->target->getArch();
+    if ((targetArch == Arch::x86 || targetArch == Arch::x86_64) &&
+        g->codegenOptLevel == Globals::CodegenOptLevel::None) {
+        lStoreNullPointerVectorsAsIntegers(M);
     }
 #endif
 

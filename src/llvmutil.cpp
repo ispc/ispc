@@ -1130,6 +1130,13 @@ static bool lVectorValuesAllEqual(llvm::Value *v, int vectorLength, std::vector<
 
     llvm::CastInst *cast = llvm::dyn_cast<llvm::CastInst>(v);
     if (cast != nullptr) {
+        // A cast is per lane only between vectors of the same length: a
+        // bitcast of 2 x i64 to 4 x i32 makes two lanes of each.
+        llvm::FixedVectorType *from = llvm::dyn_cast<llvm::FixedVectorType>(cast->getOperand(0)->getType());
+        llvm::FixedVectorType *to = llvm::dyn_cast<llvm::FixedVectorType>(cast->getType());
+        if (from == nullptr || to == nullptr || from->getNumElements() != to->getNumElements()) {
+            return false;
+        }
         return lVectorValuesAllEqual(cast->getOperand(0), vectorLength, seenPhis);
     }
 

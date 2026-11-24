@@ -508,8 +508,6 @@ list(APPEND OPT_SOURCES
     src/opt/LowerISPCIntrinsics.cpp
     src/opt/LowerISPCIntrinsics.h
     src/opt/LowerAMXBuiltinsPass.cpp
-    src/opt/LowerVaryingGEPs.cpp
-    src/opt/LowerVaryingGEPs.h
     src/opt/LowerAMXBuiltinsPass.h
     src/opt/LowerPointerVectors.cpp
     src/opt/LowerPointerVectors.h

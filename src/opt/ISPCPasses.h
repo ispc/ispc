@@ -20,7 +20,6 @@
 #include "LowerAMXBuiltinsPass.h"
 #include "LowerISPCIntrinsics.h"
 #include "LowerPointerVectors.h"
-#include "LowerVaryingGEPs.h"
 #include "MangleOpenCLBuiltins.h"
 #include "MemoryAccess.h"
 #include "PeepholePass.h"

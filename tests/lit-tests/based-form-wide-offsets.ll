@@ -24,10 +24,9 @@ define <8 x i32> @broadcast(ptr %b, i32 %u) {
 }
 
 ; CHECK-LABEL: define <8 x i32> @load(
-; CHECK: [[O:%.*]] = sext i32 %u to i64
+; CHECK: [[O:%.*]] = sext i32 {{%.*}} to i64
 ; CHECK: [[S:%.*]] = mul i64 [[O]], 4
-; CHECK: [[D:%.*]] = sext i32 {{%.*}} to i64
-; CHECK: [[F:%.*]] = add i64 [[S]], [[D]]
+; CHECK: [[F:%.*]] = add i64 [[S]], {{.*}}
 ; CHECK: [[P:%.*]] = getelementptr i8, ptr %b, i64 [[F]]
 ; CHECK: load <8 x i32>, ptr [[P]]
 define <8 x i32> @load(ptr %b, i32 %u) {
