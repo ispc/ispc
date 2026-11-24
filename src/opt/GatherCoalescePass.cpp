@@ -725,10 +725,18 @@ static llvm::Value *lComputeBasePtr(llvm::CallInst *gatherInst, llvm::Type *base
     // extract the first value and use that as a scalar.
     llvm::Value *variable = LLVMExtractFirstVectorElement(variableOffsets);
     Assert(variable != nullptr);
-    if (variable->getType() == LLVMTypes::Int64Type) {
-        // The scale is signed, as in the lowering (lOffsetAddress).
-        offsetScale = new llvm::SExtInst(offsetScale, LLVMTypes::Int64Type, "scale_to64",
-                                         ISPC_INSERTION_POINT_INSTRUCTION(insertBefore));
+    // The offset is computed as the lowering computes it (lOffsetAddress):
+    // the offset and the signed scale are sign extended to the pointer width
+    // before they are multiplied.
+    const llvm::DataLayout &DL = gatherInst->getModule()->getDataLayout();
+    llvm::Type *wideType = DL.getIndexType(basePtr->getType());
+    if (variable->getType() != wideType) {
+        variable =
+            new llvm::SExtInst(variable, wideType, "offset_wide", ISPC_INSERTION_POINT_INSTRUCTION(insertBefore));
+    }
+    if (offsetScale->getType() != wideType) {
+        offsetScale =
+            new llvm::SExtInst(offsetScale, wideType, "scale_wide", ISPC_INSERTION_POINT_INSTRUCTION(insertBefore));
     }
     llvm::Value *offset = llvm::BinaryOperator::Create(llvm::Instruction::Mul, variable, offsetScale, "offset",
                                                        ISPC_INSERTION_POINT_INSTRUCTION(insertBefore));
