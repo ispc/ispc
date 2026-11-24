@@ -575,6 +575,39 @@ static bool lOffsetsMayCarryPointers(const BaseOffsetsRecipe &recipe) {
     return false;
 }
 
+/** True when the recovered offsets are computed from constants only, like
+    4 * programIndex: no argument, load, call, phi or other value that could
+    hold the distance to another object. */
+static bool lOffsetsAreConstant(const BaseOffsetsRecipe &recipe) {
+    llvm::SmallVector<llvm::Value *, 16> work;
+    llvm::SmallPtrSet<llvm::Value *, 16> seen;
+    for (const BaseOffsetsRecipe::Term &term : recipe.terms) {
+        work.push_back(term.value);
+    }
+    int budget = 128;
+    while (!work.empty()) {
+        llvm::Value *v = work.pop_back_val();
+        if (!seen.insert(v).second || llvm::isa<llvm::ConstantInt>(v) || llvm::isa<llvm::ConstantDataVector>(v) ||
+            llvm::isa<llvm::ConstantAggregateZero>(v)) {
+            continue;
+        }
+        if (--budget < 0) {
+            return false;
+        }
+        llvm::Instruction *inst = llvm::dyn_cast<llvm::Instruction>(v);
+        if (inst == nullptr ||
+            !(llvm::isa<llvm::BinaryOperator>(inst) || llvm::isa<llvm::CastInst>(inst) ||
+              llvm::isa<llvm::ShuffleVectorInst>(inst) || llvm::isa<llvm::InsertElementInst>(inst)) ||
+            llvm::isa<llvm::PtrToIntInst>(inst)) {
+            return false;
+        }
+        for (llvm::Value *op : inst->operands()) {
+            work.push_back(op);
+        }
+    }
+    return true;
+}
+
 /** Bytes as a constant vector of the given element type, or nullptr if a lane
     doesn't fit it as a signed value. */
 static llvm::Constant *lLaneConstants(llvm::ArrayRef<llvm::APInt> lanes, llvm::IntegerType *type) {
@@ -836,6 +869,60 @@ static std::optional<MemoryPlan> lPlanDecodedBasedForm(const MemoryAccess &acces
     return plan;
 }
 
+/** Turns the decode of inttoptr(splat(u) + c), c a constant vector or
+    absent, into the uniform base inttoptr(u), inserted before the call, with
+    c added to the lane offsets; false, and the decode unchanged, otherwise. */
+static bool lPlanIntToPtrOfSplat(AddressDecode &decode, llvm::CallInst *callInst) {
+    llvm::Operator *intToPtr = llvm::dyn_cast<llvm::Operator>(decode.root);
+    if (intToPtr == nullptr || intToPtr->getOpcode() != llvm::Instruction::IntToPtr) {
+        return false;
+    }
+    llvm::Value *integer = intToPtr->getOperand(0);
+    // An inttoptr zero extends a narrower integer: the sum is that of the
+    // extended parts only if it doesn't wrap as unsigned, and then the
+    // lanes are zero extended too. A wider integer is truncated, which
+    // gives the sum of the truncated parts.
+    const bool narrower = integer->getType()->getScalarSizeInBits() < decode.indexBits;
+    llvm::Constant *lanes = nullptr;
+    if (llvm::BinaryOperator *sum = llvm::dyn_cast<llvm::BinaryOperator>(integer);
+        sum != nullptr && (sum->getOpcode() == llvm::Instruction::Add || IsOrEquivalentToAdd(sum)) &&
+        (!narrower || sum->getOpcode() != llvm::Instruction::Add || sum->hasNoUnsignedWrap())) {
+        for (int k = 0; k < 2 && lanes == nullptr; ++k) {
+            if (llvm::isa<llvm::ConstantDataVector>(sum->getOperand(k)) ||
+                llvm::isa<llvm::ConstantVector>(sum->getOperand(k)) ||
+                llvm::isa<llvm::ConstantAggregateZero>(sum->getOperand(k))) {
+                lanes = llvm::cast<llvm::Constant>(sum->getOperand(k));
+                integer = sum->getOperand(1 - k);
+            }
+        }
+    }
+    llvm::Value *uniformInt = llvm::getSplatValue(integer);
+    if (uniformInt == nullptr) {
+        return false;
+    }
+    llvm::SmallVector<llvm::APInt, ISPC_MAX_NVEC> offsets;
+    for (unsigned i = 0; i < decode.laneCount(); ++i) {
+        llvm::ConstantInt *c =
+            lanes != nullptr ? llvm::dyn_cast_or_null<llvm::ConstantInt>(lanes->getAggregateElement(i)) : nullptr;
+        if (lanes != nullptr && c == nullptr) {
+            return false;
+        }
+        offsets.push_back(c == nullptr ? llvm::APInt(decode.indexBits, 0)
+                          : narrower   ? c->getValue().zext(decode.indexBits)
+                                       : c->getValue().sextOrTrunc(decode.indexBits));
+    }
+    decode.base = AddressBase::Uniform;
+    llvm::Instruction *base = new llvm::IntToPtrInst(uniformInt, decode.root->getType()->getScalarType(),
+                                                     llvm::Twine(uniformInt->getName()) + "_to_ptr",
+                                                     ISPC_INSERTION_POINT_INSTRUCTION(callInst));
+    LLVMCopyMetadata(base, callInst);
+    decode.root = base;
+    for (unsigned i = 0; i < decode.laneCount(); ++i) {
+        decode.laneOffsets[i] += offsets[i];
+    }
+    return true;
+}
+
 /** The based form of a general pseudo gather or scatter: a uniform base and
     offsets recovered from the addresses, with a scale of 2, 4 or 8 divided
     out of the offsets and, for the factored form, the constant part of the
@@ -881,22 +968,24 @@ static std::optional<MemoryPlan> lPlanBasedForm(const MemoryAccess &access) {
     if (decode->base == AddressBase::Uniform) {
         return lPlanDecodedBasedForm(access, *decode, replacement);
     }
-    if (decode->base != AddressBase::Integer || decode->viaGEP) {
+    if (decode->base != AddressBase::Integer) {
         return std::nullopt;
     }
-    // Every lane of inttoptr(splat(u)) is the same pointer, inttoptr(u):
-    // a uniform base with no offsets, whatever u is derived from.
-    llvm::Operator *intToPtr = llvm::dyn_cast<llvm::Operator>(decode->root);
-    llvm::Value *uniformInt = intToPtr != nullptr && intToPtr->getOpcode() == llvm::Instruction::IntToPtr
-                                  ? llvm::getSplatValue(intToPtr->getOperand(0))
-                                  : nullptr;
-    if (uniformInt != nullptr && decode->terms.empty() && decode->laneOffsetsEqual()) {
-        AddressDecode uniform = *decode;
-        uniform.base = AddressBase::Uniform;
-        uniform.root = new llvm::IntToPtrInst(uniformInt, decode->root->getType()->getScalarType(),
-                                              llvm::Twine(uniformInt->getName()) + "_to_ptr",
-                                              ISPC_INSERTION_POINT_INSTRUCTION(callInst));
-        return lPlanDecodedBasedForm(access, uniform, replacement);
+    // inttoptr(splat(u) + c) with constant lanes c, also under GEPs: the
+    // uniform base inttoptr(u) with c added to the lanes. Every lane of
+    // inttoptr(splat(u)) is that one pointer, and constant offsets keep the
+    // lanes in its object in a valid program. (The ptrtoint of a pointer as u
+    // is decoded as that pointer.)
+    if (lPlanIntToPtrOfSplat(*decode, callInst)) {
+        std::optional<MemoryPlan> plan = lPlanDecodedBasedForm(access, *decode, replacement);
+        if (!plan) {
+            // A rejected plan leaves the IR as it was.
+            llvm::cast<llvm::Instruction>(decode->root)->eraseFromParent();
+        }
+        return plan;
+    }
+    if (decode->viaGEP) {
+        return std::nullopt;
     }
 
     llvm::Module *M = callInst->getModule();
@@ -914,14 +1003,19 @@ static std::optional<MemoryPlan> lPlanBasedForm(const MemoryAccess &access) {
     // The query is read-only; the recipe is materialized only once the
     // conversion is accepted, so a general gather/scatter with varying base
     // pointers leaves the IR unchanged and is left as is.
-    // The base is made a pointer again with an inttoptr. It must not be the
-    // ptrtoint of a pointer: LLVM folds inttoptr(ptrtoint p) to p, which gives
-    // the lanes p's provenance even when the integer arithmetic reaches
-    // another object (#3983). An integer loaded from memory has no known
-    // provenance, so it may be the base, unless the offsets may carry a
-    // pointer too.
+    // The base is made a pointer again with an inttoptr of the uniform
+    // integer. An integer loaded from memory has no known provenance, so it
+    // may be the base unless the offsets may carry a pointer too. LLVM folds
+    // inttoptr(ptrtoint p) to p, which gives every lane p's provenance: right
+    // only if the offsets can't take a lane to another object. Any integer
+    // value can, like a distance between two objects passed as an argument
+    // (#3983), so the ptrtoint of a pointer is the base only for offsets made
+    // of constants alone, such as 4 * programIndex.
     std::optional<BaseOffsetsRecipe> recipe = RecoverBaseOffsets(access);
-    if (!recipe || recipe->baseOrigin != BaseOrigin::LoadedInteger || lOffsetsMayCarryPointers(*recipe)) {
+    const bool baseOk =
+        recipe && ((recipe->baseOrigin == BaseOrigin::LoadedInteger && !lOffsetsMayCarryPointers(*recipe)) ||
+                   (recipe->baseOrigin == BaseOrigin::PtrToInt && lOffsetsAreConstant(*recipe)));
+    if (!baseOk) {
         return std::nullopt;
     }
     // The recovered base is a numeric decomposition of the addresses, not a

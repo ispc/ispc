@@ -32,3 +32,18 @@ define <8 x i32> @undeclared(ptr %b, i64 %u, <8 x i64> %i, <8 x i32> %m) {
   %v = call <8 x i32> @__pseudo_gather_i32(<8 x ptr> %p, <8 x i32> %m)
   ret <8 x i32> %v
 }
+
+; The same with the uniform base inttoptr(u) of inttoptr(splat(u)): the
+; scalar inttoptr made for the plan is erased with it.
+; CHECK-LABEL: define <8 x i32> @undeclared_int(
+; CHECK-NOT: _to_ptr
+; CHECK: %v = call <8 x i32> @__pseudo_gather_i32(<8 x ptr> %p, <8 x i32> %m)
+; CHECK-NEXT: ret <8 x i32> %v
+define <8 x i32> @undeclared_int(i64 %u, <8 x i64> %i, <8 x i32> %m) {
+  %ins = insertelement <8 x i64> poison, i64 %u, i64 0
+  %spl = shufflevector <8 x i64> %ins, <8 x i64> poison, <8 x i32> zeroinitializer
+  %q = inttoptr <8 x i64> %spl to <8 x ptr>
+  %p = getelementptr [12 x i8], <8 x ptr> %q, <8 x i64> %i
+  %v = call <8 x i32> @__pseudo_gather_i32(<8 x ptr> %p, <8 x i32> %m)
+  ret <8 x i32> %v
+}
