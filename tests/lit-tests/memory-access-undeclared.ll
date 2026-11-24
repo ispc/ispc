@@ -23,7 +23,7 @@ declare <4 x double> @__pseudo_gather_double(<4 x ptr>, <4 x i32>)
 ; A64:        [[V:%.*]] = call <4 x float> @__pseudo_gather_factored_base_offsets64_float(ptr [[BASE]], <4 x i64> %offsets, i32 1, <4 x i64> zeroinitializer, <4 x i32> %mask)
 ; A64-NEXT:   ret <4 x float> [[V]]
 define <4 x float> @only_64bit_form_declared(ptr %base, <4 x i64> %offsets, <4 x i32> %mask) {
-  %b = ptrtoint ptr %base to i64
+  %b = load i64, ptr %base
   %s = insertelement <4 x i64> poison, i64 %b, i32 0
   %bases = shufflevector <4 x i64> %s, <4 x i64> poison, <4 x i32> zeroinitializer
   %addresses = add <4 x i64> %bases, %offsets
@@ -38,7 +38,7 @@ define <4 x float> @only_64bit_form_declared(ptr %base, <4 x i64> %offsets, <4 x
 ; CHECK-NEXT: %v = call <4 x double> @__pseudo_gather_double(<4 x ptr> %addresses.ptrs, <4 x i32> %mask)
 ; CHECK-NEXT: ret <4 x double> %v
 define <4 x double> @nothing_declared(ptr %base, <4 x i64> %offsets, <4 x i32> %mask) {
-  %b = ptrtoint ptr %base to i64
+  %b = load i64, ptr %base
   %s = insertelement <4 x i64> poison, i64 %b, i32 0
   %bases = shufflevector <4 x i64> %s, <4 x i64> poison, <4 x i32> zeroinitializer
   %addresses = add <4 x i64> %bases, %offsets

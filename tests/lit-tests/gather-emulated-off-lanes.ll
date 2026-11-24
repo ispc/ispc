@@ -300,3 +300,15 @@ define <4 x i32> @direct_call_of_declared_builtin(ptr %p, <4 x i32> %off, <4 x i
   %g = call <4 x i32> @__gather_base_offsets32_i32(ptr %p, i32 4, <4 x i32> %off, <4 x i32> %mask)
   ret <4 x i32> %g
 }
+
+; The offsets are redirected before their sign extension, so that the 32-bit
+; lanes are shuffled.
+; CHECK-LABEL: define <4 x i32> @sext_offsets(
+; CHECK: [[SHUF:%.*]] = call <16 x i8> @llvm.x86.ssse3.pshuf.b.128(
+; CHECK-NEXT: [[OFF32:%.*]] = bitcast <16 x i8> [[SHUF]] to <4 x i32>
+; CHECK-NEXT: sext <4 x i32> [[OFF32]] to <4 x i64>
+define <4 x i32> @sext_offsets(ptr %p, <4 x i32> %i, <4 x i32> %m) {
+  %o = sext <4 x i32> %i to <4 x i64>
+  %g = call <4 x i32> @__pseudo_gather_factored_base_offsets64_i32(ptr %p, <4 x i64> %o, i32 4, <4 x i64> zeroinitializer, <4 x i32> %m)
+  ret <4 x i32> %g
+}

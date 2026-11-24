@@ -8,6 +8,9 @@
 ; RUN: %{ispc-opt} --target=avx2-i32x8 --addressing=64 --passes=improve-memory-ops %s -o - | FileCheck --check-prefixes=CHECK,A64 %s
 ; REQUIRES: X86_ENABLED
 
+; Integer addresses built from the ptrtoint of @table stay general gathers: a
+; base made of that integer would fold back to @table and give the lanes its
+; provenance (#3983). The other integer bases here are loaded from memory.
 @table = global [16 x float] zeroinitializer
 
 declare <8 x float> @__pseudo_gather_float(<8 x ptr>, <8 x i32>)
@@ -37,7 +40,7 @@ declare <8 x i32> @__pseudo_gather_base_offsets32_i32(ptr, i32, <8 x i32>, <8 x 
 ; CHECK:      [[V:%.*]] = call <8 x float> @__pseudo_gather_base_offsets64_float(ptr [[BASE]], i32 1, <8 x i64> %offsets, <8 x i32> %mask)
 ; CHECK-NEXT: ret <8 x float> [[V]]
 define <8 x float> @insert_chain(ptr %base, <8 x i64> %offsets, <8 x i32> %mask) {
-  %b = ptrtoint ptr %base to i64
+  %b = load i64, ptr %base
   %v0 = insertelement <8 x i64> poison, i64 %b, i32 0
   %v1 = insertelement <8 x i64> %v0, i64 %b, i32 1
   %v2 = insertelement <8 x i64> %v1, i64 %b, i32 2
@@ -63,7 +66,7 @@ define <8 x float> @insert_chain(ptr %base, <8 x i64> %offsets, <8 x i32> %mask)
 ; CHECK:      call void @__pseudo_scatter_factored_base_offsets64_float(ptr [[BASE]], <8 x i64> [[VAR]], i32 1, <8 x i64> zeroinitializer, <8 x float> %values, <8 x i32> %mask)
 ; CHECK-NEXT: ret void
 define void @nested_adds(ptr %base, <8 x i64> %a, <8 x i64> %c, <8 x float> %values, <8 x i32> %mask) {
-  %b = ptrtoint ptr %base to i64
+  %b = load i64, ptr %base
   %s = insertelement <8 x i64> poison, i64 %b, i32 0
   %bases = shufflevector <8 x i64> %s, <8 x i64> poison, <8 x i32> zeroinitializer
   %inner = add <8 x i64> %a, %bases
@@ -86,7 +89,7 @@ define void @nested_adds(ptr %base, <8 x i64> %a, <8 x i64> %c, <8 x float> %val
 ; CHECK:      [[V:%.*]] = call <8 x float> @__pseudo_gather_base_offsets64_float(ptr [[BASE]], i32 1, <8 x i64> [[VAR]], <8 x i32> %mask)
 ; CHECK-NEXT: ret <8 x float> [[V]]
 define <8 x float> @broadcast_constant(ptr %base, <8 x i64> %offsets, <8 x i32> %mask) {
-  %b = ptrtoint ptr %base to i64
+  %b = load i64, ptr %base
   %s = insertelement <8 x i64> poison, i64 %b, i32 0
   %plus = add <8 x i64> %s, <i64 8, i64 poison, i64 poison, i64 poison, i64 poison, i64 poison, i64 poison, i64 poison>
   %bases = shufflevector <8 x i64> %plus, <8 x i64> poison, <8 x i32> zeroinitializer
@@ -97,11 +100,9 @@ define <8 x float> @broadcast_constant(ptr %base, <8 x i64> %offsets, <8 x i32> 
 }
 
 ; CHECK-LABEL: define <8 x float> @constant_lanes_plus(
-; CHECK:      %addresses = add <8 x i64>
-; CHECK-DAG:  [[VAR:%.*]] = add <8 x i64> <i64 0, i64 4, i64 8, i64 12, i64 16, i64 20, i64 24, i64 28>, %extra
-; CHECK-DAG:  [[BASE:%.*]] = inttoptr i64 ptrtoint (ptr @table to i64) to ptr
-; CHECK:      [[V:%.*]] = call <8 x float> @__pseudo_gather_base_offsets64_float(ptr [[BASE]], i32 1, <8 x i64> [[VAR]], <8 x i32> %mask)
-; CHECK-NEXT: ret <8 x float> [[V]]
+; CHECK: call <8 x float> @__pseudo_gather_{{float|i32}}(
+; CHECK-NOT: base_offsets
+; CHECK: ret <8 x float>
 define <8 x float> @constant_lanes_plus(<8 x i64> %extra, <8 x i32> %mask) {
   %addresses = add <8 x i64> <i64 ptrtoint (ptr @table to i64), i64 add (i64 ptrtoint (ptr @table to i64), i64 4), i64 add (i64 ptrtoint (ptr @table to i64), i64 8), i64 add (i64 ptrtoint (ptr @table to i64), i64 12), i64 add (i64 ptrtoint (ptr @table to i64), i64 16), i64 add (i64 ptrtoint (ptr @table to i64), i64 20), i64 add (i64 ptrtoint (ptr @table to i64), i64 24), i64 add (i64 ptrtoint (ptr @table to i64), i64 28)>, %extra
   %addresses.ptrs = inttoptr <8 x i64> %addresses to <8 x ptr>
@@ -118,7 +119,7 @@ define <8 x float> @constant_lanes_plus(<8 x i64> %extra, <8 x i32> %mask) {
 ; A64:        [[V:%.*]] = call <8 x i32> @__pseudo_gather_base_offsets64_i32(ptr [[BASE]], i32 1, <8 x i64> {{%.*}}, <8 x i32> %mask)
 ; CHECK-NEXT: ret <8 x i32> [[V]]
 define <8 x i32> @sext_index(ptr %base, <8 x i32> %index, <8 x i32> %mask) {
-  %b = ptrtoint ptr %base to i64
+  %b = load i64, ptr %base
   %s = insertelement <8 x i64> poison, i64 %b, i32 0
   %bases = shufflevector <8 x i64> %s, <8 x i64> poison, <8 x i32> zeroinitializer
   %scaled = shl <8 x i32> %index, splat (i32 2)
@@ -130,14 +131,9 @@ define <8 x i32> @sext_index(ptr %base, <8 x i32> %index, <8 x i32> %mask) {
 }
 
 ; CHECK-LABEL: define <8 x float> @chain_to_load(
-; CHECK:      %addresses = add <8 x i64>
-; CHECK-NEXT:      %addresses.ptrs = inttoptr {{.*}} %addresses to {{.*}}
-; CHECK-NEXT: {{%.*}} = add <8 x i64> <i64 0, i64 4, i64 8, i64 12, i64 16, i64 20, i64 24, i64 28>, zeroinitializer
-; CHECK-NEXT: [[BASE:%.*]] = inttoptr i64 ptrtoint (ptr @table to i64) to ptr
-; A32:        [[PTR:%.*]] = getelementptr i8, ptr [[BASE]], i64 {{%.*}}
-; A64:        [[PTR:%.*]] = getelementptr i8, ptr [[BASE]], i64 0
-; CHECK-NEXT: [[V:%.*]] = load <8 x float>, ptr [[PTR]], align 4
-; CHECK-NEXT: ret <8 x float> [[V]]
+; CHECK: call <8 x float> @__pseudo_gather_{{float|i32}}(
+; CHECK-NOT: base_offsets
+; CHECK: ret <8 x float>
 define <8 x float> @chain_to_load(<8 x i64> %extra) {
   %addresses = add <8 x i64> <i64 ptrtoint (ptr @table to i64), i64 add (i64 ptrtoint (ptr @table to i64), i64 4), i64 add (i64 ptrtoint (ptr @table to i64), i64 8), i64 add (i64 ptrtoint (ptr @table to i64), i64 12), i64 add (i64 ptrtoint (ptr @table to i64), i64 16), i64 add (i64 ptrtoint (ptr @table to i64), i64 20), i64 add (i64 ptrtoint (ptr @table to i64), i64 24), i64 add (i64 ptrtoint (ptr @table to i64), i64 28)>, zeroinitializer
   %addresses.ptrs = inttoptr <8 x i64> %addresses to <8 x ptr>

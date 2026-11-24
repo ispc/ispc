@@ -249,7 +249,7 @@ uniform int select_members(uniform bool c, AS1 uniform Arrays &s) { return (c ? 
 // An array behind a varying pointer and a uniform pointer of its space select
 // a varying pointer of that space.
 // CHECK-LABEL: define <8 x ptr addrspace(1)> @select_varying___
-// CHECK: phi <8 x i64> [ %p_load{{.*}}, %select_true ], [ %q_load{{.*}}, %select_false ]
+// CHECK: phi <8 x ptr addrspace(1)> [ %p_load{{.*}}, %select_true ], [ %q_load{{.*}}, %select_false ]
 AS1 uniform int *varying select_varying(uniform bool c, AS1 uniform int (*varying p)[4], AS1 uniform int *uniform q) {
     return c ? *p : q;
 }

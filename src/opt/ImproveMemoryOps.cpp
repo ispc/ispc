@@ -5,11 +5,16 @@
 */
 
 #include "ImproveMemoryOps.h"
+#include "AddressDecoder.h"
 #include "MemoryAccess.h"
 #include "MemoryPlan.h"
 
 #include <llvm/Analysis/ConstantFolding.h>
+#include <llvm/Analysis/ValueTracking.h>
 #include <llvm/Analysis/VectorUtils.h>
+#include <llvm/IR/GetElementPtrTypeIterator.h>
+#include <llvm/IR/IRBuilder.h>
+#include <llvm/IR/Operator.h>
 
 namespace ispc {
 
@@ -534,6 +539,389 @@ static bool lOffsets32BitSafe(llvm::Value **offsetPtr, llvm::Instruction *insert
     }
 }
 
+/** True when a term of the recovered offsets may hold a pointer: a ptrtoint,
+    a loaded value or the result of a call, looked for through the
+    arithmetic. A base recovered from integers then only coincides with the
+    pointer that the lanes are derived from: lanes built as ptrtoint(a) plus
+    the difference of ptrtoint(b) and ptrtoint(a) point into b, and a base
+    of a would give them a's provenance. Past a budget of visited values, the
+    offsets are assumed to hold one. */
+static bool lOffsetsMayCarryPointers(const BaseOffsetsRecipe &recipe) {
+    llvm::SmallVector<llvm::Value *, 16> work;
+    llvm::SmallPtrSet<llvm::Value *, 16> seen;
+    for (const BaseOffsetsRecipe::Term &term : recipe.terms) {
+        work.push_back(term.value);
+    }
+    int budget = 128;
+    while (!work.empty()) {
+        llvm::Value *v = work.pop_back_val();
+        if (!seen.insert(v).second) {
+            continue;
+        }
+        if (--budget < 0) {
+            return true;
+        }
+        if (llvm::Operator::getOpcode(v) == llvm::Instruction::PtrToInt || llvm::isa<llvm::LoadInst>(v) ||
+            llvm::isa<llvm::CallBase>(v)) {
+            return true;
+        }
+        // Also into the lanes of a constant vector, which may hold the
+        // ptrtoint of a global.
+        if (llvm::isa<llvm::Instruction>(v) || (llvm::isa<llvm::Constant>(v) && !llvm::isa<llvm::GlobalValue>(v))) {
+            for (llvm::Value *op : llvm::cast<llvm::User>(v)->operands()) {
+                work.push_back(op);
+            }
+        }
+    }
+    return false;
+}
+
+/** Bytes as a constant vector of the given element type, or nullptr if a lane
+    doesn't fit it as a signed value. */
+static llvm::Constant *lLaneConstants(llvm::ArrayRef<llvm::APInt> lanes, llvm::IntegerType *type) {
+    llvm::SmallVector<llvm::Constant *, ISPC_MAX_NVEC> elts;
+    for (const llvm::APInt &lane : lanes) {
+        if (!lane.isSignedIntN(type->getBitWidth())) {
+            return nullptr;
+        }
+        elts.push_back(llvm::ConstantInt::get(type, lane.sextOrTrunc(type->getBitWidth())));
+    }
+    return llvm::ConstantVector::get(elts);
+}
+
+using PlanBuilder = llvm::IRBuilder<llvm::ConstantFolder, llvm::IRBuilderCallbackInserter>;
+
+/** v as a vector of lanes: a splat of v if it is a scalar. */
+static llvm::Value *lSplatToLanes(PlanBuilder &builder, llvm::Value *v, unsigned lanes) {
+    return v->getType()->isVectorTy() ? v : builder.CreateVectorSplat(lanes, v);
+}
+
+/** The index of term at the index width, sign extended as the GEP extends
+    it. */
+static llvm::Value *lIndexAtWidth(PlanBuilder &builder, const AddressTerm &term, llvm::IntegerType *wideType,
+                                  unsigned lanes) {
+    llvm::Value *index = term.index;
+    if (index->getType()->getScalarSizeInBits() < wideType->getBitWidth()) {
+        index = builder.CreateSExt(index,
+                                   term.uniform ? (llvm::Type *)wideType : llvm::FixedVectorType::get(wideType, lanes));
+    }
+    return index;
+}
+
+/** The constant c of type, an integer or a vector of integers. */
+static llvm::Constant *lConstantOfType(const llvm::APInt &c, llvm::Type *type) {
+    return llvm::ConstantInt::get(type, c.sextOrTrunc(type->getScalarSizeInBits()));
+}
+
+/** Whether every use of v is an index of a GEP that steps by c bytes for
+    it, as the two GEPs of p[i] + q[i]: the plan of each of them then takes c
+    into the same uniform factor, and v is no longer needed once all of them
+    are planned. */
+static bool lUsedAsIndexOfStride(llvm::Value *v, const llvm::APInt &c, const llvm::DataLayout &DL) {
+    for (llvm::User *user : v->users()) {
+        llvm::GEPOperator *gep = llvm::dyn_cast<llvm::GEPOperator>(user);
+        if (gep == nullptr || gep->getPointerOperand() == v) {
+            return false;
+        }
+        for (llvm::gep_type_iterator it = llvm::gep_type_begin(gep), end = llvm::gep_type_end(gep); it != end; ++it) {
+            if (it.getOperand() != v) {
+                continue;
+            }
+            if (it.getStructTypeOrNull() != nullptr) {
+                return false;
+            }
+            llvm::TypeSize stride = it.getSequentialElementStride(DL);
+            if (stride.isScalable() || c != stride.getFixedValue()) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+/** offsets * c with c multiplied into the uniform factor, if offsets is the
+    product of a varying value and a splat: p[src[k] * b] multiplies b by 4
+    once, out of the loop, instead of each lane by 4 after Reassociate. The
+    product wraps at the width of offsets in either order. nullptr if offsets
+    has no uniform factor, or if the product is used other than as indices
+    that step by c, which would keep it. */
+static llvm::Value *lMultiplyUniformFactor(PlanBuilder &builder, llvm::Value *offsets, const llvm::APInt &c) {
+    llvm::BinaryOperator *mul = llvm::dyn_cast<llvm::BinaryOperator>(offsets);
+    if (c.isOne() || mul == nullptr || mul->getOpcode() != llvm::Instruction::Mul ||
+        (!mul->hasOneUse() && !lUsedAsIndexOfStride(mul, c, mul->getModule()->getDataLayout()))) {
+        return nullptr;
+    }
+    for (unsigned i = 0; i < 2; ++i) {
+        if (llvm::getSplatValue(mul->getOperand(i)) != nullptr) {
+            llvm::Value *factor =
+                builder.CreateMul(mul->getOperand(i), lConstantOfType(c, offsets->getType()), "factor");
+            return builder.CreateMul(mul->getOperand(1 - i), factor, "offsets");
+        }
+    }
+    return nullptr;
+}
+
+/** Whether every lane offset is zero. */
+static bool lAllLanesZero(llvm::ArrayRef<llvm::APInt> laneOffsets) {
+    return llvm::all_of(laneOffsets, [](const llvm::APInt &l) { return l.isZero(); });
+}
+
+/** Whether value * c fits in 32 signed bits for every value that the known
+    bits of the 32-bit value allow, so that the product computed at 32 bits
+    doesn't wrap. (The lowering adds the delta at the width of the pointer.) */
+static bool lProductFits32(llvm::Value *value, const llvm::APInt &c, const llvm::DataLayout &DL) {
+    llvm::KnownBits known = llvm::computeKnownBits(value, DL);
+    if (known.getBitWidth() != 32 || !c.isSignedIntN(32)) {
+        return false;
+    }
+    // At 64 bits, the products of 32-bit values are exact.
+    const llvm::APInt factor = c.sext(64);
+    llvm::APInt low = known.getSignedMinValue().sext(64) * factor;
+    llvm::APInt high = known.getSignedMaxValue().sext(64) * factor;
+    return low.isSignedIntN(32) && high.isSignedIntN(32);
+}
+
+/** Completes plan with the based form function, its offsets, scale and,
+    for a factored form, delta (zero if null); nullopt if function isn't
+    declared. */
+static std::optional<MemoryPlan> lFinishBasedForm(MemoryPlan &plan, llvm::Function *function, bool native,
+                                                  llvm::Value *offsets, uint64_t scale, llvm::Value *delta) {
+    if (function == nullptr) {
+        return std::nullopt;
+    }
+    plan.function = function;
+    plan.op = LookupMemoryOp(function->getName());
+    plan.offsets = offsets;
+    plan.scale = LLVMInt32((int32_t)scale);
+    if (!native) {
+        plan.delta = delta != nullptr ? delta : llvm::Constant::getNullValue(offsets->getType());
+    }
+    return plan;
+}
+
+/** The based form of a general pseudo gather or scatter whose addresses the
+    decoder read with a uniform base (AddressDecoder.h). Every based form
+    addresses base + sext(offsets) * scale + sext(delta) at the pointer width,
+    as its lowering computes them, so the plan is exact:
+    - the uniform terms go into the base with a scalar GEP;
+    - one varying term whose index is a 32-bit value under a sign extension
+      (or a zero extension of a value known to be non-negative) gives 32-bit
+      offsets with its coefficient as the scale: a hardware scale of 1, 2, 4
+      or 8 for the base-offset forms, any 32-bit one for the factored forms;
+    - otherwise the offsets are 64-bit, with as much of the coefficient as
+      is a hardware scale; several varying terms are summed at 64 bits;
+    - the constant byte offsets of the lanes go to the delta of a factored
+      form, or into the base of a base-offset form if they are the same in
+      every lane, or into its offsets otherwise.
+    No 32-bit product or sum is formed where it could wrap and the address
+    doesn't: a scale goes into 32-bit offsets only where their known bits
+    show that the product doesn't wrap.
+    The plan's values are emitted before the call with builder. */
+static std::optional<MemoryPlan> lBuildDecodedBasedForm(const MemoryAccess &access, const AddressDecode &decode,
+                                                        MemoryOpKey replacement, PlanBuilder &builder) {
+    llvm::CallInst *callInst = access.call;
+    llvm::Module *M = callInst->getModule();
+    const bool native = replacement.form == MemoryOpForm::BaseOffsets;
+    const unsigned bits = decode.indexBits;
+    if (bits != replacement.offsetBits) {
+        return std::nullopt;
+    }
+    MemoryOpKey narrowed = replacement;
+    narrowed.offsetBits = 32;
+    // The function of the width the plan takes must be declared; a late run
+    // may find only one of the two, after GlobalDCE.
+    llvm::Function *wideFunc = GetMemoryOpFunction(M, replacement);
+    llvm::Function *narrowFunc = GetMemoryOpFunction(M, narrowed);
+    if (wideFunc == nullptr && narrowFunc == nullptr) {
+        return std::nullopt;
+    }
+
+    llvm::IntegerType *wideType = builder.getIntNTy(bits);
+    llvm::IntegerType *i32 = builder.getInt32Ty();
+    const unsigned lanes = decode.laneCount();
+
+    // The base and the uniform terms.
+    llvm::Value *base = decode.root;
+    llvm::SmallVector<const AddressTerm *, 4> varying;
+    for (const AddressTerm &term : decode.terms) {
+        if (!term.uniform) {
+            varying.push_back(&term);
+            continue;
+        }
+        llvm::Value *bytes = lIndexAtWidth(builder, term, wideType, lanes);
+        if (!term.coefficient.isOne()) {
+            bytes = builder.CreateMul(bytes, lConstantOfType(term.coefficient, wideType), "uniform_offset");
+        }
+        base = builder.CreateGEP(builder.getInt8Ty(), base, bytes, "uniform_base");
+    }
+    llvm::SmallVector<llvm::APInt, ISPC_MAX_NVEC> laneOffsets(decode.laneOffsets.begin(), decode.laneOffsets.end());
+    if (native && decode.laneOffsetsEqual() && !lAllLanesZero(laneOffsets)) {
+        base =
+            builder.CreateGEP(builder.getInt8Ty(), base, llvm::ConstantInt::get(wideType, laneOffsets[0]), "lane_base");
+        laneOffsets.assign(lanes, llvm::APInt(bits, 0));
+    }
+    // The based forms take an i8 pointer of the default address space. Where
+    // SPIR-V can't cast to it, the base keeps its integer.
+    if (const unsigned space = base->getType()->getPointerAddressSpace(); space != 0) {
+        if (LLVMCanAddrSpaceCast(space, 0)) {
+            base = builder.CreateAddrSpaceCast(base, LLVMTypes::VoidPointerType);
+        } else {
+            base = builder.CreateIntToPtr(
+                builder.CreatePtrToInt(base, M->getDataLayout().getIntPtrType(base->getType()), "base_ptr2int"),
+                LLVMTypes::VoidPointerType, "base_cast");
+        }
+    }
+
+    MemoryPlan plan(PlanShape::BasedForm, "gs-to-based");
+    plan.base = base;
+    llvm::FixedVectorType *wideVector = llvm::FixedVectorType::get(wideType, lanes);
+    llvm::Constant *wideLanes = lLaneConstants(laneOffsets, wideType);
+    llvm::Constant *narrowLanes = lLaneConstants(laneOffsets, i32);
+
+    if (varying.size() == 1) {
+        const AddressTerm &term = *varying[0];
+        const llvm::APInt &c = term.coefficient;
+        // The coefficient of the 32-bit value.
+        llvm::APInt narrowC = c;
+        // A 32-bit value whose sign extension, times narrowScale, is the
+        // index: the operand of a sign extension, or of a zero extension of a
+        // value known to be non-negative, extended to 32 bits if it is
+        // narrower or truncated to its low bits if the extension was spelled
+        // with shifts.
+        llvm::Value *narrow = nullptr;
+        if (bits == 32) {
+            // A narrower GEP index is sign extended by the GEP.
+            narrow = lSplatToLanes(builder, lIndexAtWidth(builder, term, wideType, lanes), lanes);
+        } else if (term.narrow != nullptr && term.narrowBits <= 32) {
+            const unsigned narrowBits = term.narrowBits;
+            llvm::Value *value = term.narrow;
+            const bool sign = term.extension == AddressTerm::Extension::Sign;
+            // A zero extension from fewer than 32 bits is non-negative at 32.
+            const bool zero =
+                term.extension == AddressTerm::Extension::ZeroNonNeg ||
+                (term.extension == AddressTerm::Extension::Zero &&
+                 (narrowBits < 32 || (value->getType()->getScalarSizeInBits() == 32 &&
+                                      llvm::computeKnownBits(value, M->getDataLayout()).isNonNegative())));
+            if (sign || zero) {
+                llvm::Type *narrowType = llvm::FixedVectorType::get(builder.getIntNTy(narrowBits), lanes);
+                if (value->getType() != narrowType && value->getType()->getScalarSizeInBits() > narrowBits) {
+                    value = builder.CreateTrunc(value, narrowType, "index_low");
+                }
+                narrow = narrowBits == 32
+                             ? value
+                             : builder.CreateCast(sign ? llvm::Instruction::SExt : llvm::Instruction::ZExt, value,
+                                                  llvm::FixedVectorType::get(i32, lanes), "index32");
+                narrowC = c * term.narrowScale;
+            }
+        }
+        const bool narrowOK = narrow != nullptr && (bits == 32 || narrowFunc != nullptr);
+        if (native) {
+            if (narrowOK && narrowC.getSExtValue() == (int64_t)LLVMLargestHardwareScale(narrowC.getZExtValue()) &&
+                lAllLanesZero(laneOffsets)) {
+                return lFinishBasedForm(plan, bits != 32 ? narrowFunc : wideFunc, native, narrow,
+                                        narrowC.getZExtValue(), nullptr);
+            }
+            const uint64_t h = LLVMLargestHardwareScale(c.getZExtValue());
+            // 64-bit offsets: index * (c / h) + lanes / h, with the scale h.
+            uint64_t scale = h;
+            for (const llvm::APInt &lane : laneOffsets) {
+                if (lane.srem((int64_t)scale) != 0) {
+                    scale = 1;
+                    break;
+                }
+            }
+            llvm::Value *offsets = lSplatToLanes(builder, lIndexAtWidth(builder, term, wideType, lanes), lanes);
+            llvm::APInt rest = c.sdiv(scale);
+            if (!rest.isOne()) {
+                offsets = builder.CreateMul(offsets, lConstantOfType(rest, wideVector), "offsets");
+            }
+            if (!lAllLanesZero(laneOffsets)) {
+                llvm::SmallVector<llvm::APInt, ISPC_MAX_NVEC> scaled;
+                for (const llvm::APInt &lane : laneOffsets) {
+                    scaled.push_back(lane.sdiv(scale));
+                }
+                offsets = builder.CreateAdd(offsets, lLaneConstants(scaled, wideType), "offsets");
+            }
+            return lFinishBasedForm(plan, wideFunc, native, offsets, scale, nullptr);
+        }
+        if (narrowOK && narrowC.isSignedIntN(32) && narrowLanes != nullptr) {
+            // With a delta that differs between the lanes, the scale isn't
+            // free in the address of each lane: the lowering adds the scaled
+            // offsets and the delta first. (The same delta in every lane is a
+            // displacement of the base, as for a struct member.) The offsets
+            // take the scale where the known bits of the 32-bit value show
+            // that the product doesn't wrap.
+            uint64_t scale = narrowC.getSExtValue();
+            if (scale != 1 && !llvm::all_equal(laneOffsets) && lProductFits32(narrow, narrowC, M->getDataLayout())) {
+                narrow = builder.CreateNSWMul(narrow, lConstantOfType(narrowC, narrow->getType()), "scaled_offsets");
+                scale = 1;
+            }
+            return lFinishBasedForm(plan, bits != 32 ? narrowFunc : wideFunc, native, narrow, scale, narrowLanes);
+        }
+        llvm::Value *offsets = lSplatToLanes(builder, lIndexAtWidth(builder, term, wideType, lanes), lanes);
+        // A scale of its own is free in the address of each lane (x86 and
+        // NEON scale an index register), unless the coefficient can go into
+        // a uniform factor of the index.
+        if (llvm::Value *folded = lMultiplyUniformFactor(builder, offsets, c)) {
+            return lFinishBasedForm(plan, wideFunc, native, folded, 1, wideLanes);
+        }
+        uint64_t scale = 1;
+        if (c.isSignedIntN(32)) {
+            scale = c.getSExtValue();
+        } else {
+            offsets = builder.CreateMul(offsets, lConstantOfType(c, wideVector), "offsets");
+        }
+        return lFinishBasedForm(plan, wideFunc, native, offsets, scale, wideLanes);
+    }
+
+    // No varying term, or several: the sum of the varying terms at the index
+    // width.
+    llvm::Value *sum = nullptr;
+    for (const AddressTerm *term : varying) {
+        llvm::Value *bytes = lSplatToLanes(builder, lIndexAtWidth(builder, *term, wideType, lanes), lanes);
+        if (!term->coefficient.isOne()) {
+            bytes = builder.CreateMul(bytes, lConstantOfType(term->coefficient, wideVector), "term");
+        }
+        sum = sum == nullptr ? bytes : builder.CreateAdd(sum, bytes, "terms");
+    }
+    if (sum == nullptr) {
+        // Only constant lanes: 32-bit offsets if they fit.
+        bool narrow = bits == 32 || (narrowFunc != nullptr && narrowLanes != nullptr);
+        llvm::Constant *lanesConst = narrow ? narrowLanes : wideLanes;
+        if (native) {
+            return lFinishBasedForm(plan, narrow && bits != 32 ? narrowFunc : wideFunc, native, lanesConst, 1, nullptr);
+        }
+        return lFinishBasedForm(plan, narrow && bits != 32 ? narrowFunc : wideFunc, native,
+                                llvm::Constant::getNullValue(lanesConst->getType()), 1, lanesConst);
+    }
+    if (native) {
+        if (!lAllLanesZero(laneOffsets)) {
+            sum = builder.CreateAdd(sum, wideLanes, "offsets");
+        }
+        return lFinishBasedForm(plan, wideFunc, native, sum, 1, nullptr);
+    }
+    return lFinishBasedForm(plan, wideFunc, native, sum, 1, wideLanes);
+}
+
+/** The plan of lBuildDecodedBasedForm(). A plan it rejects leaves the IR as
+    it was: the instructions it emitted are erased, as SCEVExpanderCleaner
+    does in LLVM, since the decision is only made after they are emitted. */
+static std::optional<MemoryPlan> lPlanDecodedBasedForm(const MemoryAccess &access, const AddressDecode &decode,
+                                                       MemoryOpKey replacement) {
+    llvm::SmallVector<llvm::Instruction *, 16> emitted;
+    PlanBuilder builder(access.call->getContext(), llvm::ConstantFolder(),
+                        llvm::IRBuilderCallbackInserter([&](llvm::Instruction *inst) { emitted.push_back(inst); }));
+    builder.SetInsertPoint(access.call);
+    std::optional<MemoryPlan> plan = lBuildDecodedBasedForm(access, decode, replacement, builder);
+    if (!plan) {
+        // In reverse order, so that each one is erased after its users.
+        for (llvm::Instruction *inst : llvm::reverse(emitted)) {
+            inst->eraseFromParent();
+        }
+    }
+    return plan;
+}
+
 /** The based form of a general pseudo gather or scatter: a uniform base and
     offsets recovered from the addresses, with a scale of 2, 4 or 8 divided
     out of the offsets and, for the factored form, the constant part of the
@@ -564,24 +952,62 @@ static std::optional<MemoryPlan> lPlanBasedForm(const MemoryAccess &access) {
     replacement.offsetBits = DL.getPointerSizeInBits(access.addresses()->getType()->getPointerAddressSpace());
     MemoryOpKey narrowed = replacement;
     narrowed.offsetBits = 32;
+
+    // The addresses as the GEPs state them: a uniform base gives the based
+    // form directly, per-lane pointers have none. Only pointers made from
+    // integers go to the integer recovery below.
+    llvm::Value *ptrs = GetPointerAddresses(access.addresses(), DL);
+    if (ptrs == nullptr) {
+        return std::nullopt;
+    }
+    std::optional<AddressDecode> decode = DecodeVaryingAddress(ptrs, DL);
+    if (!decode) {
+        return std::nullopt;
+    }
+    if (decode->base == AddressBase::Uniform) {
+        return lPlanDecodedBasedForm(access, *decode, replacement);
+    }
+    if (decode->base != AddressBase::Integer || decode->viaGEP) {
+        return std::nullopt;
+    }
+    // Every lane of inttoptr(splat(u)) is the same pointer, inttoptr(u):
+    // a uniform base with no offsets, whatever u is derived from.
+    llvm::Operator *intToPtr = llvm::dyn_cast<llvm::Operator>(decode->root);
+    llvm::Value *uniformInt = intToPtr != nullptr && intToPtr->getOpcode() == llvm::Instruction::IntToPtr
+                                  ? llvm::getSplatValue(intToPtr->getOperand(0))
+                                  : nullptr;
+    if (uniformInt != nullptr && decode->terms.empty() && decode->laneOffsetsEqual()) {
+        AddressDecode uniform = *decode;
+        uniform.base = AddressBase::Uniform;
+        uniform.root = new llvm::IntToPtrInst(uniformInt, decode->root->getType()->getScalarType(),
+                                              llvm::Twine(uniformInt->getName()) + "_to_ptr",
+                                              ISPC_INSERTION_POINT_INSTRUCTION(callInst));
+        return lPlanDecodedBasedForm(access, uniform, replacement);
+    }
+
     llvm::Module *M = callInst->getModule();
     llvm::Function *gatherScatterFunc = GetMemoryOpFunction(M, replacement);
     if (gatherScatterFunc == nullptr || (g->opt.force32BitAddressing && GetMemoryOpFunction(M, narrowed) == nullptr)) {
         // The replacement function this conversion may select is not
-        // declared in this module (the frontend always declares them; only
-        // hand-written IR lacks them). Which of the two widths is used is
-        // only known after the recipe is materialized, so both must be
-        // present rather than mutating the IR and then giving up.
+        // declared in this module (hand-written IR, or a late run after
+        // GlobalDCE removed an unused declaration). Which of the two widths
+        // is used is only known after the recipe is materialized, so both
+        // must be present rather than mutating the IR and then giving up.
         return std::nullopt;
     }
 
-    // Try to describe the array of pointers as a single base pointer and
-    // an array of offsets. The query is read-only; the recipe is
-    // materialized only once the conversion is accepted, so a general
-    // gather/scatter with varying base pointers leaves the IR unchanged and
-    // is left as is.
+    // Try to describe the integers as a single base and an array of offsets.
+    // The query is read-only; the recipe is materialized only once the
+    // conversion is accepted, so a general gather/scatter with varying base
+    // pointers leaves the IR unchanged and is left as is.
+    // The base is made a pointer again with an inttoptr. It must not be the
+    // ptrtoint of a pointer: LLVM folds inttoptr(ptrtoint p) to p, which gives
+    // the lanes p's provenance even when the integer arithmetic reaches
+    // another object (#3983). An integer loaded from memory has no known
+    // provenance, so it may be the base, unless the offsets may carry a
+    // pointer too.
     std::optional<BaseOffsetsRecipe> recipe = RecoverBaseOffsets(access);
-    if (!recipe) {
+    if (!recipe || recipe->baseOrigin != BaseOrigin::LoadedInteger || lOffsetsMayCarryPointers(*recipe)) {
         return std::nullopt;
     }
     // The recovered base is a numeric decomposition of the addresses, not a
@@ -655,6 +1081,125 @@ static std::optional<MemoryPlan> lPlanBasedForm(const MemoryAccess &access) {
     return plan;
 }
 
+/** True when no add, shl or mul that lExtractConstantOffset() splits vec at
+    may wrap as a signed value: then sext(c + v) is sext(c) + sext(v). Casts
+    are not looked through. */
+static bool lSplitIsNSW(llvm::Value *vec) {
+    if (llvm::isa<llvm::Constant>(vec)) {
+        return true;
+    }
+    if (llvm::isa<llvm::CastInst>(vec)) {
+        return false;
+    }
+    llvm::BinaryOperator *bop = llvm::dyn_cast<llvm::BinaryOperator>(vec);
+    if (bop == nullptr) {
+        return true;
+    }
+    switch (bop->getOpcode()) {
+    case llvm::Instruction::Add:
+    case llvm::Instruction::Shl:
+    case llvm::Instruction::Mul:
+        return bop->hasNoSignedWrap() && lSplitIsNSW(bop->getOperand(0)) && lSplitIsNSW(bop->getOperand(1));
+    default:
+        return !IsOrEquivalentToAdd(bop) || (lSplitIsNSW(bop->getOperand(0)) && lSplitIsNSW(bop->getOperand(1)));
+    }
+}
+
+/** The lanes of v, a constant or arithmetic of constants that
+    lExtractConstantOffset() made (adds, subtracts, multiplies, shifts and
+    extensions), at the width of v; false for anything else. */
+static bool lEvaluateLanes(llvm::Value *v, llvm::SmallVectorImpl<llvm::APInt> &lanes, int depth = 0) {
+    llvm::FixedVectorType *vt = llvm::dyn_cast<llvm::FixedVectorType>(v->getType());
+    if (vt == nullptr || !vt->getElementType()->isIntegerTy() || depth > 16) {
+        return false;
+    }
+    if (llvm::Constant *c = llvm::dyn_cast<llvm::Constant>(v)) {
+        if (c->containsUndefOrPoisonElement()) {
+            return false;
+        }
+        for (unsigned i = 0; i < vt->getNumElements(); ++i) {
+            llvm::ConstantInt *ci = llvm::dyn_cast_or_null<llvm::ConstantInt>(c->getAggregateElement(i));
+            if (ci == nullptr) {
+                return false;
+            }
+            lanes.push_back(ci->getValue());
+        }
+        return true;
+    }
+    if (llvm::CastInst *cast = llvm::dyn_cast<llvm::CastInst>(v)) {
+        llvm::SmallVector<llvm::APInt, ISPC_MAX_NVEC> from;
+        unsigned bits = vt->getScalarSizeInBits();
+        if (!lEvaluateLanes(cast->getOperand(0), from, depth + 1)) {
+            return false;
+        }
+        for (const llvm::APInt &lane : from) {
+            switch (cast->getOpcode()) {
+            case llvm::Instruction::SExt:
+                lanes.push_back(lane.sext(bits));
+                break;
+            case llvm::Instruction::ZExt:
+                lanes.push_back(lane.zext(bits));
+                break;
+            case llvm::Instruction::Trunc:
+                lanes.push_back(lane.trunc(bits));
+                break;
+            default:
+                return false;
+            }
+        }
+        return true;
+    }
+    llvm::BinaryOperator *bop = llvm::dyn_cast<llvm::BinaryOperator>(v);
+    llvm::SmallVector<llvm::APInt, ISPC_MAX_NVEC> a, b;
+    if (bop == nullptr || !lEvaluateLanes(bop->getOperand(0), a, depth + 1) ||
+        !lEvaluateLanes(bop->getOperand(1), b, depth + 1)) {
+        return false;
+    }
+    for (unsigned i = 0; i < a.size(); ++i) {
+        switch (bop->getOpcode()) {
+        case llvm::Instruction::Add:
+            lanes.push_back(a[i] + b[i]);
+            break;
+        case llvm::Instruction::Sub:
+            lanes.push_back(a[i] - b[i]);
+            break;
+        case llvm::Instruction::Mul:
+            lanes.push_back(a[i] * b[i]);
+            break;
+        case llvm::Instruction::Shl:
+            if (b[i].uge(a[i].getBitWidth())) {
+                return false;
+            }
+            lanes.push_back(a[i].shl(b[i]));
+            break;
+        case llvm::Instruction::Or:
+            lanes.push_back(a[i] | b[i]);
+            break;
+        default:
+            return false;
+        }
+    }
+    return true;
+}
+
+/** True when scale * constOffset + delta, computed with sign extended lanes,
+    fits in 32 bits in every lane; constOffset and delta must evaluate to
+    constants (lEvaluateLanes()). */
+static bool lDeltaFits32(llvm::Value *constOffset, llvm::Value *scale, llvm::Value *delta) {
+    llvm::SmallVector<llvm::APInt, ISPC_MAX_NVEC> c, d;
+    llvm::ConstantInt *s = llvm::dyn_cast<llvm::ConstantInt>(scale);
+    if (s == nullptr || !lEvaluateLanes(constOffset, c) || !lEvaluateLanes(delta, d) || c.size() != d.size()) {
+        return false;
+    }
+    for (unsigned i = 0; i < c.size(); ++i) {
+        llvm::APInt lane = c[i].sext(128) * s->getValue().sext(128) + d[i].sext(128);
+        if (!lane.isSignedIntN(32)) {
+            return false;
+        }
+    }
+    return true;
+}
+
 /** Try to improve the decomposition between compile-time constant and
     compile-time unknown offsets in calls to the __pseudo_*_base_offsets*
     functions. After other optimizations have run, we will sometimes be
@@ -686,6 +1231,16 @@ static std::optional<MemoryPlan> lPlanMoreConst(const MemoryAccess &access) {
         return std::nullopt;
     }
 
+    // The lowering sign extends 32-bit offsets and deltas to 64 bits (with
+    // 64-bit pointers), so a constant can only be moved out of the offsets if
+    // the arithmetic it is moved out of doesn't wrap as a signed value, and
+    // the new delta, scale * constant + delta, must fit in 32 bits.
+    const bool extended = access.offsetBits() == 32 && callInst->getModule()->getDataLayout().getPointerSizeInBits(
+                                                           access.base()->getType()->getPointerAddressSpace()) == 64;
+    if (extended && !lSplitIsNSW(origVariableOffset)) {
+        return std::nullopt;
+    }
+
     // Try to decompose the old variable offset
     llvm::Value *constOffset = nullptr;
     llvm::Value *variableOffset = nullptr;
@@ -693,6 +1248,9 @@ static std::optional<MemoryPlan> lPlanMoreConst(const MemoryAccess &access) {
 
     // No luck
     if (constOffset == nullptr) {
+        return std::nullopt;
+    }
+    if (extended && !lDeltaFits32(constOffset, access.scale(), access.delta())) {
         return std::nullopt;
     }
 
@@ -912,6 +1470,75 @@ static bool lHasWrappingZExt(llvm::Value *vec, llvm::SmallPtrSetImpl<llvm::Value
     return false;
 }
 
+/** True when lane 0 of v is its smallest lane and wraps only if every lane
+    does: a uniform value, or such a value plus a constant whose lane 0 is
+    its smallest lane and not negative (lane 0 then gets the smallest
+    non-negative addend), also through phis, like the counter of a loop
+    plus <0, 1, ...>. */
+static bool lLane0WrapsLast(llvm::Value *v, llvm::SmallPtrSetImpl<llvm::Value *> &visited, int depth = 0) {
+    if (depth > 8) {
+        return false;
+    }
+    if (lIsUniformVector(v)) {
+        return true;
+    }
+    if (llvm::PHINode *phi = llvm::dyn_cast<llvm::PHINode>(v)) {
+        if (!visited.insert(phi).second) {
+            return true;
+        }
+        for (llvm::Value *incoming : phi->incoming_values()) {
+            if (!lLane0WrapsLast(incoming, visited, depth + 1)) {
+                return false;
+            }
+        }
+        return true;
+    }
+    llvm::BinaryOperator *bop = llvm::dyn_cast<llvm::BinaryOperator>(v);
+    if (bop == nullptr || (bop->getOpcode() != llvm::Instruction::Add && !IsOrEquivalentToAdd(bop))) {
+        return false;
+    }
+    for (int k = 0; k < 2; ++k) {
+        int nElts = 0;
+        int64_t elts[ISPC_MAX_NVEC];
+        if (!LLVMExtractVectorInts(bop->getOperand(1 - k), elts, &nElts) || elts[0] < 0) {
+            continue;
+        }
+        bool smallest = true;
+        for (int i = 0; i < nElts; ++i) {
+            smallest &= elts[i] >= elts[0];
+        }
+        if (smallest && lLane0WrapsLast(bop->getOperand(k), visited, depth + 1)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/** True when, with 64-bit addressing, the 32-bit offsets of a based form
+    whose lowering sign extends them (64-bit pointers) may have wrapped in
+    lane 0 relative to the other lanes: the pointer of a load or store
+    computed from lane 0 would then be 4 GB off. The lanes that are on hold
+    the program's values, which don't wrap, but a lane that is off may:
+    b + <-1, 0, 1, ...> wraps in lane 0 for b = INT32_MIN. Lane 0 is safe for
+    constant offsets and when lLane0WrapsLast() holds. With 32-bit addressing
+    the offsets of the lanes are 32-bit values anyway, and lane 0 is used as
+    it is. */
+static bool lNarrowLane0MayWrap(const MemoryAccess &access) {
+    if (g->opt.force32BitAddressing || access.offsetBits() != 32 ||
+        access.call->getModule()->getDataLayout().getPointerSizeInBits(
+            access.base()->getType()->getPointerAddressSpace()) != 64) {
+        return false;
+    }
+    llvm::Value *o = access.offsets();
+    int nElts = 0;
+    int64_t elts[ISPC_MAX_NVEC];
+    if (LLVMExtractVectorInts(o, elts, &nElts)) {
+        return false;
+    }
+    llvm::SmallPtrSet<llvm::Value *, 4> visited;
+    return !lLane0WrapsLast(o, visited);
+}
+
 /** Like lComputeCommonPointer(), but computes the pointer from the offset of
     the first lane that is on (or of lane 0 if none is): offsets that are
     linear with the given stride for the lanes that are on give the same
@@ -1111,8 +1738,8 @@ static std::optional<MemoryPlan> lPlanLoadStore(const MemoryAccess &access) {
             // from lane 0, unless lanes that are off may have offsets that
             // wrapped: then it is computed from the first lane that is on.
             llvm::SmallPtrSet<llvm::Value *, 4> visited;
-            bool fromOnLane =
-                GetMaskStatusFromValue(mask) != MaskStatus::all_on && lHasWrappingZExt(fullOffsets, visited);
+            bool fromOnLane = GetMaskStatusFromValue(mask) != MaskStatus::all_on &&
+                              (lHasWrappingZExt(fullOffsets, visited) || lNarrowLane0MayWrap(access));
             MemoryPlan plan = makePlan(isGather ? PlanShape::Load : PlanShape::Store);
             plan.pointer = fromOnLane ? PlanPointer::FirstOnLane : PlanPointer::Lane0;
             plan.stride = fromOnLane ? step : 0;
@@ -1386,6 +2013,50 @@ static std::optional<MemoryPlan> lPlanMaskedLoad(const MemoryAccess &access) {
     return std::nullopt;
 }
 
+/** The vector of pointers that value is the lossless ptrtoint of, or nullptr:
+    of a ptrtoint, of a splat of the ptrtoint of a pointer (inserted before
+    insertBefore), or of a constant vector of ptrtoints. The frontend stores
+    varying pointers as integers through the masked stores of integers but
+    loads them as pointers; a plain store of the pointers lets the loads of
+    them be forwarded. */
+static llvm::Value *lPointersOfPtrToInt(llvm::Value *value, const llvm::DataLayout &DL,
+                                        llvm::Instruction *insertBefore) {
+    auto lossless = [&](llvm::Value *ptrs) {
+        return ptrs->getType()->isPtrOrPtrVectorTy() &&
+               DL.getTypeSizeInBits(ptrs->getType()) == DL.getTypeSizeInBits(value->getType());
+    };
+    if (llvm::Operator::getOpcode(value) == llvm::Instruction::PtrToInt) {
+        llvm::Value *ptrs = llvm::cast<llvm::Operator>(value)->getOperand(0);
+        return lossless(ptrs) ? ptrs : nullptr;
+    }
+    // InstructionSimplify moves the ptrtoint of a splat into it.
+    llvm::FixedVectorType *vt = llvm::dyn_cast<llvm::FixedVectorType>(value->getType());
+    llvm::Value *scalar = vt != nullptr && !llvm::isa<llvm::Constant>(value) ? llvm::getSplatValue(value) : nullptr;
+    if (scalar != nullptr && llvm::Operator::getOpcode(scalar) == llvm::Instruction::PtrToInt) {
+        llvm::Value *ptr = llvm::cast<llvm::Operator>(scalar)->getOperand(0);
+        if (!ptr->getType()->isPointerTy() || DL.getTypeSizeInBits(ptr->getType()) != vt->getScalarSizeInBits()) {
+            return nullptr;
+        }
+        llvm::IRBuilder<> builder(insertBefore);
+        return builder.CreateVectorSplat(vt->getNumElements(), ptr, value->getName() + "_ptrs");
+    }
+    llvm::ConstantVector *cv = llvm::dyn_cast<llvm::ConstantVector>(value);
+    if (cv == nullptr) {
+        return nullptr;
+    }
+    llvm::SmallVector<llvm::Constant *, ISPC_MAX_NVEC> ptrs;
+    for (llvm::Value *op : cv->operands()) {
+        llvm::ConstantExpr *ce = llvm::dyn_cast<llvm::ConstantExpr>(op);
+        if (ce == nullptr || ce->getOpcode() != llvm::Instruction::PtrToInt ||
+            (!ptrs.empty() && ce->getOperand(0)->getType() != ptrs[0]->getType())) {
+            return nullptr;
+        }
+        ptrs.push_back(ce->getOperand(0));
+    }
+    llvm::Constant *vec = llvm::ConstantVector::get(ptrs);
+    return lossless(vec) ? vec : nullptr;
+}
+
 /** Emits an Unmasked or Removed plan of a masked load or store. iter points
     to the call. */
 static llvm::Value *lEmitUnmasked(const MemoryAccess &access, const MemoryPlan &plan, llvm::BasicBlock::iterator iter) {
@@ -1407,8 +2078,12 @@ static llvm::Value *lEmitUnmasked(const MemoryAccess &access, const MemoryPlan &
         llvm::Value *lvalue = new llvm::BitCastInst(plan.base, LLVMTypes::PtrType, "lvalue_to_ptr_type",
                                                     ISPC_INSERTION_POINT_INSTRUCTION(callInst));
         LLVMCopyMetadata(lvalue, callInst);
-        llvm::Instruction *store = new llvm::StoreInst(access.value(), lvalue, false /* not volatile */,
-                                                       llvm::MaybeAlign(plan.align).valueOrOne());
+        llvm::Value *value = access.value();
+        if (llvm::Value *ptrs = lPointersOfPtrToInt(value, callInst->getModule()->getDataLayout(), callInst)) {
+            value = ptrs;
+        }
+        llvm::Instruction *store =
+            new llvm::StoreInst(value, lvalue, false /* not volatile */, llvm::MaybeAlign(plan.align).valueOrOne());
         LLVMCopyMetadata(store, callInst);
         llvm::ReplaceInstWithInst(callInst, store);
         return store;

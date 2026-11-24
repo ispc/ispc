@@ -2,9 +2,9 @@
 // Row has 3 floats: i = 178956970 gives i * 12 = 2147483640, and j = 2 gives
 // j * 4 = 8. Both components fit, both indices are valid, and the allocation
 // is smaller than 4GB. There is no integer-to-pointer conversion.
-// ImproveMemoryOps narrows their i64 sum to a scale-1 dword index, changing
-// +2^31 to -2^31. Fix during factoring/width legality, preserving performance:
-// a dword index with scale 4 can represent the correct address.
+// ImproveMemoryOps narrowed their i64 sum to a scale-1 dword index, changing
+// +2^31 to -2^31. Two varying GEP terms are now summed at 64 bits unless
+// their sum is proven to fit.
 //
 // RUN: %{ispc} %s --pic --target=avx2-i32x8 --addressing=32 -O2 --woff -h %t.h -o %t.o
 // RUN: %{cc} -O2 -x c -c %s --include %t.h -o %t.c.o
@@ -20,7 +20,6 @@
 // share this kernel/driver through address-nested-sum.ispc.
 // Like 3985-1.ispc, execution assumes an AVX2-capable x86-64 host.
 // REQUIRES: LINUX_HOST && X86_ENABLED && X86_64_HOST
-// XFAIL: *
 
 #ifdef ISPC
 struct Row {
