@@ -356,6 +356,28 @@ LLVM Intrinsics:
   compatibility but has no effect, and ``ISPC_LLVM_INTRINSICS_ENABLED`` is
   always defined. See `LLVM Intrinsic Functions`_ for details.
 
+Target Changes:
+
+* The new ``--opt=enable-zmm`` option makes the 8-wide AVX-512 targets
+  (``avx512skx-x8``, ``avx512icl-x8``, ``avx512spr-x8``, ``avx512gnr-x8``,
+  ``avx10.2dmr-x8`` and ``avx10.2nvl-x8``) use ZMM registers, like the 16-wide
+  targets do by default. An 8-wide vector of 64-bit values (``double``,
+  ``int64``, ``uint64``, and varying pointers on 64-bit targets) is then kept in
+  one ZMM register instead of two YMM registers. Without the option, the code
+  generation for these targets doesn't change. ``--opt=enable-zmm`` and
+  ``--opt=disable-zmm`` are also accepted on the targets where they select the
+  default, so the same flags can be passed for all targets that support both
+  modes.
+
+* ``--opt=enable-zmm`` changes the ABI of non-exported functions on these
+  targets that take or return varying 64-bit values, varying pointers on 64-bit
+  targets (with either ``--addressing=32`` or ``--addressing=64``), or
+  ``uniform`` short vectors wider than 256 bits, such as ``uniform float<16>``.
+  Such a value is passed in one ZMM register with ``--opt=enable-zmm`` and in
+  two YMM registers without it, and the function has the same symbol name in
+  both cases. Object files compiled with and without ``--opt=enable-zmm`` must
+  not call such functions in each other. Exported functions are not affected.
+
 Updating ISPC Programs For Changes In ISPC 1.32.0
 -------------------------------------------------
 
@@ -1907,7 +1929,24 @@ Available options:
   This also affects the ABI. ZMM registers are 512-bit wide, while YMM registers
   are 256-bit wide. This option is only supported for the ``avx512skx-x16`` and
   ``avx512icl-x16`` targets, and the following generic targets: ``generic-i32x16``,
-  ``generic-i1x16``, ``generic-i1x32``, ``generic-i1x64``.
+  ``generic-i1x16``, ``generic-i1x32``, ``generic-i1x64``. It is also accepted
+  for the 8-wide AVX-512 targets, which don't use ZMM registers by default (see
+  ``enable-zmm``). It can't be combined with ``enable-zmm``.
+
+- ``enable-zmm``
+
+  Use ZMM registers on the 8-wide AVX-512 targets (``avx512skx-x8``,
+  ``avx512icl-x8``, ``avx512spr-x8``, ``avx512gnr-x8``, ``avx10.2dmr-x8`` and
+  ``avx10.2nvl-x8``), which use only YMM registers by default. This also affects
+  the ABI. Varying values of 32-bit and smaller types fit in YMM registers, so
+  the option mainly affects vectors of 64-bit types (``double``, ``int64``,
+  ``uint64``, and varying pointers on 64-bit targets with either
+  ``--addressing=32`` or ``--addressing=64``), which otherwise are split across
+  two YMM registers. Other code, such as copies of large uniform data, gathers
+  and scatters with 64-bit offsets, and ``uniform`` short vectors wider than 256
+  bits, may use ZMM registers as well. The option is also accepted for the
+  targets that use ZMM registers by default (the targets that support
+  ``disable-zmm``). It can't be combined with ``disable-zmm``.
 
 - ``fast-masked-vload``
 

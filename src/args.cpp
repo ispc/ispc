@@ -154,7 +154,8 @@ static ArgsParseResult usage() {
     printf("        disable-scatters\t\tDisable scatters generation on targets that support them\n");
     printf("        disable-loop-unroll\t\tDisable loop unrolling\n");
     printf("        disable-zmm\t\t\tDisable using zmm registers for avx512skx-x16, avx512icl-x16 targets in favor of "
-           "ymm. This also affects ABI\n");
+           "ymm. Also accepted for 8-wide avx512*-x8, avx10.2*-x8 targets, which use only ymm by default. This also "
+           "affects ABI\n");
     printf("        disable-apx[=<list>]\t\tDisable x86 APX sub-features (enabled by default on avx10.2dmr, "
            "avx10.2nvl targets). With no list, disables all; otherwise a comma-separated subset of: %s\n",
            lAPXFeatureList().c_str());
@@ -162,6 +163,8 @@ static ArgsParseResult usage() {
     printf("        emit-xe-hardware-mask\t\tEnable emitting of Xe implicit hardware mask\n");
     printf("        enable-xe-foreach-varying\t\tEnable experimental foreach support inside varying control flow\n");
 #endif
+    printf("        enable-zmm\t\t\tUse zmm registers for 8-wide avx512*-x8, avx10.2*-x8 targets, which use only "
+           "ymm by default. This also affects ABI\n");
     printf("        fast-masked-vload\t\tFaster masked vector loads on SSE (may go past end of array)\n");
     printf("        fast-math[:<mode>]\t\tPerform non-IEEE-compliant optimizations of numeric expressions. Default "
            "mode is legacy\n");
@@ -933,8 +936,12 @@ ArgsParseResult ispc::ParseCommandLineArgs(int argc, char *argv[], std::string &
                 g->opt.unrollLoops = false;
             } else if (!strcmp(opt, "disable-fma")) {
                 g->opt.disableFMA = true;
-            } else if (!strcmp(opt, "disable-zmm")) {
-                g->opt.disableZMM = true;
+            } else if (!strcmp(opt, "enable-zmm") || !strcmp(opt, "disable-zmm")) {
+                Opt::ZMMUsage usage = !strcmp(opt, "enable-zmm") ? Opt::ZMMUsage::Enable : Opt::ZMMUsage::Disable;
+                if (g->opt.zmmUsage != Opt::ZMMUsage::Default && g->opt.zmmUsage != usage) {
+                    errorHandler.AddError("--opt=enable-zmm and --opt=disable-zmm can't be used together.");
+                }
+                g->opt.zmmUsage = usage;
             } else if (!strcmp(opt, "disable-apx") || !strncmp(opt, "disable-apx=", 12)) {
                 const char *apxOpt = opt + 11;
                 if (*apxOpt == 0) {
@@ -1340,19 +1347,6 @@ ArgsParseResult ispc::ParseCommandLineArgs(int argc, char *argv[], std::string &
 
     if (targets.size() > 1) {
         g->isMultiTargetCompilation = true;
-    }
-
-    // Validate --opt=disable-zmm usage
-    if (g->opt.disableZMM) {
-        for (auto target : targets) {
-            if (target != ISPCTarget::avx512skx_x16 && target != ISPCTarget::avx512icl_x16 &&
-                target != ISPCTarget::generic_i32x16 && target != ISPCTarget::generic_i1x16 &&
-                target != ISPCTarget::generic_i1x32 && target != ISPCTarget::generic_i1x64) {
-                Warning(SourcePos(),
-                        "--opt=disable-zmm can only be used with avx512skx-x16, avx512icl-x16 or generic-i32x16, "
-                        "generic-i1x16, generic-i1x32, generic-i1x64 targets.");
-            }
-        }
     }
 
     if ((output.type == Module::Asm) && (intelAsmSyntax != nullptr)) {

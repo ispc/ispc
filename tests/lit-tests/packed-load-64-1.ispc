@@ -11,10 +11,13 @@
 // It makes stack usage less and use of general-purpose registers better.
 
 // RUN: %{ispc} %s --emit-asm --nowrap --target=avx512skx-x8 -o - | FileCheck %s
+// With --opt=enable-zmm the int64 vector is kept in one zmm register.
+// RUN: %{ispc} %s --emit-asm --nowrap --target=avx512skx-x8 --opt=enable-zmm -o - | FileCheck %s --check-prefix=CHECK_ZMM
 
 // REQUIRES: X86_ENABLED
 // UNSUPPORTED: !LLVM_21_0+
 
+// CHECK_ZMM: vpexpandq {{.*}}%zmm{{[0-9]+}} {%k{{[0-9]}}} {z}
 // CHECK: kmovd
 // CHECK: shrb
 // CHECk: kmovd

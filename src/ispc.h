@@ -685,9 +685,11 @@ struct Opt {
         access from gathers into wider vector operations, when possible. */
     bool disableCoalescing;
 
-    /** Disable using zmm registers for avx512 target in favour of ymm.
-        Affects only >= 512 bit wide targets and only if avx512vl is available */
-    bool disableZMM;
+    /** Use of zmm registers on avx512 targets, set by --opt=enable-zmm or --opt=disable-zmm.
+        Use TargetUsesZMM() to get the resulting choice for a target. Affects only the 8-wide
+        avx512 targets and the >= 512 bit wide targets, and only if avx512vl is available */
+    enum class ZMMUsage { Default, Enable, Disable };
+    ZMMUsage zmmUsage;
 
     /** Bitmask of x86 APX (Advanced Performance Extensions) sub-features to
         disable.  The APX sub-features are enabled by default on APX-capable
@@ -1058,6 +1060,11 @@ enum {
 
 extern Globals *g;
 extern Module *m;
+
+/** Returns whether zmm registers are used for the given avx512 target. They are used by default on
+    the >= 16-wide targets and on the generic targets with an avx512 CPU, and only with
+    --opt=enable-zmm on the 8-wide targets. --opt=disable-zmm disables them on all targets. */
+bool TargetUsesZMM(ISPCTarget target);
 
 // Singleton object for bookkeeping heap objects to destroy them later to
 // avoid memory leak.

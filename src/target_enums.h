@@ -138,6 +138,7 @@ std::pair<std::vector<ISPCTarget>, std::string> ParseISPCTargets(const char *tar
 std::string ISPCTargetToString(ISPCTarget target);
 bool ISPCTargetIsX86(ISPCTarget target);
 bool ISPCTargetIsApxCapable(ISPCTarget target);
+bool ISPCTargetIsAVX512x8(ISPCTarget target);
 bool ISPCTargetIsNeon(ISPCTarget target);
 bool ISPCTargetIsRiscV(ISPCTarget target);
 bool ISPCTargetIsWasm(ISPCTarget target);
