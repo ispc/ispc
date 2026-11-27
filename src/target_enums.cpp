@@ -913,6 +913,21 @@ bool ISPCTargetIsApxCapable(ISPCTarget target) {
     }
 }
 
+// The 8-wide AVX-512 targets, which use only ymm registers unless --opt=enable-zmm is passed.
+bool ISPCTargetIsAVX512x8(ISPCTarget target) {
+    switch (target) {
+    case ISPCTarget::avx512skx_x8:
+    case ISPCTarget::avx512icl_x8:
+    case ISPCTarget::avx512spr_x8:
+    case ISPCTarget::avx512gnr_x8:
+    case ISPCTarget::avx10_2dmr_x8:
+    case ISPCTarget::avx10_2nvl_x8:
+        return true;
+    default:
+        return false;
+    }
+}
+
 bool ISPCTargetIsNeon(ISPCTarget target) {
     switch (target) {
     case ISPCTarget::neon_i8x16:

@@ -238,6 +238,10 @@ jobs:
         include:
           - llvm: 23
             arch: x86-64
+            extra_flags: "--opt=enable-zmm"
+            targets: '["avx512skx-x8"]'
+          - llvm: 23
+            arch: x86-64
             extra_flags: "--opt=disable-zmm"
             targets: '["avx512skx-x16"]'
           - llvm: 23
@@ -650,6 +654,10 @@ jobs:
       matrix:
         # --math-lib=fast and --opt=fast-math are not tested because of #3442
         include:
+          - llvm: 23
+            arch: x86-64
+            extra_flags: "--opt=enable-zmm"
+            targets: '["avx512skx-x8"]'
           - llvm: 23
             arch: x86-64
             extra_flags: "--opt=disable-zmm"

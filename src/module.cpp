@@ -3032,6 +3032,29 @@ static void lWarnIfDisableAPXHasNoEffect(const std::vector<ISPCTarget> &resolved
                          "APX sub-features are only enabled on targets such as avx10.2dmr and avx10.2nvl.");
 }
 
+// Validate --opt=enable-zmm and --opt=disable-zmm usage against the *resolved* targets. Either option is accepted
+// on all targets that support both modes, also when it requests the target's default, so that the same flags can be
+// used for all of them. Like the --opt=disable-apx check, this must run after target resolution, because targets
+// derived from --cpu or --target=host are only known once the Target objects are constructed.
+static void lWarnIfZMMOptionIsUnsupported(const std::vector<ISPCTarget> &resolvedTargets) {
+    if (g->opt.zmmUsage == Opt::ZMMUsage::Default) {
+        return;
+    }
+    const char *zmmOpt = (g->opt.zmmUsage == Opt::ZMMUsage::Enable) ? "enable-zmm" : "disable-zmm";
+    for (auto target : resolvedTargets) {
+        if (target != ISPCTarget::avx512skx_x16 && target != ISPCTarget::avx512icl_x16 &&
+            !ISPCTargetIsAVX512x8(target) && target != ISPCTarget::generic_i32x16 &&
+            target != ISPCTarget::generic_i1x16 && target != ISPCTarget::generic_i1x32 &&
+            target != ISPCTarget::generic_i1x64) {
+            Warning(SourcePos(),
+                    "--opt=%s can only be used with avx512skx-x16, avx512icl-x16, avx512skx-x8, avx512icl-x8, "
+                    "avx512spr-x8, avx512gnr-x8, avx10.2dmr-x8, avx10.2nvl-x8 or generic-i32x16, generic-i1x16, "
+                    "generic-i1x32, generic-i1x64 targets.",
+                    zmmOpt);
+        }
+    }
+}
+
 // Compiles the given source file for multiple target ISAs and creates a dispatch module.
 int Module::CompileMultipleTargets(const char *srcFile, Arch arch, const char *cpu, std::vector<ISPCTarget> &targets,
                                    Output &output) {
@@ -3088,6 +3111,7 @@ int Module::CompileMultipleTargets(const char *srcFile, Arch arch, const char *c
     }
 
     lWarnIfDisableAPXHasNoEffect(resolvedTargets);
+    lWarnIfZMMOptionIsUnsupported(resolvedTargets);
 
     // Generate the dispatch module
     return GenerateDispatch(srcFile, targets, modules, targetsPtrs, output);
@@ -3115,6 +3139,7 @@ int Module::CompileAndOutput(const char *srcFile, Arch arch, const char *cpu, st
             return 1;
         }
         lWarnIfDisableAPXHasNoEffect({targetPtr->getISPCTarget()});
+        lWarnIfZMMOptionIsUnsupported({targetPtr->getISPCTarget()});
         auto modulePtr = Module::Create(srcFile, output);
 
         return m->CompileSingleTarget(arch, cpu, target);
