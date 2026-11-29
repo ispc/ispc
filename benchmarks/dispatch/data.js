@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1795313123399,
+  "lastUpdate": 1795918150943,
   "repoUrl": "https://github.com/ispc/ispc",
   "entries": {
     "dispatch (sse4-i32x4,avx2-i32x8,avx512gnr-x8)": [
@@ -340,6 +340,40 @@ window.BENCHMARK_DATA = {
             "value": 1429691728.9029806,
             "unit": "ns/iter",
             "extra": "iterations: 5\ncpu: 214317374.00000018 ns\nthreads: 1"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "dependabot[bot]",
+            "username": "dependabot[bot]",
+            "email": "49699333+dependabot[bot]@users.noreply.github.com"
+          },
+          "committer": {
+            "name": "aneshlya",
+            "username": "aneshlya",
+            "email": "arina.neshlyaeva@intel.com"
+          },
+          "id": "dd8bf9a4fc7b34604cccc02198e08294ca971b58",
+          "message": "ci: bump the ga-dependencies group with 2 updates\n\nBumps the ga-dependencies group with 2 updates: [ossf/scorecard-action](https://github.com/ossf/scorecard-action) and [zizmorcore/zizmor-action](https://github.com/zizmorcore/zizmor-action).\n\n\nUpdates `ossf/scorecard-action` from 2.5.0 to 2.6.0\n- [Release notes](https://github.com/ossf/scorecard-action/releases)\n- [Changelog](https://github.com/ossf/scorecard-action/blob/main/RELEASE.md)\n- [Commits](https://github.com/ossf/scorecard-action/compare/fa7117db83c52d787ae5a89f350999701505d78e...23f22cd43608bae7a1f1fa2603d7314dee9538a5)\n\nUpdates `zizmorcore/zizmor-action` from 0.8.0 to 0.9.1\n- [Release notes](https://github.com/zizmorcore/zizmor-action/releases)\n- [Commits](https://github.com/zizmorcore/zizmor-action/compare/53290badfa369cb0bf7ad16342cb62c2fa47ac7b...a818f16177a5395fc11d3c73577caabaa7119391)\n\n---\nupdated-dependencies:\n- dependency-name: ossf/scorecard-action\n  dependency-version: 2.6.0\n  dependency-type: direct:production\n  update-type: version-update:semver-minor\n  dependency-group: ga-dependencies\n- dependency-name: zizmorcore/zizmor-action\n  dependency-version: 0.9.1\n  dependency-type: direct:production\n  update-type: version-update:semver-minor\n  dependency-group: ga-dependencies\n...\n\nSigned-off-by: dependabot[bot] <support@github.com>",
+          "timestamp": "2026-11-25T22:27:07Z",
+          "url": "https://github.com/ispc/ispc/commit/dd8bf9a4fc7b34604cccc02198e08294ca971b58"
+        },
+        "date": 1795918149285,
+        "tool": "googlecpp",
+        "benches": [
+          {
+            "name": "16_dispatcher_overhead/dispatcher_overhead_test/4096",
+            "value": 224131877.99975276,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 222004493.9999999 ns\nthreads: 1"
+          },
+          {
+            "name": "16_dispatcher_overhead/dispatcher_overhead_test_multithread/10000",
+            "value": 1435756117.105484,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 212990690.9999999 ns\nthreads: 1"
           }
         ]
       }
