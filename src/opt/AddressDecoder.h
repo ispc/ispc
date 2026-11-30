@@ -127,11 +127,14 @@ struct AddressDecode {
     (as llvm::findScalarElement() reads them): a vector whose every lane is
     one scalar is that scalar, whatever lane it was broadcast from. Returns
     no value for another type, and when a base or an index that the decoder
-    reads has a lane that the IR states as undefined: undef or poison, a
-    constant with an undef or poison lane, a poison mask lane or a lane never
-    inserted into a poison vector. A zero stride doesn't change this: such
-    an index is read as any other and only then dropped. Also no value for
-    an index that LLVM can't give a lane value for. A broadcast of a value
+    reads, or the index under an extension, has a lane that the IR states as
+    undefined: undef or poison, a constant with an undef or poison lane, a
+    poison mask lane, an insert at an undef or poison position or a lane
+    never inserted into a poison vector. Reading a lane takes a bounded
+    number of steps; a lane not read within them counts as undefined. A
+    zero stride doesn't change this: such an index is read as any other and
+    only then dropped. Also no value for an index that LLVM can't give a
+    lane value for. A broadcast of a value
     that is not a constant is taken as equal lanes even if the value may be
     undef: an access through an undef address is undefined, so equal lanes
     are a valid refinement. */
