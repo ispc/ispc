@@ -44,9 +44,10 @@ constexpr unsigned STRIP_BUDGET = 64;
     insertelement chains and shuffles as llvm::findScalarElement() reads
     them, but within a step budget (unreachable IR can have a cycle). Poison
     for a lane that the IR leaves poison: a poison mask lane, an insert past
-    the end, a lane never inserted into a poison vector. nullptr when the
-    lane isn't known. */
-llvm::Value *lLaneValue(llvm::Value *v, unsigned lane) {
+    the end or at an undef or poison position, a lane never inserted into a
+    poison vector. nullptr when the lane isn't known; then exhausted is set
+    if the walk ran out of steps before it could tell. */
+llvm::Value *lLaneValue(llvm::Value *v, unsigned lane, bool &exhausted) {
     for (unsigned step = 0; step < STRIP_BUDGET; ++step) {
         llvm::FixedVectorType *vt = llvm::dyn_cast<llvm::FixedVectorType>(v->getType());
         if (vt == nullptr) {
@@ -56,6 +57,10 @@ llvm::Value *lLaneValue(llvm::Value *v, unsigned lane) {
             return c->getAggregateElement(lane);
         }
         if (llvm::InsertElementInst *insert = llvm::dyn_cast<llvm::InsertElementInst>(v)) {
+            if (llvm::isa<llvm::UndefValue>(insert->getOperand(2))) {
+                // Every lane: the position may be past the end.
+                return llvm::PoisonValue::get(vt->getElementType());
+            }
             llvm::ConstantInt *index = llvm::dyn_cast<llvm::ConstantInt>(insert->getOperand(2));
             if (index == nullptr) {
                 return nullptr;
@@ -85,14 +90,17 @@ llvm::Value *lLaneValue(llvm::Value *v, unsigned lane) {
         }
         return nullptr;
     }
+    exhausted = true;
     return nullptr;
 }
 
 /** What the IR states about the lanes of a value the decoder reads. */
 struct LaneRead {
-    /** A lane is undef or poison: v is undef or poison, a constant with an
-        undef or poison lane, or a lane that lLaneValue() reads as one. */
-    bool undefined = false;
+    /** The value is not decoded: a lane is undef or poison (v is undef or
+        poison, a constant with an undef or poison lane, or a lane that
+        lLaneValue() reads as one), or a lane walk ran out of steps, so it
+        can't tell whether a lane is. */
+    bool undecodable = false;
     /** The scalar that every lane is, or nullptr; v itself for a scalar. */
     llvm::Value *uniform = nullptr;
 };
@@ -101,13 +109,13 @@ LaneRead lReadLanes(llvm::Value *v) {
     LaneRead read;
     llvm::FixedVectorType *vt = llvm::dyn_cast<llvm::FixedVectorType>(v->getType());
     if (vt == nullptr) {
-        read.undefined = llvm::isa<llvm::UndefValue>(v);
+        read.undecodable = llvm::isa<llvm::UndefValue>(v);
         read.uniform = v;
         return read;
     }
     if (llvm::Constant *c = llvm::dyn_cast<llvm::Constant>(v)) {
-        read.undefined = llvm::isa<llvm::UndefValue>(c) || c->containsUndefOrPoisonElement();
-        read.uniform = read.undefined ? nullptr : c->getSplatValue();
+        read.undecodable = llvm::isa<llvm::UndefValue>(c) || c->containsUndefOrPoisonElement();
+        read.uniform = read.undecodable ? nullptr : c->getSplatValue();
         return read;
     }
     // Every lane is read: one that is undefined counts even when another
@@ -115,9 +123,10 @@ LaneRead lReadLanes(llvm::Value *v) {
     llvm::Value *first = nullptr;
     bool same = true;
     for (unsigned i = 0; i < vt->getNumElements(); ++i) {
-        llvm::Value *lane = lLaneValue(v, i);
-        if (lane != nullptr && llvm::isa<llvm::UndefValue>(lane)) {
-            read.undefined = true;
+        bool exhausted = false;
+        llvm::Value *lane = lLaneValue(v, i, exhausted);
+        if (exhausted || (lane != nullptr && llvm::isa<llvm::UndefValue>(lane))) {
+            read.undecodable = true;
             return read;
         }
         if (lane == nullptr || (first != nullptr && lane != first)) {
@@ -205,17 +214,21 @@ const llvm::Value *lStripConstantOffsets(const llvm::Value *v, const llvm::DataL
 /** Whether the size of the global variable gv is the size of its value type
     in the linked program: a definition that no other definition can
     replace, also not one of a COMDAT that the linker may take from another
-    module, unless it is the leader of a COMDAT that requires the same size. */
+    module, unless the COMDAT keeps every member (nodeduplicate) or gv is
+    the leader of a COMDAT that requires the same size. */
 bool lHasExactSize(const llvm::GlobalVariable *gv) {
     if (gv->isDeclaration() || gv->isInterposable() || gv->hasAppendingLinkage() || !gv->getValueType()->isSized() ||
         gv->getValueType()->isScalableTy()) {
         return false;
     }
     if (const llvm::Comdat *comdat = gv->getComdat()) {
-        // exactmatch and samesize constrain only the leader, the member
-        // named as the COMDAT; another member comes with whatever leader
-        // the linker takes.
+        // A nodeduplicate COMDAT keeps every member as it is. exactmatch and
+        // samesize constrain only the leader, the member named as the
+        // COMDAT; another member comes with whatever leader the linker takes.
         llvm::Comdat::SelectionKind kind = comdat->getSelectionKind();
+        if (kind == llvm::Comdat::NoDeduplicate) {
+            return true;
+        }
         return (kind == llvm::Comdat::ExactMatch || kind == llvm::Comdat::SameSize) &&
                gv->getName() == comdat->getName();
     }
@@ -298,7 +311,7 @@ struct Decoder {
         // An undefined lane is undecodable, also where a zero stride makes
         // the index add nothing: the stride doesn't change what is read.
         LaneRead read = lReadLanes(v);
-        if (read.undefined) {
+        if (read.undecodable) {
             return false;
         }
         if (llvm::Constant *c = llvm::dyn_cast<llvm::Constant>(v)) {
@@ -363,6 +376,12 @@ struct Decoder {
             // The GEP truncates a wider index: not a form the decoder knows.
             return false;
         } else if (llvm::CastInst *cast = llvm::dyn_cast<llvm::CastInst>(v)) {
+            // The index under an extension is reported, so it is read as the
+            // index itself is when the GEP extends it.
+            if ((cast->getOpcode() == llvm::Instruction::SExt || cast->getOpcode() == llvm::Instruction::ZExt) &&
+                lReadLanes(cast->getOperand(0)).undecodable) {
+                return false;
+            }
             if (cast->getOpcode() == llvm::Instruction::SExt) {
                 term.extension = AddressTerm::Extension::Sign;
                 term.narrow = cast->getOperand(0);
@@ -428,7 +447,7 @@ struct Decoder {
             return false;
         }
         LaneRead read = lReadLanes(v);
-        if (read.undefined) {
+        if (read.undecodable) {
             return false;
         }
         // A scalar base, as the pointer operand of a vector GEP, or a

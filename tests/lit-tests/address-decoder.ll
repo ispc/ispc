@@ -23,6 +23,9 @@ $gany = comdat any
 $gsame = comdat samesize
 @gsame = global [2 x float] zeroinitializer, comdat
 @gmember = global [2 x float] zeroinitializer, comdat($gsame)
+$gnodedup = comdat nodeduplicate
+@gnodedup = internal global [4 x i32] zeroinitializer, comdat
+@gnodedupmember = global [2 x float] zeroinitializer, comdat($gnodedup)
 
 declare <4 x float> @__pseudo_gather64_float(<4 x i64>, <4 x i32>)
 declare <4 x float> @__pseudo_gather32_float(<4 x i32>, <4 x i32>)
@@ -363,6 +366,22 @@ define <4 x float> @comdat_member(<4 x i32> %m) {
   ret <4 x float> %v
 }
 
+; A nodeduplicate COMDAT keeps every member as it is: the leader, here an
+; internal global, and another member both have an exact size.
+; CHECK-LABEL: memory accesses of @comdat_nodeduplicate:
+; CHECK:      address: uniform base ptr @gnodedup (scalar, gep), based on root, object of 16 bytes{{$}}
+; CHECK-NEXT:   lanes: 0 4 0 4 (i64)
+; CHECK:      address: uniform base ptr @gnodedupmember (scalar, gep), based on root, object of 8 bytes{{$}}
+; CHECK-NEXT:   lanes: 0 4 0 4 (i64)
+define <4 x float> @comdat_nodeduplicate(<4 x i32> %m) {
+  %a = ptrtoint <4 x ptr> <ptr @gnodedup, ptr getelementptr (i8, ptr @gnodedup, i64 4), ptr @gnodedup, ptr getelementptr (i8, ptr @gnodedup, i64 4)> to <4 x i64>
+  %v0 = call <4 x float> @__pseudo_gather64_float(<4 x i64> %a, <4 x i32> %m)
+  %b = ptrtoint <4 x ptr> <ptr @gnodedupmember, ptr getelementptr (i8, ptr @gnodedupmember, i64 4), ptr @gnodedupmember, ptr getelementptr (i8, ptr @gnodedupmember, i64 4)> to <4 x i64>
+  %v1 = call <4 x float> @__pseudo_gather64_float(<4 x i64> %b, <4 x i32> %m)
+  %r = fadd <4 x float> %v0, %v1
+  ret <4 x float> %r
+}
+
 ; A shuffle with a poison lane in its mask states that lane as poison, as a
 ; constant with a poison lane does: neither as a GEP index nor as a base is
 ; it decoded. The full broadcast is a uniform index.
@@ -394,9 +413,14 @@ define <4 x float> @poison_shuffles(ptr %a, i64 %u, <4 x i32> %m) {
 ; with an undefined lane is not decoded even where a zero stride ([0 x i8])
 ; would make it add nothing: a constant with a poison lane, a broadcast of
 ; poison, a shuffle with a poison lane in its mask, an add of a constant with
-; a poison lane (read as with any other stride) and a broadcast of a lane
-; that was never inserted.
+; a poison lane (read as with any other stride), a broadcast of a lane that
+; was never inserted, an insert at a poison position (every lane poison) and
+; an explicit sext of a constant with a poison lane, as the GEP's own
+; extension of it is, at any stride.
 ; CHECK-LABEL: memory accesses of @undefined_lanes:
+; CHECK:      address: unknown
+; CHECK:      address: unknown
+; CHECK:      address: unknown
 ; CHECK:      address: unknown
 ; CHECK:      address: unknown
 ; CHECK:      address: unknown
@@ -435,9 +459,99 @@ define <4 x float> @undefined_lanes(ptr %a, i64 %u, <4 x i32> %m) {
   %x0 = fadd <4 x float> %v0, %v1
   %x1 = fadd <4 x float> %x0, %v2
   %x2 = fadd <4 x float> %x1, %v3
+  %pos = insertelement <4 x i64> zeroinitializer, i64 1, i32 poison
+  %z = getelementptr [0 x i8], ptr %a, <4 x i64> %pos
+  %gd = ptrtoint <4 x ptr> %z to <4 x i64>
+  %v6 = call <4 x float> @__pseudo_gather64_float(<4 x i64> %gd, <4 x i32> %m)
+  %e = sext <4 x i32> <i32 0, i32 poison, i32 2, i32 3> to <4 x i64>
+  %ei = getelementptr i8, ptr %a, <4 x i64> %e
+  %hd = ptrtoint <4 x ptr> %ei to <4 x i64>
+  %v7 = call <4 x float> @__pseudo_gather64_float(<4 x i64> %hd, <4 x i32> %m)
+  %ez = getelementptr [0 x i8], ptr %a, <4 x i64> %e
+  %id = ptrtoint <4 x ptr> %ez to <4 x i64>
+  %v8 = call <4 x float> @__pseudo_gather64_float(<4 x i64> %id, <4 x i32> %m)
   %x3 = fadd <4 x float> %x2, %v4
-  %x = fadd <4 x float> %x3, %v5
+  %x4 = fadd <4 x float> %x3, %v5
+  %x5 = fadd <4 x float> %x4, %v6
+  %x6 = fadd <4 x float> %x5, %v7
+  %x = fadd <4 x float> %x6, %v8
   ret <4 x float> %x
+}
+
+; A lane the walk can't read within its 64 steps counts as undefined, also
+; under a zero stride: here lane 0, never inserted, is 65 steps away (the
+; shuffle and the 63 inserts of lanes 1 to 63).
+; CHECK-LABEL: memory accesses of @lane_budget:
+; CHECK:      address: unknown
+define <4 x float> @lane_budget(ptr %base, i64 %u, <4 x i32> %m) {
+  %c0 = insertelement <64 x i64> poison, i64 %u, i64 1
+  %c1 = insertelement <64 x i64> %c0, i64 %u, i64 2
+  %c2 = insertelement <64 x i64> %c1, i64 %u, i64 3
+  %c3 = insertelement <64 x i64> %c2, i64 %u, i64 4
+  %c4 = insertelement <64 x i64> %c3, i64 %u, i64 5
+  %c5 = insertelement <64 x i64> %c4, i64 %u, i64 6
+  %c6 = insertelement <64 x i64> %c5, i64 %u, i64 7
+  %c7 = insertelement <64 x i64> %c6, i64 %u, i64 8
+  %c8 = insertelement <64 x i64> %c7, i64 %u, i64 9
+  %c9 = insertelement <64 x i64> %c8, i64 %u, i64 10
+  %c10 = insertelement <64 x i64> %c9, i64 %u, i64 11
+  %c11 = insertelement <64 x i64> %c10, i64 %u, i64 12
+  %c12 = insertelement <64 x i64> %c11, i64 %u, i64 13
+  %c13 = insertelement <64 x i64> %c12, i64 %u, i64 14
+  %c14 = insertelement <64 x i64> %c13, i64 %u, i64 15
+  %c15 = insertelement <64 x i64> %c14, i64 %u, i64 16
+  %c16 = insertelement <64 x i64> %c15, i64 %u, i64 17
+  %c17 = insertelement <64 x i64> %c16, i64 %u, i64 18
+  %c18 = insertelement <64 x i64> %c17, i64 %u, i64 19
+  %c19 = insertelement <64 x i64> %c18, i64 %u, i64 20
+  %c20 = insertelement <64 x i64> %c19, i64 %u, i64 21
+  %c21 = insertelement <64 x i64> %c20, i64 %u, i64 22
+  %c22 = insertelement <64 x i64> %c21, i64 %u, i64 23
+  %c23 = insertelement <64 x i64> %c22, i64 %u, i64 24
+  %c24 = insertelement <64 x i64> %c23, i64 %u, i64 25
+  %c25 = insertelement <64 x i64> %c24, i64 %u, i64 26
+  %c26 = insertelement <64 x i64> %c25, i64 %u, i64 27
+  %c27 = insertelement <64 x i64> %c26, i64 %u, i64 28
+  %c28 = insertelement <64 x i64> %c27, i64 %u, i64 29
+  %c29 = insertelement <64 x i64> %c28, i64 %u, i64 30
+  %c30 = insertelement <64 x i64> %c29, i64 %u, i64 31
+  %c31 = insertelement <64 x i64> %c30, i64 %u, i64 32
+  %c32 = insertelement <64 x i64> %c31, i64 %u, i64 33
+  %c33 = insertelement <64 x i64> %c32, i64 %u, i64 34
+  %c34 = insertelement <64 x i64> %c33, i64 %u, i64 35
+  %c35 = insertelement <64 x i64> %c34, i64 %u, i64 36
+  %c36 = insertelement <64 x i64> %c35, i64 %u, i64 37
+  %c37 = insertelement <64 x i64> %c36, i64 %u, i64 38
+  %c38 = insertelement <64 x i64> %c37, i64 %u, i64 39
+  %c39 = insertelement <64 x i64> %c38, i64 %u, i64 40
+  %c40 = insertelement <64 x i64> %c39, i64 %u, i64 41
+  %c41 = insertelement <64 x i64> %c40, i64 %u, i64 42
+  %c42 = insertelement <64 x i64> %c41, i64 %u, i64 43
+  %c43 = insertelement <64 x i64> %c42, i64 %u, i64 44
+  %c44 = insertelement <64 x i64> %c43, i64 %u, i64 45
+  %c45 = insertelement <64 x i64> %c44, i64 %u, i64 46
+  %c46 = insertelement <64 x i64> %c45, i64 %u, i64 47
+  %c47 = insertelement <64 x i64> %c46, i64 %u, i64 48
+  %c48 = insertelement <64 x i64> %c47, i64 %u, i64 49
+  %c49 = insertelement <64 x i64> %c48, i64 %u, i64 50
+  %c50 = insertelement <64 x i64> %c49, i64 %u, i64 51
+  %c51 = insertelement <64 x i64> %c50, i64 %u, i64 52
+  %c52 = insertelement <64 x i64> %c51, i64 %u, i64 53
+  %c53 = insertelement <64 x i64> %c52, i64 %u, i64 54
+  %c54 = insertelement <64 x i64> %c53, i64 %u, i64 55
+  %c55 = insertelement <64 x i64> %c54, i64 %u, i64 56
+  %c56 = insertelement <64 x i64> %c55, i64 %u, i64 57
+  %c57 = insertelement <64 x i64> %c56, i64 %u, i64 58
+  %c58 = insertelement <64 x i64> %c57, i64 %u, i64 59
+  %c59 = insertelement <64 x i64> %c58, i64 %u, i64 60
+  %c60 = insertelement <64 x i64> %c59, i64 %u, i64 61
+  %c61 = insertelement <64 x i64> %c60, i64 %u, i64 62
+  %c62 = insertelement <64 x i64> %c61, i64 %u, i64 63
+  %s = shufflevector <64 x i64> %c62, <64 x i64> poison, <4 x i32> zeroinitializer
+  %p = getelementptr [0 x i8], ptr %base, <4 x i64> %s
+  %ad = ptrtoint <4 x ptr> %p to <4 x i64>
+  %v = call <4 x float> @__pseudo_gather64_float(<4 x i64> %ad, <4 x i32> %m)
+  ret <4 x float> %v
 }
 
 ; A vector whose every lane is one scalar is that scalar however it is
