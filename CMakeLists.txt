@@ -60,6 +60,14 @@ if (APPLE)
 
 endif()
 
+set(ISPC_CCACHE "OFF" CACHE BOOL "Use ccache")
+if (ISPC_CCACHE)
+    find_program(CCACHE_PROGRAM ccache REQUIRED)
+    message(STATUS "CCACHE_EXECUTABLE: ${CCACHE_PROGRAM}")
+    # TODO CMake 3.4 introduces per-launguage launch variables
+    set_property(GLOBAL PROPERTY RULE_LAUNCH_COMPILE "${CCACHE_PROGRAM}")
+endif()
+
 set(PROJECT_NAME ispc)
 set(ISPC_BUILD TRUE)
 project(${PROJECT_NAME})
@@ -346,12 +354,11 @@ if (XE_ENABLED)
 endif()
 
 if (WASM_ENABLED)
-    find_program(EMCC_EXECUTABLE emcc)
-    if (NOT EMCC_EXECUTABLE)
-        message(FATAL_ERROR "emcc not found!")
-    endif()
+    find_program(EMCC_EXECUTABLE emcc REQUIRED)
     message(STATUS "EMCC_EXECUTABLE: ${EMCC_EXECUTABLE}")
 endif()
+
+message(STATUS "ISPC targets: ${ISPC_TARGETS}")
 
 if (${LLVM_VERSION_NUMBER} VERSION_LESS "20.0.0")
     message(FATAL_ERROR "ISPC requires LLVM 20.0.0 or later")
