@@ -8,7 +8,6 @@
 #include "ispc.h"
 
 #include <llvm/Analysis/ValueTracking.h>
-#include <llvm/Analysis/VectorUtils.h>
 #include <llvm/IR/Comdat.h>
 #include <llvm/IR/GetElementPtrTypeIterator.h>
 #include <llvm/IR/GlobalVariable.h>
@@ -38,19 +37,97 @@ bool lIsNoopAddrSpaceCast(unsigned from, unsigned to, const llvm::DataLayout &DL
 #endif
 }
 
-/** The scalar that every lane of the vector v is, or nullptr. Unlike
-    llvm::getSplatValue(), a shuffle with a poison lane in its mask is not a
-    splat: that lane is poison, as in a constant with a poison lane. */
-llvm::Value *lDefinedSplatValue(llvm::Value *v) {
-    if (llvm::Constant *c = llvm::dyn_cast<llvm::Constant>(v)) {
-        return c->getSplatValue();
-    }
-    if (llvm::ShuffleVectorInst *shuffle = llvm::dyn_cast<llvm::ShuffleVectorInst>(v)) {
-        if (llvm::is_contained(shuffle->getShuffleMask(), llvm::PoisonMaskElem)) {
+/** At most how many steps lStripConstantOffsets() and lLaneValue() take. */
+constexpr unsigned STRIP_BUDGET = 64;
+
+/** The scalar in lane `lane` of the fixed vector v, read through
+    insertelement chains and shuffles as llvm::findScalarElement() reads
+    them, but within a step budget (unreachable IR can have a cycle). Poison
+    for a lane that the IR leaves poison: a poison mask lane, an insert past
+    the end, a lane never inserted into a poison vector. nullptr when the
+    lane isn't known. */
+llvm::Value *lLaneValue(llvm::Value *v, unsigned lane) {
+    for (unsigned step = 0; step < STRIP_BUDGET; ++step) {
+        llvm::FixedVectorType *vt = llvm::dyn_cast<llvm::FixedVectorType>(v->getType());
+        if (vt == nullptr) {
             return nullptr;
         }
+        if (llvm::Constant *c = llvm::dyn_cast<llvm::Constant>(v)) {
+            return c->getAggregateElement(lane);
+        }
+        if (llvm::InsertElementInst *insert = llvm::dyn_cast<llvm::InsertElementInst>(v)) {
+            llvm::ConstantInt *index = llvm::dyn_cast<llvm::ConstantInt>(insert->getOperand(2));
+            if (index == nullptr) {
+                return nullptr;
+            }
+            if (index->getValue().uge(vt->getNumElements())) {
+                return llvm::PoisonValue::get(vt->getElementType());
+            }
+            if (index->getZExtValue() == lane) {
+                return insert->getOperand(1);
+            }
+            v = insert->getOperand(0);
+            continue;
+        }
+        if (llvm::ShuffleVectorInst *shuffle = llvm::dyn_cast<llvm::ShuffleVectorInst>(v)) {
+            int from = shuffle->getMaskValue(lane);
+            if (from < 0) {
+                return llvm::PoisonValue::get(vt->getElementType());
+            }
+            llvm::FixedVectorType *in = llvm::dyn_cast<llvm::FixedVectorType>(shuffle->getOperand(0)->getType());
+            if (in == nullptr) {
+                return nullptr;
+            }
+            unsigned width = in->getNumElements();
+            v = shuffle->getOperand(static_cast<unsigned>(from) < width ? 0 : 1);
+            lane = static_cast<unsigned>(from) % width;
+            continue;
+        }
+        return nullptr;
     }
-    return llvm::getSplatValue(v);
+    return nullptr;
+}
+
+/** What the IR states about the lanes of a value the decoder reads. */
+struct LaneRead {
+    /** A lane is undef or poison: v is undef or poison, a constant with an
+        undef or poison lane, or a lane that lLaneValue() reads as one. */
+    bool undefined = false;
+    /** The scalar that every lane is, or nullptr; v itself for a scalar. */
+    llvm::Value *uniform = nullptr;
+};
+
+LaneRead lReadLanes(llvm::Value *v) {
+    LaneRead read;
+    llvm::FixedVectorType *vt = llvm::dyn_cast<llvm::FixedVectorType>(v->getType());
+    if (vt == nullptr) {
+        read.undefined = llvm::isa<llvm::UndefValue>(v);
+        read.uniform = v;
+        return read;
+    }
+    if (llvm::Constant *c = llvm::dyn_cast<llvm::Constant>(v)) {
+        read.undefined = llvm::isa<llvm::UndefValue>(c) || c->containsUndefOrPoisonElement();
+        read.uniform = read.undefined ? nullptr : c->getSplatValue();
+        return read;
+    }
+    // Every lane is read: one that is undefined counts even when another
+    // lane isn't known.
+    llvm::Value *first = nullptr;
+    bool same = true;
+    for (unsigned i = 0; i < vt->getNumElements(); ++i) {
+        llvm::Value *lane = lLaneValue(v, i);
+        if (lane != nullptr && llvm::isa<llvm::UndefValue>(lane)) {
+            read.undefined = true;
+            return read;
+        }
+        if (lane == nullptr || (first != nullptr && lane != first)) {
+            same = false;
+        } else if (first == nullptr) {
+            first = lane;
+        }
+    }
+    read.uniform = same ? first : nullptr;
+    return read;
 }
 
 /** v as an integer of bits bits: the value modulo 2^bits, as the GEP
@@ -80,9 +157,6 @@ std::optional<llvm::APInt> lConstantGEPOffset(const llvm::GEPOperator *gep, cons
     }
     return offset;
 }
-
-/** At most how many steps lStripConstantOffsets() takes. */
-constexpr unsigned STRIP_BUDGET = 64;
 
 /** The value under the constant offsets of the scalar pointer v, and in
     offset (of the index width of v's address space) the sum of those
@@ -154,14 +228,14 @@ constexpr int kDecodeBudget = 256;
 
 /** One decode of a vector of pointers. */
 struct Decoder {
-    const llvm::DataLayout &DL;
+    const llvm::DataLayout *DL;
     unsigned lanes;
     unsigned indexBits;
     int budget = kDecodeBudget;
     AddressDecode result;
 
     Decoder(const llvm::DataLayout &DL, unsigned lanes, unsigned indexBits)
-        : DL(DL), lanes(lanes), indexBits(indexBits) {
+        : DL(&DL), lanes(lanes), indexBits(indexBits) {
         result.indexBits = indexBits;
         result.laneOffsets.assign(lanes, llvm::APInt(indexBits, 0));
     }
@@ -221,16 +295,13 @@ struct Decoder {
         if (!visit()) {
             return false;
         }
-        // An undefined constant lane, or an undefined scalar index for all
-        // lanes, is undecodable even where the stride makes it add nothing.
-        llvm::Constant *c = llvm::dyn_cast<llvm::Constant>(v);
-        if (c != nullptr && (llvm::isa<llvm::UndefValue>(c) || c->containsUndefOrPoisonElement())) {
+        // An undefined lane is undecodable, also where a zero stride makes
+        // the index add nothing: the stride doesn't change what is read.
+        LaneRead read = lReadLanes(v);
+        if (read.undefined) {
             return false;
         }
-        if (coefficient.isZero()) {
-            return true;
-        }
-        if (c != nullptr) {
+        if (llvm::Constant *c = llvm::dyn_cast<llvm::Constant>(v)) {
             if (llvm::Constant *splat = c->getType()->isVectorTy() ? c->getSplatValue() : nullptr) {
                 c = splat;
             }
@@ -239,18 +310,16 @@ struct Decoder {
             }
             // A constant expression index; kept as a term below.
         }
-        // A splat of a scalar is a uniform index.
+        // A vector whose every lane is one scalar is a uniform index.
         bool uniform = !v->getType()->isVectorTy();
-        if (!uniform) {
-            if (llvm::Value *splat = lDefinedSplatValue(v)) {
-                // A broadcast constant is a constant index, as the vector
-                // of it would be.
-                if (llvm::isa<llvm::Constant>(splat)) {
-                    return addIndex(splat, coefficient);
-                }
-                v = splat;
-                uniform = true;
+        if (!uniform && read.uniform != nullptr) {
+            // A broadcast constant is a constant index, as the vector of it
+            // would be.
+            if (llvm::isa<llvm::Constant>(read.uniform)) {
+                return addIndex(read.uniform, coefficient);
             }
+            v = read.uniform;
+            uniform = true;
         }
         unsigned bits = v->getType()->getScalarSizeInBits();
         if (bits == indexBits) {
@@ -302,7 +371,11 @@ struct Decoder {
                 term.narrow = cast->getOperand(0);
             }
         }
-        result.terms.push_back(term);
+        // A term of a zero stride adds nothing; it is read, as any other,
+        // but not kept.
+        if (!coefficient.isZero()) {
+            result.terms.push_back(term);
+        }
         return true;
     }
 
@@ -327,11 +400,11 @@ struct Decoder {
                 if (field == nullptr) {
                     return false;
                 }
-                uint64_t offset = DL.getStructLayout(st)->getElementOffset(field->getZExtValue()).getFixedValue();
+                uint64_t offset = DL->getStructLayout(st)->getElementOffset(field->getZExtValue()).getFixedValue();
                 addConstant(lIndexInt(indexBits, offset), lIndexInt(indexBits, 1));
                 continue;
             }
-            llvm::TypeSize stride = it.getSequentialElementStride(DL);
+            llvm::TypeSize stride = it.getSequentialElementStride(*DL);
             if (stride.isScalable()) {
                 return false;
             }
@@ -354,20 +427,14 @@ struct Decoder {
         if (!visit()) {
             return false;
         }
-        // A scalar base, as the pointer operand of a vector GEP; undef or
-        // poison makes every lane undefined.
-        if (!v->getType()->isVectorTy()) {
-            if (llvm::isa<llvm::UndefValue>(v)) {
-                return false;
-            }
-            uniformBase(v);
-            return true;
+        LaneRead read = lReadLanes(v);
+        if (read.undefined) {
+            return false;
         }
-        if (llvm::Value *splat = lDefinedSplatValue(v)) {
-            if (llvm::isa<llvm::UndefValue>(splat)) {
-                return false;
-            }
-            uniformBase(splat);
+        // A scalar base, as the pointer operand of a vector GEP, or a
+        // vector whose every lane is one scalar pointer.
+        if (read.uniform != nullptr) {
+            uniformBase(read.uniform);
             return true;
         }
         if (llvm::GEPOperator *gep = llvm::dyn_cast<llvm::GEPOperator>(v)) {
@@ -383,7 +450,7 @@ struct Decoder {
                 // Only a cast that keeps the bits of the pointers: the GEPs
                 // under it then compute the same addresses.
                 if (!lIsNoopAddrSpaceCast(cast->getOperand(0)->getType()->getPointerAddressSpace(),
-                                          cast->getType()->getPointerAddressSpace(), DL)) {
+                                          cast->getType()->getPointerAddressSpace(), *DL)) {
                     break;
                 }
                 return decode(cast->getOperand(0));
@@ -423,9 +490,6 @@ struct Decoder {
     /** A constant vector whose lanes are pointers into one global, with
         constant offsets. */
     bool constantVector(llvm::Constant *c) {
-        if (c->containsUndefOrPoisonElement()) {
-            return false;
-        }
         const llvm::Value *base = nullptr;
         bool viaGEP = false;
         for (unsigned i = 0; i < lanes; ++i) {
@@ -434,7 +498,7 @@ struct Decoder {
                 return false;
             }
             llvm::APInt offset(indexBits, 0);
-            const llvm::Value *laneBase = lStripConstantOffsets(lane, DL, offset, &viaGEP);
+            const llvm::Value *laneBase = lStripConstantOffsets(lane, *DL, offset, &viaGEP);
             if (laneBase == nullptr) {
                 return false;
             }
@@ -463,16 +527,16 @@ struct Decoder {
         result.basedOnRoot = true;
         // The size is reported only with the offset of the root in the
         // object: the lanes are offsets from the root.
-        unsigned bits = DL.getIndexSizeInBits(result.root->getType()->getPointerAddressSpace());
+        unsigned bits = DL->getIndexSizeInBits(result.root->getType()->getPointerAddressSpace());
         llvm::APInt offset(bits, 0);
-        const llvm::Value *object = lStripConstantOffsets(result.root, DL, offset);
+        const llvm::Value *object = lStripConstantOffsets(result.root, *DL, offset);
         if (object == nullptr) {
             return;
         }
         uint64_t bytes = 0;
         if (const llvm::AllocaInst *alloca = llvm::dyn_cast<llvm::AllocaInst>(object)) {
             if (!alloca->getAllocatedType()->isScalableTy()) {
-                if (std::optional<llvm::TypeSize> size = alloca->getAllocationSize(DL)) {
+                if (std::optional<llvm::TypeSize> size = alloca->getAllocationSize(*DL)) {
                     bytes = size->getFixedValue();
                 }
             }
@@ -480,7 +544,7 @@ struct Decoder {
             // A declaration, or a definition that the linker may replace,
             // gives only a lower bound of the size.
             if (lHasExactSize(gv)) {
-                bytes = DL.getTypeAllocSize(gv->getValueType()).getFixedValue();
+                bytes = DL->getTypeAllocSize(gv->getValueType()).getFixedValue();
             }
         }
         if (bytes != 0) {
@@ -588,9 +652,6 @@ std::optional<AddressDecode> DecodeVaryingAddress(llvm::Value *ptrs, const llvm:
 
 llvm::Value *GetPointerAddresses(llvm::Value *addresses, const llvm::DataLayout &DL) {
     llvm::Type *t = addresses->getType();
-    if (t->isVectorTy() && t->getScalarType()->isPointerTy()) {
-        return addresses;
-    }
     if (llvm::PtrToIntOperator *p2i = llvm::dyn_cast<llvm::PtrToIntOperator>(addresses)) {
         llvm::Value *ptrs = p2i->getPointerOperand();
         // A ptrtoint that truncates the pointers has other values. The

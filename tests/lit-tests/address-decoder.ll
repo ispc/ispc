@@ -363,13 +363,12 @@ define <4 x float> @comdat_member(<4 x i32> %m) {
   ret <4 x float> %v
 }
 
-; A shuffle with a poison lane in its mask is no splat: that lane is poison,
-; as in a constant with a poison lane. As a GEP index it is a varying term,
-; as a base a per-lane one; the full broadcast is uniform.
+; A shuffle with a poison lane in its mask states that lane as poison, as a
+; constant with a poison lane does: neither as a GEP index nor as a base is
+; it decoded. The full broadcast is a uniform index.
 ; CHECK-LABEL: memory accesses of @poison_shuffles:
-; CHECK:      address: uniform base ptr %a (scalar, gep), based on root{{$}}
-; CHECK-NEXT:   term: <4 x i64> %pidx * 1
-; CHECK:      address: per-lane base <4 x ptr> %pbase (other)
+; CHECK:      address: unknown
+; CHECK:      address: unknown
 ; CHECK:      address: uniform base ptr %a (scalar, gep), based on root{{$}}
 ; CHECK-NEXT:   term: uniform i64 %u * 1
 define <4 x float> @poison_shuffles(ptr %a, i64 %u, <4 x i32> %m) {
@@ -391,19 +390,118 @@ define <4 x float> @poison_shuffles(ptr %a, i64 %u, <4 x i32> %m) {
   ret <4 x float> %r
 }
 
-; Undefined lanes: a broadcast of undef is no uniform index, and a constant
-; index with a poison lane is not decoded even where a zero stride ([0 x i8])
-; would make it add nothing.
+; Undefined lanes: a broadcast of undef is no uniform index, and an index
+; with an undefined lane is not decoded even where a zero stride ([0 x i8])
+; would make it add nothing: a constant with a poison lane, a broadcast of
+; poison, a shuffle with a poison lane in its mask, an add of a constant with
+; a poison lane (read as with any other stride) and a broadcast of a lane
+; that was never inserted.
 ; CHECK-LABEL: memory accesses of @undefined_lanes:
 ; CHECK:      address: unknown
 ; CHECK:      address: unknown
-define <4 x float> @undefined_lanes(ptr %a, <4 x i32> %m) {
+; CHECK:      address: unknown
+; CHECK:      address: unknown
+; CHECK:      address: unknown
+; CHECK:      address: unknown
+define <4 x float> @undefined_lanes(ptr %a, i64 %u, <4 x i32> %m) {
   %ins = insertelement <4 x i64> poison, i64 undef, i64 0
   %uidx = shufflevector <4 x i64> %ins, <4 x i64> poison, <4 x i32> zeroinitializer
   %p = getelementptr i8, ptr %a, <4 x i64> %uidx
   %ad = ptrtoint <4 x ptr> %p to <4 x i64>
   %v0 = call <4 x float> @__pseudo_gather64_float(<4 x i64> %ad, <4 x i32> %m)
   %q = getelementptr [0 x i8], ptr %a, <4 x i64> <i64 0, i64 poison, i64 2, i64 3>
+  %bd = ptrtoint <4 x ptr> %q to <4 x i64>
+  %v1 = call <4 x float> @__pseudo_gather64_float(<4 x i64> %bd, <4 x i32> %m)
+  %pins = insertelement <4 x i64> poison, i64 poison, i64 0
+  %pidx = shufflevector <4 x i64> %pins, <4 x i64> poison, <4 x i32> zeroinitializer
+  %r = getelementptr [0 x i8], ptr %a, <4 x i64> %pidx
+  %cd = ptrtoint <4 x ptr> %r to <4 x i64>
+  %v2 = call <4 x float> @__pseudo_gather64_float(<4 x i64> %cd, <4 x i32> %m)
+  %uins = insertelement <4 x i64> poison, i64 %u, i64 0
+  %sidx = shufflevector <4 x i64> %uins, <4 x i64> poison, <4 x i32> <i32 0, i32 poison, i32 0, i32 0>
+  %t = getelementptr [0 x i8], ptr %a, <4 x i64> %sidx
+  %dd = ptrtoint <4 x ptr> %t to <4 x i64>
+  %v3 = call <4 x float> @__pseudo_gather64_float(<4 x i64> %dd, <4 x i32> %m)
+  %okidx = shufflevector <4 x i64> %uins, <4 x i64> poison, <4 x i32> zeroinitializer
+  %aidx = add <4 x i64> %okidx, <i64 1, i64 poison, i64 1, i64 1>
+  %w = getelementptr [0 x i8], ptr %a, <4 x i64> %aidx
+  %ed = ptrtoint <4 x ptr> %w to <4 x i64>
+  %v4 = call <4 x float> @__pseudo_gather64_float(<4 x i64> %ed, <4 x i32> %m)
+  %lins = insertelement <4 x i64> poison, i64 %u, i64 1
+  %lidx = shufflevector <4 x i64> %lins, <4 x i64> poison, <4 x i32> zeroinitializer
+  %y = getelementptr i8, ptr %a, <4 x i64> %lidx
+  %fd = ptrtoint <4 x ptr> %y to <4 x i64>
+  %v5 = call <4 x float> @__pseudo_gather64_float(<4 x i64> %fd, <4 x i32> %m)
+  %x0 = fadd <4 x float> %v0, %v1
+  %x1 = fadd <4 x float> %x0, %v2
+  %x2 = fadd <4 x float> %x1, %v3
+  %x3 = fadd <4 x float> %x2, %v4
+  %x = fadd <4 x float> %x3, %v5
+  ret <4 x float> %x
+}
+
+; A vector whose every lane is one scalar is that scalar however it is
+; spelled: a broadcast of lane 2, as of lane 0, and an insertelement chain
+; that fills every lane with it; a chain with another value in one lane is a
+; varying term.
+; CHECK-LABEL: memory accesses of @lane_broadcasts:
+; CHECK:      address: uniform base ptr %base (scalar), based on root{{$}}
+; CHECK-NEXT:   lanes: 0 0 0 0 (i64)
+; CHECK:      address: uniform base ptr %base (scalar, gep), based on root{{$}}
+; CHECK-NEXT:   term: uniform i64 %u * 4
+; CHECK-NEXT:   lanes: 0 0 0 0 (i64)
+; CHECK:      address: uniform base ptr %base (scalar, gep), based on root{{$}}
+; CHECK-NEXT:   term: uniform i64 %u * 4
+; CHECK-NEXT:   lanes: 0 0 0 0 (i64)
+; CHECK:      address: uniform base ptr %base (scalar, gep), based on root{{$}}
+; CHECK-NEXT:   term: <4 x i64> %d3 * 4
+define <4 x float> @lane_broadcasts(ptr %base, i64 %u, i64 %w, <4 x i32> %m) {
+  %pins = insertelement <4 x ptr> poison, ptr %base, i64 2
+  %b = shufflevector <4 x ptr> %pins, <4 x ptr> poison, <4 x i32> <i32 2, i32 2, i32 2, i32 2>
+  %ad = ptrtoint <4 x ptr> %b to <4 x i64>
+  %v0 = call <4 x float> @__pseudo_gather64_float(<4 x i64> %ad, <4 x i32> %m)
+  %iins = insertelement <4 x i64> poison, i64 %u, i64 2
+  %i = shufflevector <4 x i64> %iins, <4 x i64> poison, <4 x i32> <i32 2, i32 2, i32 2, i32 2>
+  %p = getelementptr float, ptr %base, <4 x i64> %i
+  %bd = ptrtoint <4 x ptr> %p to <4 x i64>
+  %v1 = call <4 x float> @__pseudo_gather64_float(<4 x i64> %bd, <4 x i32> %m)
+  %c0 = insertelement <4 x i64> poison, i64 %u, i64 3
+  %c1 = insertelement <4 x i64> %c0, i64 %u, i64 1
+  %c2 = insertelement <4 x i64> %c1, i64 %u, i64 0
+  %c3 = insertelement <4 x i64> %c2, i64 %u, i64 2
+  %q = getelementptr float, ptr %base, <4 x i64> %c3
+  %cd = ptrtoint <4 x ptr> %q to <4 x i64>
+  %v2 = call <4 x float> @__pseudo_gather64_float(<4 x i64> %cd, <4 x i32> %m)
+  %d3 = insertelement <4 x i64> %c2, i64 %w, i64 2
+  %r = getelementptr float, ptr %base, <4 x i64> %d3
+  %dd = ptrtoint <4 x ptr> %r to <4 x i64>
+  %v3 = call <4 x float> @__pseudo_gather64_float(<4 x i64> %dd, <4 x i32> %m)
+  %x0 = fadd <4 x float> %v0, %v1
+  %x1 = fadd <4 x float> %x0, %v2
+  %x = fadd <4 x float> %x1, %v3
+  ret <4 x float> %x
+}
+
+; Flags are dropped: the decode is the address of an unflagged GEP, as LLVM's
+; own decomposition reads it. The or is an add only by its disjoint flag; a
+; lane that breaks a flag is poison, and the wrapped value is a refinement of
+; it (LLVM folds the add nsw of constants that overflow to the wrapped value
+; too): ((%v + 4) * 8 + 64) and <MAX + 1, 1, 1, 1>.
+; CHECK-LABEL: memory accesses of @flagged_arithmetic:
+; CHECK:      address: uniform base ptr %a (scalar, gep), based on root{{$}}
+; CHECK-NEXT:   term: <4 x i64> %v * 8
+; CHECK-NEXT:   lanes: 96 96 96 96 (i64)
+; CHECK:      address: uniform base ptr %a (scalar, gep), based on root{{$}}
+; CHECK-NEXT:   lanes: -9223372036854775808 1 1 1 (i64)
+define <4 x float> @flagged_arithmetic(ptr %a, <4 x i64> %v, <4 x i32> %m) {
+  %o = or disjoint <4 x i64> %v, splat (i64 4)
+  %s = shl nuw <4 x i64> %o, splat (i64 3)
+  %i = add nsw <4 x i64> %s, splat (i64 64)
+  %p = getelementptr i8, ptr %a, <4 x i64> %i
+  %ad = ptrtoint <4 x ptr> %p to <4 x i64>
+  %v0 = call <4 x float> @__pseudo_gather64_float(<4 x i64> %ad, <4 x i32> %m)
+  %c = add nsw <4 x i64> <i64 9223372036854775807, i64 0, i64 0, i64 0>, splat (i64 1)
+  %q = getelementptr i8, ptr %a, <4 x i64> %c
   %bd = ptrtoint <4 x ptr> %q to <4 x i64>
   %v1 = call <4 x float> @__pseudo_gather64_float(<4 x i64> %bd, <4 x i32> %m)
   %r = fadd <4 x float> %v0, %v1

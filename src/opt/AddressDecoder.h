@@ -15,10 +15,19 @@
     index under it is reported with the extension instead. A form the
     decoder doesn't know is reported as unknown, never guessed.
 
+    The decode is the address of an unflagged GEP: the nsw, nuw and disjoint
+    flags of the arithmetic it splits are dropped, as BasicAA's linear
+    decomposition does. Dropping them refines the address: a lane that
+    breaks a flag is poison in the IR, and the decode gives it the wrapped
+    value, which is one of the values poison may take (LLVM folds an add nsw
+    of constants that overflows to the same value). Undefined lanes that the
+    IR states in the value the decoder reads are not refined: such an
+    address is not decoded (see DecodeVaryingAddress()).
+
     The decoder inserts no instructions and changes nothing. It reads the
     element type spellings of every supported LLVM version (`float`, `%S` and
     `[N x i8]`), multi-index struct GEPs, constant-expression GEPs of globals,
-    constant vectors of pointers into one global and splats of a scalar
+    constant vectors of pointers into one global and broadcasts of a scalar
     pointer.
 */
 
@@ -113,18 +122,24 @@ struct AddressDecode {
     void print(llvm::raw_ostream &os) const;
 };
 
-/** Decodes a varying address, a fixed vector of pointers. Returns no value
-    for another type, for a constant with undef or poison lanes, a splat of
-    undef or with a poison lane in its mask, and for an index that LLVM can't
-    give a lane value for. A splat of a value that is not a constant is
-    taken as equal lanes even if the value may be undef: an access through an
-    undef address is undefined, so equal lanes are a valid refinement. */
+/** Decodes a varying address, a fixed vector of pointers. The lanes of
+    each base and index are read through insertelement chains and shuffles
+    (as llvm::findScalarElement() reads them): a vector whose every lane is
+    one scalar is that scalar, whatever lane it was broadcast from. Returns
+    no value for another type, and when a base or an index that the decoder
+    reads has a lane that the IR states as undefined: undef or poison, a
+    constant with an undef or poison lane, a poison mask lane or a lane never
+    inserted into a poison vector. A zero stride doesn't change this: such
+    an index is read as any other and only then dropped. Also no value for
+    an index that LLVM can't give a lane value for. A broadcast of a value
+    that is not a constant is taken as equal lanes even if the value may be
+    undef: an access through an undef address is undefined, so equal lanes
+    are a valid refinement. */
 std::optional<AddressDecode> DecodeVaryingAddress(llvm::Value *ptrs, const llvm::DataLayout &DL);
 
 /** The vector of pointers that the integer addresses of a General access
-    were converted from (a ptrtoint to the pointer width, from an address
-    space that is the same memory as the default one), or the addresses
-    themselves if they are a vector of pointers; nullptr otherwise. */
+    were converted from: a ptrtoint to the pointer width, from an address
+    space that is the same memory as the default one; nullptr otherwise. */
 llvm::Value *GetPointerAddresses(llvm::Value *addresses, const llvm::DataLayout &DL);
 
 } // namespace ispc
