@@ -358,8 +358,6 @@ if (WASM_ENABLED)
     message(STATUS "EMCC_EXECUTABLE: ${EMCC_EXECUTABLE}")
 endif()
 
-message(STATUS "ISPC targets: ${ISPC_TARGETS}")
-
 if (${LLVM_VERSION_NUMBER} VERSION_LESS "20.0.0")
     message(FATAL_ERROR "ISPC requires LLVM 20.0.0 or later")
 endif()
