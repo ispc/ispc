@@ -1356,6 +1356,7 @@ ArgsParseResult ispc::ParseCommandLineArgs(int argc, char *argv[], std::string &
     }
 
     if ((output.type == Module::Asm) && (intelAsmSyntax != nullptr)) {
+#if ISPC_LLVM_VERSION >= ISPC_LLVM_24_0
         std::vector<const char *> Args(3);
         Args[0] = "ispc (LLVM option parsing)";
         Args[2] = nullptr;
@@ -1364,14 +1365,16 @@ ArgsParseResult ispc::ParseCommandLineArgs(int argc, char *argv[], std::string &
         } else {
             Args[1] = "--x86-asm-syntax=att";
         }
-#if ISPC_LLVM_VERSION >= ISPC_LLVM_24_0
         // LLVM 24 declares -x86-asm-syntax as a library option, which
         // cl::ParseCommandLineOptions rejects since LLVM commit 77949b7c8b29
         // (#242689). Parse it into the library options of g->ctx, which
         // Target passes to the TargetMachine.
         llvm::cl::parseCommandLineOptions(g->ctx->getLibraryOptions(), llvm::ArrayRef<const char *>(Args.data(), 2));
 #else
-        llvm::cl::ParseCommandLineOptions(2, Args.data());
+        // Before LLVM 24, -x86-asm-syntax is a process-global option. Target
+        // sets it from g when it creates a TargetMachine, so that the choice
+        // of one library engine does not apply to another.
+        g->intelAsmSyntax = std::string(intelAsmSyntax) == "intel";
 #endif
     }
 

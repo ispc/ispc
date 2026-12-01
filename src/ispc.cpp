@@ -2922,6 +2922,19 @@ std::unique_ptr<llvm::TargetMachine> Target::CreateTargetMachine() const {
         }
     }
 #endif
+#if ISPC_LLVM_VERSION < ISPC_LLVM_24_0
+    // The x86 assembly syntax is a process-global option read in the
+    // TargetMachine constructor. Set it for every TargetMachine, as the
+    // previous one may have been created for another library engine.
+    {
+        constexpr const char *asmSyntaxOpt = "x86-asm-syntax";
+        auto &optMap = llvm::cl::getRegisteredOptions();
+        auto it = optMap.find(asmSyntaxOpt);
+        if (it != optMap.end()) {
+            it->second->addOccurrence(0, asmSyntaxOpt, g->intelAsmSyntax ? "intel" : "att");
+        }
+    }
+#endif
     // Created at the default level and then set to the requested one: some
     // backends decide on the level when they are created, e.g. AArch64 uses
     // GlobalISel at -O0.

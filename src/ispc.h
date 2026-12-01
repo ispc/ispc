@@ -859,6 +859,13 @@ struct Globals {
         section. */
     bool functionSections;
 
+#if ISPC_LLVM_VERSION < ISPC_LLVM_24_0
+    /** Whether x86 assembly output uses the Intel syntax (--x86-asm-syntax).
+        Before LLVM 24 this is a process-global LLVM option, which Target sets
+        from here whenever it creates a TargetMachine. (Default is false.) */
+    bool intelAsmSyntax = false;
+#endif
+
     /** When \c true, only runs the C pre-processor. (Default is false.) */
     bool onlyCPP;
 

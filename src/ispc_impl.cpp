@@ -139,6 +139,27 @@ class GlobalStateGuard {
     Target *savedTarget;
 };
 
+// Makes an engine's Globals the current ones (g) for the duration of an
+// engine call, so that the options and target of one engine are not changed by
+// creating or using another one. Engines without their own Globals (outside
+// the library build) use the current ones.
+class EngineGlobalsScope {
+  public:
+    explicit EngineGlobalsScope(Globals *engineGlobals) : savedGlobals(g) {
+        if (engineGlobals != nullptr) {
+            g = engineGlobals;
+        }
+    }
+
+    ~EngineGlobalsScope() { g = savedGlobals; }
+
+    EngineGlobalsScope(const EngineGlobalsScope &) = delete;
+    EngineGlobalsScope &operator=(const EngineGlobalsScope &) = delete;
+
+  private:
+    Globals *savedGlobals;
+};
+
 /**
  * @brief Implementation class for ISPCEngine
  *
@@ -156,6 +177,10 @@ class ISPCEngine::Impl {
     Impl() {
         m_output.type = Module::OutputType::Object; // Default output type
     }
+
+    // The engine's own options, target and LLVM context in the library build.
+    // Declared first, so that it outlives everything that refers to it.
+    std::unique_ptr<Globals> m_globals;
 
     // Fields populated by ParseCommandLineArgs
     std::string m_file;
@@ -624,11 +649,12 @@ std::unique_ptr<ISPCEngine> ISPCEngine::CreateFromCArgs(int argc, char *argv[]) 
     auto instance = std::unique_ptr<ISPCEngine>(new ISPCEngine());
 
 #ifdef ISPC_IS_LIBRARY
-    // When used as a library, create a fresh Globals instance for each engine
-    // to ensure complete state isolation.
-    delete g;
-    g = new Globals();
-
+    // When used as a library, each engine has its own Globals instance to
+    // ensure complete state isolation. It is made current for each call.
+    instance->pImpl->m_globals = std::make_unique<Globals>();
+#endif
+    EngineGlobalsScope scope(instance->pImpl->m_globals.get());
+#ifdef ISPC_IS_LIBRARY
     // Initialize library-specific paths for the fresh globals instance
     initializePaths(g_libPath.c_str());
 #endif
@@ -688,25 +714,42 @@ void Shutdown() {
     }
 }
 
-int ISPCEngine::Execute() { return pImpl->Execute(); }
+int ISPCEngine::Execute() {
+    EngineGlobalsScope scope(pImpl->m_globals.get());
+    return pImpl->Execute();
+}
 
-int ISPCEngine::CompileFromFileToJit(const std::string &filename) { return pImpl->CompileFromFileToJit(filename); }
+int ISPCEngine::CompileFromFileToJit(const std::string &filename) {
+    EngineGlobalsScope scope(pImpl->m_globals.get());
+    return pImpl->CompileFromFileToJit(filename);
+}
 
-void *ISPCEngine::GetJitFunction(const std::string &functionName) { return pImpl->GetJitFunction(functionName); }
+void *ISPCEngine::GetJitFunction(const std::string &functionName) {
+    EngineGlobalsScope scope(pImpl->m_globals.get());
+    return pImpl->GetJitFunction(functionName);
+}
 
 bool ISPCEngine::IsJitMode() const { return pImpl->IsJitMode(); }
 
-void ISPCEngine::ClearJitCode() { pImpl->ClearJitCode(); }
+void ISPCEngine::ClearJitCode() {
+    EngineGlobalsScope scope(pImpl->m_globals.get());
+    pImpl->ClearJitCode();
+}
 
 bool ISPCEngine::SetJitRuntimeFunction(const std::string &functionName, void *functionPtr) {
+    EngineGlobalsScope scope(pImpl->m_globals.get());
     return pImpl->SetJitRuntimeFunction(functionName, functionPtr);
 }
 
 void ISPCEngine::ClearJitRuntimeFunction(const std::string &functionName) {
+    EngineGlobalsScope scope(pImpl->m_globals.get());
     pImpl->ClearJitRuntimeFunction(functionName);
 }
 
-void ISPCEngine::ClearJitRuntimeFunctions() { pImpl->ClearJitRuntimeFunctions(); }
+void ISPCEngine::ClearJitRuntimeFunctions() {
+    EngineGlobalsScope scope(pImpl->m_globals.get());
+    pImpl->ClearJitRuntimeFunctions();
+}
 
 // Function that uses C-style argc/argv interface
 int CompileFromCArgs(int argc, char *argv[]) {

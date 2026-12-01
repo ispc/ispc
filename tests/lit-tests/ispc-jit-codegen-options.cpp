@@ -3,6 +3,8 @@
 // must be contracted to an FMA unless --opt=disable-fma is given.
 // With a = b = 1 + 2^-12 and c = -(1 + 2^-11), the fused result is 2^-24,
 // while a separate multiply and add round a*b to 1 + 2^-11 and give 0.
+// The settings belong to each engine: creating another engine before
+// compiling does not change them.
 
 // RUN: %{cxx} -x c++ -std=c++17 -I%{ispc_include} %s -L%{ispc_lib} -lispc -o %t.bin
 // RUN: env LD_LIBRARY_PATH=%{ispc_lib} %t.bin %t.ispc 2>&1 | FileCheck %s
@@ -12,11 +14,16 @@
 
 // CHECK: default: fused
 // CHECK: --opt=disable-fma: not fused
+// CHECK: --opt=disable-fma, created before a default engine: not fused
+// CHECK: default, created after a --opt=disable-fma engine: fused
+// CHECK: default, created before a --opt=disable-fma engine: fused
+// CHECK: --opt=disable-fma, created after a default engine: not fused
 // CHECK-NOT: FAILED
 
 #include <cmath>
 #include <fstream>
 #include <iostream>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -24,11 +31,16 @@
 
 typedef void (*madd_t)(float a[], float b[], float c[], float out[], int n);
 
-// Returns 1 if the JIT'ed a*b+c is fused, 0 if not, -1 on failure.
-static int lFused(const std::string &file, std::vector<std::string> extra) {
+static std::unique_ptr<ispc::ISPCEngine> lCreate(const std::string &file, bool disableFMA) {
     std::vector<std::string> args = {file, "--target=avx2-i32x8", "-O2", "--nowrap"};
-    args.insert(args.end(), extra.begin(), extra.end());
-    auto engine = ispc::ISPCEngine::CreateFromArgs(args);
+    if (disableFMA) {
+        args.push_back("--opt=disable-fma");
+    }
+    return ispc::ISPCEngine::CreateFromArgs(args);
+}
+
+// Returns 1 if the JIT'ed a*b+c is fused, 0 if not, -1 on failure.
+static int lFused(ispc::ISPCEngine *engine, const std::string &file) {
     if (!engine || engine->CompileFromFileToJit(file) != 0) {
         return -1;
     }
@@ -53,10 +65,20 @@ static int lFused(const std::string &file, std::vector<std::string> extra) {
     return out[0] == 0.0f ? 0 : -1;
 }
 
+static void lReport(const std::string &name, int fused, bool disableFMA) {
+    const char *result = fused == 1 ? "fused" : fused == 0 ? "not fused" : "FAILED";
+    bool expected = fused == (disableFMA ? 0 : 1);
+    std::cout << name << ": " << result << (fused >= 0 && !expected ? " (FAILED)" : "") << "\n";
+}
+
 int main(int argc, char **argv) {
     if (!__builtin_cpu_supports("avx2") || !__builtin_cpu_supports("fma")) {
         // The avx2 target cannot run here; print what the checks expect.
-        std::cout << "default: fused\n--opt=disable-fma: not fused\n";
+        std::cout << "default: fused\n--opt=disable-fma: not fused\n"
+                     "--opt=disable-fma, created before a default engine: not fused\n"
+                     "default, created after a --opt=disable-fma engine: fused\n"
+                     "default, created before a --opt=disable-fma engine: fused\n"
+                     "--opt=disable-fma, created after a default engine: not fused\n";
         return 0;
     }
     std::string file = argc > 1 ? argv[1] : "madd.ispc";
@@ -70,14 +92,21 @@ int main(int argc, char **argv) {
         std::cout << "Initialize: FAILED\n";
         return 1;
     }
-    int fused = lFused(file, {});
-    std::cout << "default: " << (fused == 1 ? "fused" : fused == 0 ? "not fused (FAILED)" : "FAILED") << "\n";
-    int unfused = lFused(file, {"--opt=disable-fma"});
-    std::cout << "--opt=disable-fma: "
-              << (unfused == 0   ? "not fused"
-                  : unfused == 1 ? "fused (FAILED)"
-                                 : "FAILED")
-              << "\n";
+    lReport("default", lFused(lCreate(file, false).get(), file), false);
+    lReport("--opt=disable-fma", lFused(lCreate(file, true).get(), file), true);
+    {
+        // Create both engines before compiling with either of them.
+        auto unfusedEngine = lCreate(file, true);
+        auto fusedEngine = lCreate(file, false);
+        lReport("--opt=disable-fma, created before a default engine", lFused(unfusedEngine.get(), file), true);
+        lReport("default, created after a --opt=disable-fma engine", lFused(fusedEngine.get(), file), false);
+    }
+    {
+        auto fusedEngine = lCreate(file, false);
+        auto unfusedEngine = lCreate(file, true);
+        lReport("default, created before a --opt=disable-fma engine", lFused(fusedEngine.get(), file), false);
+        lReport("--opt=disable-fma, created after a default engine", lFused(unfusedEngine.get(), file), true);
+    }
     ispc::Shutdown();
     return 0;
 }
