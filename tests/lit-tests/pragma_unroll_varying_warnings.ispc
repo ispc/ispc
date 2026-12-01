@@ -1,6 +1,7 @@
 // Test to check '#pragma nounroll' functionality for different loop statemnts.
 
 // RUN: %{ispc} %s --target=host --nostdlib --nowrap 2>&1 | FileCheck %s
+// RUN: %{ispc} %s --target=host --nostdlib --nowrap --opt=disable-uniform-control-flow 2>&1 | FileCheck %s --check-prefix=UCF
 
 // CHECK: Warning: '#pragma unroll/nounroll' for varying for loop is slow. Try '#pragma unroll/nounroll' for foreach loop.
 extern void goo_for_var(int);
@@ -54,4 +55,43 @@ void foo_foreach_tiled() {
     foreach_tiled (iter1 = 2 ... 14, iter2 = 24 ... 31, iter3 = 0 ... 8) {
         goo_foreach_tiled(iter1, iter2, iter3);
     }
+}
+
+// A uniform test does not make a loop uniform if it has a break under a
+// varying condition.
+// CHECK: pragma_unroll_varying_warnings.ispc:[[@LINE+5]]:5: Warning: '#pragma unroll/nounroll' ignored - not supported for varying do loop.
+extern void goo_do_var_break(uniform int);
+void foo_do_var_break(uniform int n) {
+    uniform int iter1 = 0;
+#pragma unroll 3
+    do {
+        if (programIndex == iter1)
+            break;
+        goo_do_var_break(iter1);
+        iter1++;
+    } while (iter1 < n);
+}
+
+// CHECK: pragma_unroll_varying_warnings.ispc:[[@LINE+4]]:5: Performance Warning: '#pragma unroll/nounroll' for varying for loop is slow.
+extern void goo_for_var_break(uniform int);
+void foo_for_var_break(uniform int n) {
+#pragma unroll 3
+    for (uniform int iter1 = 0; iter1 < n; iter1++) {
+        if (programIndex == iter1)
+            break;
+        goo_for_var_break(iter1);
+    }
+}
+
+// Nor does it with --opt=disable-uniform-control-flow.
+// CHECK-NOT: Warning
+// UCF: pragma_unroll_varying_warnings.ispc:[[@LINE+5]]:5: Warning: '#pragma unroll/nounroll' ignored - not supported for varying do loop.
+extern void goo_do_unif(uniform int);
+void foo_do_unif(uniform int n) {
+    uniform int iter1 = 0;
+#pragma unroll 3
+    do {
+        goo_do_unif(iter1);
+        iter1++;
+    } while (iter1 < n);
 }

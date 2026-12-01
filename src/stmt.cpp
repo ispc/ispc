@@ -1092,6 +1092,10 @@ Stmt *DoStmt::TypeCheck() {
         //
         bool uniformTest =
             (testType->IsUniformType() && !g->opt.disableUniformControlFlow && !lHasVaryingBreakOrContinue(bodyStmts));
+        if (loopAttribute.first != Globals::pragmaUnrollType::none && !uniformTest) {
+            Warning(pos, "'#pragma unroll/nounroll' ignored - not supported for varying do loop.");
+            loopAttribute = std::pair<Globals::pragmaUnrollType, int>(Globals::pragmaUnrollType::none, -1);
+        }
         testExpr = TypeConvertExpr(testExpr, uniformTest ? AtomicType::UniformBool : AtomicType::VaryingBool,
                                    "\"do\" statement");
     }
@@ -1109,15 +1113,13 @@ static bool lLoopStmtUniformTest(Expr *expr, Stmt *stmts) {
     }
 }
 
+// The variability of the loop test is checked in TypeCheck(), as it is known
+// only there in an instance of a function template.
 void DoStmt::SetLoopAttribute(std::pair<Globals::pragmaUnrollType, int> lAttr) {
     if (loopAttribute.first != Globals::pragmaUnrollType::none) {
         Error(pos, "Multiple '#pragma unroll/nounroll' directives used.");
     }
-    if (lLoopStmtUniformTest(testExpr, bodyStmts)) {
-        loopAttribute = lAttr;
-    } else {
-        Warning(pos, "'#pragma unroll/nounroll' ignored - not supported for varying do loop.");
-    }
+    loopAttribute = lAttr;
 }
 
 int DoStmt::EstimateCost() const {
@@ -1127,7 +1129,9 @@ int DoStmt::EstimateCost() const {
 DoStmt *DoStmt::Instantiate(TemplateInstantiation &templInst) const {
     Expr *instTestExpr = testExpr ? testExpr->Instantiate(templInst) : nullptr;
     Stmt *instBodyStmts = bodyStmts ? bodyStmts->Instantiate(templInst) : nullptr;
-    return new DoStmt(instTestExpr, instBodyStmts, doCoherentCheck, pos);
+    DoStmt *inst = new DoStmt(instTestExpr, instBodyStmts, doCoherentCheck, pos);
+    inst->loopAttribute = loopAttribute;
+    return inst;
 }
 
 std::string DoStmt::GetString() const {
@@ -1324,16 +1328,26 @@ void ForStmt::EmitCode(FunctionEmitContext *ctx) const {
 }
 
 Stmt *ForStmt::TypeCheck() {
-    const Type *testType = nullptr;
-    if (test && (testType = test->GetType()) != nullptr) {
-        if (testType->IsDependent()) {
-            return this;
-        }
+    const Type *testType = test ? test->GetType() : nullptr;
+    if (test != nullptr && (testType == nullptr || testType->IsDependent())) {
+        return this;
+    }
+    // Without a test and a pragma, there is nothing to check or convert.
+    if (test == nullptr && loopAttribute.first == Globals::pragmaUnrollType::none) {
+        return this;
+    }
 
-        // See comments in DoStmt::TypeCheck() regarding
-        // 'uniformTest' and the type conversion here.
-        bool uniformTest =
-            (testType->IsUniformType() && !g->opt.disableUniformControlFlow && !lHasVaryingBreakOrContinue(stmts));
+    // See comments in DoStmt::TypeCheck() regarding 'uniformTest' and the
+    // type conversion here. A loop without a test, like 'for (;;)', is
+    // uniform under the same conditions as a loop with a uniform test.
+    bool uniformTest = ((testType == nullptr || testType->IsUniformType()) && !g->opt.disableUniformControlFlow &&
+                        !lHasVaryingBreakOrContinue(stmts));
+    if (loopAttribute.first != Globals::pragmaUnrollType::none && !uniformTest) {
+        PerformanceWarning(
+            pos,
+            "'#pragma unroll/nounroll' for varying for loop is slow. Try '#pragma unroll/nounroll' for foreach loop.");
+    }
+    if (test != nullptr) {
         test = TypeConvertExpr(test, uniformTest ? AtomicType::UniformBool : AtomicType::VaryingBool,
                                "\"for\"/\"while\" statement");
         if (test == nullptr) {
@@ -1344,17 +1358,12 @@ Stmt *ForStmt::TypeCheck() {
     return this;
 }
 
+// The variability of the loop test is checked in TypeCheck(), as it is known
+// only there in an instance of a function template.
 void ForStmt::SetLoopAttribute(std::pair<Globals::pragmaUnrollType, int> lAttr) {
     if (loopAttribute.first != Globals::pragmaUnrollType::none) {
         Error(pos, "Multiple '#pragma unroll/nounroll' directives used.");
     }
-
-    if (!lLoopStmtUniformTest(test, stmts)) {
-        PerformanceWarning(
-            pos,
-            "'#pragma unroll/nounroll' for varying for loop is slow. Try '#pragma unroll/nounroll' for foreach loop.");
-    }
-
     loopAttribute = lAttr;
 }
 
@@ -1365,7 +1374,9 @@ ForStmt *ForStmt::Instantiate(TemplateInstantiation &templInst) const {
     Stmt *instInitStmts = init ? init->Instantiate(templInst) : nullptr;
     Stmt *instStepStmts = step ? step->Instantiate(templInst) : nullptr;
     Stmt *instBodyStmts = stmts ? stmts->Instantiate(templInst) : nullptr;
-    return new ForStmt(instInitStmts, instTestExpr, instStepStmts, instBodyStmts, doCoherentCheck, pos);
+    ForStmt *inst = new ForStmt(instInitStmts, instTestExpr, instStepStmts, instBodyStmts, doCoherentCheck, pos);
+    inst->loopAttribute = loopAttribute;
+    return inst;
 }
 
 std::string ForStmt::GetString() const {
