@@ -35,32 +35,26 @@ void gather_u_minus_1(uniform float p[], uniform unsigned int32 idx[], uniform f
     r[programIndex] = p[i - 1];
 }
 
-// A contiguous store through an unsigned index: the scatter becomes a vector
-// store, whose offset stays zero extended. base + <0, 1, ...> may wrap, so the
-// address is computed from the first lane that is on.
+// Wrapping unsigned offsets cannot in general be represented by one vector
+// store. The per-lane arithmetic stays unsigned.
 // CHECK-LABEL: @store_u___
-// CHECK: call {{.*}} @llvm.cttz.i4
-// CHECK: zext i32 {{%.*}} to i64
+// CHECK: zext <4 x i32> {{%.*}} to <4 x i64>
 // CHECK-NOT: sext i32
 // CHECK: {{^}}}
 // AVX2-LABEL: @store_u___
-// AVX2: call {{.*}} @llvm.cttz.i8
-// AVX2: zext i32 {{%.*}} to i64
+// AVX2: zext <8 x i32> {{%.*}} to <8 x i64>
 // AVX2-NOT: sext i32
 // AVX2: {{^}}}
 void store_u(uniform float p[], uniform unsigned int32 base) { p[base + programIndex] = 3.0f; }
 
-// p[j - 1] in "if (j > 0)": the lane constants <-1, 0, ...> make the offset of
-// lane 0 wrap for j = programIndex while it is off (see 3985-1.ispc), so the
-// address is computed from the first lane that is on.
+// Keep the lane-specific calculation for p[j - 1] even with the zero lane
+// masked out: the mask alone does not establish linearity for arbitrary base.
 // CHECK-LABEL: @store_u_minus_1___
-// CHECK: call {{.*}} @llvm.cttz.i4
-// CHECK: zext i32 {{%.*}} to i64
+// CHECK: zext <4 x i32> {{%.*}} to <4 x i64>
 // CHECK-NOT: sext i32
 // CHECK: {{^}}}
 // AVX2-LABEL: @store_u_minus_1___
-// AVX2: call {{.*}} @llvm.cttz.i8
-// AVX2: zext i32 {{%.*}} to i64
+// AVX2: zext <8 x i32> {{%.*}} to <8 x i64>
 // AVX2-NOT: sext i32
 // AVX2: {{^}}}
 void store_u_minus_1(uniform float p[], uniform unsigned int32 base) {
@@ -86,15 +80,13 @@ void loop_u(uniform float a[], uniform float r[], uniform unsigned int32 n) {
     r[programIndex] = s;
 }
 
-// With all lanes on, the address is computed from the first lane.
+// Even with all lanes on, unsigned indexing may wrap between lanes.
 // CHECK-LABEL: @store_u_all_on___
-// CHECK-NOT: @llvm.cttz
-// CHECK: zext i32 %base to i64
+// CHECK: zext <4 x i32> {{%.*}} to <4 x i64>
 // CHECK-NOT: sext i32
 // CHECK: {{^}}}
 // AVX2-LABEL: @store_u_all_on___
-// AVX2-NOT: @llvm.cttz
-// AVX2: zext i32 %base to i64
+// AVX2: zext <8 x i32> {{%.*}} to <8 x i64>
 // AVX2-NOT: sext i32
 // AVX2: {{^}}}
 void store_u_all_on(uniform float p[], uniform unsigned int32 base) {
@@ -103,14 +95,11 @@ void store_u_all_on(uniform float p[], uniform unsigned int32 base) {
     }
 }
 
-// With 64-bit addressing, InstCombine turns the offset of a signed loop counter
-// into zext(shl nuw (or disjoint %i, <0, 1, ...>), 1), where %i is a phi and the
-// constant part is split off unfolded. Neither may wrap, so the masked accesses
-// use the address of lane 0 instead of looking for the first lane that is on.
+// An exact masked load and store keep the loop's per-lane mask. The
+// address can be taken from an active lane rather than assuming lane 0.
 // A64-LABEL: @masked_counter___
-// A64-NOT: @llvm.cttz
 // A64: @llvm.masked.load.v{{4|8}}i16
-// A64-NOT: @llvm.cttz
+// A64: @llvm.masked.store.v{{4|8}}i16
 // A64: {{^}}}
 void masked_counter(uniform int16 a[], uniform int16 b[], uniform int n, uniform bool m[]) {
     bool mask = m[programIndex];
@@ -121,14 +110,13 @@ void masked_counter(uniform int16 a[], uniform int16 b[], uniform int n, uniform
     }
 }
 
-// A narrow unsigned index wraps in 8 or 16 bits: lane 0 of (uint8)(j - 1) is
-// 255 for b = 0 while it is off, so the address is computed from the first
-// lane that is on.
+// Narrow unsigned indices also wrap. Keep the unsigned lane offsets even
+// if the range of each lane's result permits a narrow gather index.
 // CHECK-LABEL: @load_u8_minus_1___
-// CHECK: call {{.*}} @llvm.cttz.i4
+// CHECK: zext <4 x i8> {{%.*}} to <4 x i{{32|64}}>
 // CHECK: {{^}}}
 // AVX2-LABEL: @load_u8_minus_1___
-// AVX2: call {{.*}} @llvm.cttz.i8
+// AVX2: zext <8 x i8> {{%.*}} to <8 x i{{32|64}}>
 // AVX2: {{^}}}
 void load_u8_minus_1(uniform float r[], uniform float p[], uniform uint8 b) {
     uint8 j = b + (uint8)programIndex;
@@ -140,10 +128,10 @@ void load_u8_minus_1(uniform float r[], uniform float p[], uniform uint8 b) {
 }
 
 // CHECK-LABEL: @store_u16_minus_1___
-// CHECK: call {{.*}} @llvm.cttz.i4
+// CHECK: zext <4 x i16> {{%.*}} to <4 x i{{32|64}}>
 // CHECK: {{^}}}
 // AVX2-LABEL: @store_u16_minus_1___
-// AVX2: call {{.*}} @llvm.cttz.i8
+// AVX2: zext <8 x i16> {{%.*}} to <8 x i{{32|64}}>
 // AVX2: {{^}}}
 void store_u16_minus_1(uniform float p[], uniform uint16 b) {
     uint16 j = b + (uint16)programIndex;
@@ -152,16 +140,15 @@ void store_u16_minus_1(uniform float p[], uniform uint16 b) {
     }
 }
 
-// The constant part of the offset, 2^31, doesn't fit in the 32-bit variants,
-// which sign extend it: the offsets stay 64-bit.
+// The 2 GiB displacement cannot be sign-extended from a scale-1 dword,
+// but AVX2 can encode the positive dword index with scale 4.
 // CHECK-LABEL: @gather_large_const___
 // CHECK: getelementptr i8, ptr {{%.*}}, i64 2147483648
 // CHECK-NOT: i64 -2147483648
 // CHECK: {{^}}}
 // AVX2-LABEL: @gather_large_const___
-// AVX2-NOT: @llvm.x86.avx2.gather.d.ps
-// AVX2: @llvm.x86.avx2.gather.q.ps.256
-// AVX2-NOT: @llvm.x86.avx2.gather.d.ps
+// AVX2: [[INDEX:%.*]] = or disjoint <8 x i32> {{%.*}}, splat (i32 536870912)
+// AVX2: @llvm.x86.avx2.gather.d.ps.256({{.*}}<8 x i32> [[INDEX]], {{.*}}, i8 4)
 // AVX2: {{^}}}
 void gather_large_const(uniform float r[], uniform float p[], uniform uint16 j[]) {
     foreach (k = 0 ... programCount) {

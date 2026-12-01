@@ -75,8 +75,7 @@ define void @nested_adds(ptr %base, <8 x i64> %a, <8 x i64> %c, <8 x float> %val
 ; CHECK-NEXT: %plus = add <8 x i64> %s, <i64 8, i64 poison, i64 poison, i64 poison, i64 poison, i64 poison, i64 poison, i64 poison>
 ; CHECK:      %addresses = add <8 x i64> %bases, %offsets
 ; CHECK-NEXT: [[SUM:%.*]] = add <8 x i64> zeroinitializer, [[SPLAT]]
-; CHECK-DAG:  [[VAR:%.*]] = add <8 x i64> [[SPLAT]], %offsets
-; CHECK-DAG:  {{%.*}} = add <8 x i64> [[SUM]], %offsets
+; CHECK-DAG:  [[VAR:%.*]] = add <8 x i64> [[SUM]], %offsets
 ; CHECK-DAG:  [[BASE:%.*]] = inttoptr i64 %b to ptr
 ; CHECK:      [[V:%.*]] = call <8 x float> @__pseudo_gather_base_offsets64_float(ptr [[BASE]], i32 1, <8 x i64> [[VAR]], <8 x i32> %mask)
 ; CHECK-NEXT: ret <8 x float> [[V]]
@@ -124,8 +123,7 @@ define <8 x i32> @sext_index(ptr %base, <8 x i32> %index, <8 x i32> %mask) {
 ; CHECK:      %addresses = add <8 x i64>
 ; CHECK-NEXT: {{%.*}} = add <8 x i64> <i64 0, i64 4, i64 8, i64 12, i64 16, i64 20, i64 24, i64 28>, zeroinitializer
 ; CHECK-NEXT: [[BASE:%.*]] = inttoptr i64 ptrtoint (ptr @table to i64) to ptr
-; A32:        [[PTR:%.*]] = getelementptr i8, ptr [[BASE]], i32 {{%.*}}
-; A64:        [[PTR:%.*]] = getelementptr i8, ptr [[BASE]], i64 0
+; CHECK:      [[PTR:%.*]] = getelementptr i8, ptr [[BASE]], i64 0
 ; CHECK-NEXT: [[V:%.*]] = load <8 x float>, ptr [[PTR]], align 4
 ; CHECK-NEXT: ret <8 x float> [[V]]
 define <8 x float> @chain_to_load(<8 x i64> %extra) {

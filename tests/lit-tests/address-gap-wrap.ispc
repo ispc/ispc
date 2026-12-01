@@ -1,13 +1,6 @@
-// Known address gap: offsets that are linear except for a wrap at 2^32 count
-// as linear, so an access with all lanes on becomes one vector load or store
-// although the index wraps from 2^32 - 1 to 0 between two lanes
-// (p8[b + programIndex] with an unsigned b = 2^32 - 2), or from INT32_MAX to
-// INT32_MIN with --wrap-signed-int. No single address serves all lanes. The
-// masked forms, whose lane 0 is off before the wrap, are covered by
-// 3985-1.ispc.
-//
-// XFAIL until such offsets are proved not to wrap or are lowered per lane.
-// All runs fail today. See address-gaps.inc for the kernels.
+// All lanes are active but offsets wrap across the gang, so a contiguous
+// load or store would access the wrong bytes. See address-gaps.inc for the
+// kernels and 3985-1.ispc for cases where only an inactive lane wraps.
 
 // RUN: %{ispc} --pic --target=sse4-i32x4 -O2 --woff -h %t-sse4.h %S/address-gaps.inc -o %t-sse4.o
 // RUN: %{cc} -O2 -x c -c %S/address-gaps.inc -o %t-sse4.c.o --include %t-sse4.h
@@ -41,4 +34,3 @@
 
 // Like 3985-1.ispc, this assumes that x86-64 hosts support AVX2.
 // REQUIRES: LINUX_HOST && X86_ENABLED && X86_64_HOST
-// XFAIL: *

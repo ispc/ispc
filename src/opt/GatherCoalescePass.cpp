@@ -8,6 +8,10 @@
 #include "MemoryOpRegistry.h"
 #include "MemoryPlan.h"
 
+#include <llvm/Analysis/ValueTracking.h>
+#include <llvm/Analysis/VectorUtils.h>
+#include <llvm/IR/IRBuilder.h>
+
 namespace ispc {
 
 /** Representation of a memory load that the gather coalescing code has
@@ -36,100 +40,17 @@ struct CoalescedLoadOp {
     llvm::Value *element0, *element1;
 };
 
-/** This function determines whether it makes sense (and is safe) to
-    generate a vector load of width vectorWidth, starting at *iter.  It
-    returns true if so, setting *newIter to point to the next element in
-    the set that isn't taken care of by the generated load.  If a vector
-    load of the given width doesn't make sense, then false is returned.
- */
-static bool lVectorLoadIsEfficient(std::set<int64_t>::iterator iter, std::set<int64_t>::iterator end,
-                                   std::set<int64_t>::iterator *newIter, int vectorWidth) {
-    // We're considering a vector load of width vectorWidth, starting at
-    // the offset "start".
-    int64_t start = *iter;
-
-    // The basic idea is that we'll look at the subsequent elements in the
-    // load set after the initial one at start.  As long as subsequent
-    // elements:
-    //
-    // 1. Aren't so far separated that they no longer fit into the range
-    //    [start, start+vectorWidth)
-    //
-    // 2. And don't have too large a gap in between them (e.g., it's not
-    //    worth generating an 8-wide load for two elements with offsets 0
-    //    and 7, but no loads requested in between).
-    //
-    // Then we continue moving forward through the elements until we either
-    // fill up the vector or run out of elements.
-
-    // lastAccepted holds the last offset we've processed and accepted as
-    // valid for the vector load underconsideration
-    int64_t lastAccepted = start;
-
-    while (iter != end) {
-        // What is the separation in offset values from the last element we
-        // added to the set for this load?
-        int64_t delta = *iter - lastAccepted;
-        if (delta > 3) {
-            // If there's too big a gap, then we won't issue the load
+// Do not read holes or trailing bytes absent from the original gathers.
+static bool lVectorLoadIsExact(std::set<int64_t>::iterator iter, std::set<int64_t>::iterator end,
+                               std::set<int64_t>::iterator *next, int width) {
+    const int64_t start = *iter;
+    for (int i = 0; i < width; ++i, ++iter) {
+        if (iter == end || *iter != start + i) {
             return false;
         }
-
-        int64_t span = *iter - start + 1;
-
-        if (span == vectorWidth) {
-            // We've extended far enough that we have exactly filled up the
-            // entire vector width; we can't go any further, so return with
-            // success.  (Update *newIter to point at the next element
-            // after the last one accepted here.)
-            *newIter = ++iter;
-            return true;
-        } else if (span > vectorWidth) {
-            // The current offset won't fit into a vectorWidth-wide load
-            // starting from start.  It's still generally worthwhile
-            // issuing the load we've been considering, though, since it
-            // will provide values for a number of previous offsets.  This
-            // load will have one or more elements at the end of its range
-            // that is not needed by any of the offsets under
-            // consideration.  As such, there are three cases where issuing
-            // this load is a bad idea:
-            //
-            // 1. 2-wide loads: we know that we haven't completely filled
-            //    the 2-wide vector, since otherwise the if() test above
-            //    would have succeeded previously.  Therefore, we must have
-            //    a situation with offsets like (4,6,...); it would be a
-            //    silly idea to issue a 2-wide load to get the value for
-            //    the 4 offset, versus failing here and issuing a scalar
-            //    load instead.
-            //
-            // 2. If there are too many unnecessary values at the end of
-            //    the load extent (defined as more than half of them)--in
-            //    this case, it'd be better to issue a vector load of
-            //    smaller width anyway.
-            //
-            // 3. If the gap between the last accepted offset and the
-            //    current one under consideration is more than the page
-            //    size.  In this case we can't be sure whether or not some
-            //    of the unused elements at the end of the load will
-            //    straddle a page boundary and thus lead to an undesirable
-            //    fault.  (It's hard to imagine this happening in practice,
-            //    except under contrived circumstances, but better safe
-            //    than sorry.)
-            const int pageSize = 4096;
-            if (vectorWidth != 2 && (lastAccepted - start) > (vectorWidth / 2) && (*iter - lastAccepted) < pageSize) {
-                *newIter = iter;
-                return true;
-            } else {
-                return false;
-            }
-        }
-
-        // Continue moving forward
-        lastAccepted = *iter;
-        ++iter;
     }
-
-    return false;
+    *next = iter;
+    return true;
 }
 
 /** Given a set of offsets from a common base pointer that we need to get
@@ -166,7 +87,7 @@ static void lSelectLoads(const std::vector<int64_t> &loadOffsets, std::vector<Co
             // effective (i.e. would cover a reasonable number of the
             // offsets that need to be loaded from).
             std::set<int64_t>::iterator newIter;
-            if (lVectorLoadIsEfficient(iter, allOffsets.end(), &newIter, vectorWidths[i])) {
+            if (lVectorLoadIsExact(iter, allOffsets.end(), &newIter, vectorWidths[i])) {
                 // Yes: create the corresponding coalesced load and update
                 // the iterator to the returned iterator; doing so skips
                 // over the additional offsets that are taken care of by
@@ -659,54 +580,14 @@ static void lAssembleResultVectors(const std::vector<CoalescedLoadOp> &loadOps,
     // into 4, 8, or 16-wide final result vectors.
     int numGathers = constOffsets.size() / g->target->getVectorWidth();
     for (int i = 0; i < numGathers; ++i) {
-        llvm::Value *result = nullptr;
-        switch (g->target->getVectorWidth()) {
-        case 4:
-            result = vec4s[i];
-            break;
-        case 8:
-            result = LLVMConcatVectors(vec4s[2 * i], vec4s[2 * i + 1], insertBefore);
-            break;
-        case 16: {
-            llvm::Value *v1 = LLVMConcatVectors(vec4s[4 * i], vec4s[4 * i + 1], insertBefore);
-            llvm::Value *v2 = LLVMConcatVectors(vec4s[4 * i + 2], vec4s[4 * i + 3], insertBefore);
-            result = LLVMConcatVectors(v1, v2, insertBefore);
-            break;
+        const unsigned chunks = g->target->getVectorWidth() / 4;
+        auto group = llvm::MutableArrayRef(vec4s).slice(i * chunks, chunks);
+        for (unsigned count = chunks; count > 1; count /= 2) {
+            for (unsigned j = 0; j < count / 2; ++j) {
+                group[j] = LLVMConcatVectors(group[2 * j], group[2 * j + 1], insertBefore);
+            }
         }
-        // The code for 32 and 64 width may be triggered when --opt=disable-gathers option is used.
-        case 32: {
-            llvm::Value *v1 = LLVMConcatVectors(vec4s[4 * i], vec4s[4 * i + 1], insertBefore);
-            llvm::Value *v2 = LLVMConcatVectors(vec4s[4 * i + 2], vec4s[4 * i + 3], insertBefore);
-            llvm::Value *v3 = LLVMConcatVectors(vec4s[4 * i + 4], vec4s[4 * i + 5], insertBefore);
-            llvm::Value *v4 = LLVMConcatVectors(vec4s[4 * i + 6], vec4s[4 * i + 7], insertBefore);
-            llvm::Value *res1 = LLVMConcatVectors(v1, v2, insertBefore);
-            llvm::Value *res2 = LLVMConcatVectors(v3, v4, insertBefore);
-            result = LLVMConcatVectors(res1, res2, insertBefore);
-            break;
-        }
-        case 64: {
-            llvm::Value *v1 = LLVMConcatVectors(vec4s[4 * i], vec4s[4 * i + 1], insertBefore);
-            llvm::Value *v2 = LLVMConcatVectors(vec4s[4 * i + 2], vec4s[4 * i + 3], insertBefore);
-            llvm::Value *v3 = LLVMConcatVectors(vec4s[4 * i + 4], vec4s[4 * i + 5], insertBefore);
-            llvm::Value *v4 = LLVMConcatVectors(vec4s[4 * i + 6], vec4s[4 * i + 7], insertBefore);
-            llvm::Value *v5 = LLVMConcatVectors(vec4s[4 * i + 8], vec4s[4 * i + 9], insertBefore);
-            llvm::Value *v6 = LLVMConcatVectors(vec4s[4 * i + 10], vec4s[4 * i + 11], insertBefore);
-            llvm::Value *v7 = LLVMConcatVectors(vec4s[4 * i + 12], vec4s[4 * i + 13], insertBefore);
-            llvm::Value *v8 = LLVMConcatVectors(vec4s[4 * i + 14], vec4s[4 * i + 15], insertBefore);
-            llvm::Value *res1 = LLVMConcatVectors(v1, v2, insertBefore);
-            llvm::Value *res2 = LLVMConcatVectors(v3, v4, insertBefore);
-            llvm::Value *res3 = LLVMConcatVectors(v5, v6, insertBefore);
-            llvm::Value *res4 = LLVMConcatVectors(v7, v8, insertBefore);
-            llvm::Value *res12 = LLVMConcatVectors(res1, res2, insertBefore);
-            llvm::Value *res34 = LLVMConcatVectors(res3, res4, insertBefore);
-            result = LLVMConcatVectors(res12, res34, insertBefore);
-            break;
-        }
-        default:
-            FATAL("Unhandled vector width in lAssembleResultVectors()");
-        }
-
-        results.push_back(result);
+        results.push_back(group.front());
     }
 }
 
@@ -716,24 +597,18 @@ static void lAssembleResultVectors(const std::vector<CoalescedLoadOp> &loadOps,
     (Thus, this base pointer plus the constant offsets term for each gather
     gives the set of addresses to use for each gather.
  */
-static llvm::Value *lComputeBasePtr(llvm::CallInst *gatherInst, llvm::Type *baseType, llvm::Instruction *insertBefore) {
-    llvm::Value *basePtr = gatherInst->getArgOperand(0);
-    llvm::Value *variableOffsets = gatherInst->getArgOperand(1);
-    llvm::Value *offsetScale = gatherInst->getArgOperand(2);
-    // All of the variable offsets values should be the same, due to
-    // checking for this in GatherCoalescePass::runOnBasicBlock().  Thus,
-    // extract the first value and use that as a scalar.
-    llvm::Value *variable = LLVMExtractFirstVectorElement(variableOffsets);
-    Assert(variable != nullptr);
-    if (variable->getType() == LLVMTypes::Int64Type) {
-        // The scale is signed, as in the lowering (__gather_elt64_*).
-        offsetScale = new llvm::SExtInst(offsetScale, LLVMTypes::Int64Type, "scale_to64",
-                                         ISPC_INSERTION_POINT_INSTRUCTION(insertBefore));
+static llvm::Value *lComputeBasePtr(const MemoryAccess &access, llvm::Type *baseType, llvm::Instruction *insertBefore) {
+    const auto &dl = access.call->getModule()->getDataLayout();
+    auto *type = llvm::cast<llvm::IntegerType>(dl.getIndexType(access.base()->getType()));
+    llvm::IRBuilder<> builder(insertBefore);
+    auto *variable = llvm::findScalarElement(access.offsets(), 0);
+    if (!variable) {
+        variable = builder.CreateExtractElement(access.offsets(), builder.getInt32(0));
     }
-    llvm::Value *offset = llvm::BinaryOperator::Create(llvm::Instruction::Mul, variable, offsetScale, "offset",
-                                                       ISPC_INSERTION_POINT_INSTRUCTION(insertBefore));
-
-    return LLVMGEPInst(basePtr, baseType, offset, "new_base", insertBefore);
+    auto *scale = llvm::cast<llvm::ConstantInt>(access.scale());
+    auto *offset =
+        MaterializeByteOffset(*GetBasedArithmetic(access.op->key), variable, scale, nullptr, type, insertBefore);
+    return LLVMGEPInst(access.base(), baseType, offset, "new_base", insertBefore);
 }
 
 /** Extract the constant offsets (from the common base pointer) from each
@@ -747,17 +622,13 @@ static void lExtractConstOffsets(const std::vector<llvm::CallInst *> &coalesceGr
                                  std::vector<int64_t> *constOffsets) {
     int width = g->target->getVectorWidth();
     *constOffsets = std::vector<int64_t>(coalesceGroup.size() * width, 0);
-
-    int64_t *endPtr = &((*constOffsets)[0]);
-    for (int i = 0; i < (int)coalesceGroup.size(); ++i, endPtr += width) {
-        llvm::Value *offsets = coalesceGroup[i]->getArgOperand(3);
-        int nElts = 0;
-        bool ok = LLVMExtractVectorInts(offsets, endPtr, &nElts);
-        Assert(ok && nElts == width);
-    }
-
-    for (int i = 0; i < (int)constOffsets->size(); ++i) {
-        (*constOffsets)[i] /= elementSize;
+    int64_t *endPtr = constOffsets->data();
+    for (auto *gather : coalesceGroup) {
+        auto *offsets = llvm::cast<llvm::Constant>(gather->getArgOperand(3));
+        for (int lane = 0; lane < width; ++lane) {
+            auto *value = llvm::cast<llvm::ConstantInt>(offsets->getAggregateElement(lane));
+            *endPtr++ = value->getSExtValue() / elementSize;
+        }
     }
 }
 
@@ -845,7 +716,7 @@ static bool lEmitCoalesce(const CoalescePlan &plan, llvm::Type *baseType) {
     llvm::Instruction *insertBefore = coalesceGroup[0];
 
     // First, compute the shared base pointer for all of the gathers
-    llvm::Value *basePtr = lComputeBasePtr(coalesceGroup[0], baseType, insertBefore);
+    llvm::Value *basePtr = lComputeBasePtr(*DecodeMemoryAccess(coalesceGroup[0]), baseType, insertBefore);
 
     std::vector<CoalescedLoadOp> loadOps = plan.loads;
     lCoalescePerfInfo(coalesceGroup, loadOps);
@@ -868,58 +739,17 @@ static bool lEmitCoalesce(const CoalescePlan &plan, llvm::Type *baseType) {
     // that gives the value from the coalescing process.
     Assert(results.size() == coalesceGroup.size());
     for (int i = 0; i < (int)results.size(); ++i) {
-        llvm::Instruction *ir = llvm::dyn_cast<llvm::Instruction>(results[i]);
-        Assert(ir != nullptr);
-
+        llvm::Value *ir = results[i];
         llvm::Type *origType = coalesceGroup[i]->getType();
         if (origType != ir->getType()) {
             ir = new llvm::BitCastInst(ir, origType, ir->getName(), ISPC_INSERTION_POINT_INSTRUCTION(coalesceGroup[i]));
         }
 
-        // Previously, all of the instructions to compute the final result
-        // were into the basic block here; here we remove the very last one
-        // of them (that holds the final result) from the basic block.
-        // This way, the following ReplaceInstWithInst() call will operate
-        // successfully. (It expects that the second argument not be in any
-        // basic block.)
-        ir->removeFromParent();
-
-        llvm::ReplaceInstWithInst(coalesceGroup[i], ir);
+        coalesceGroup[i]->replaceAllUsesWith(ir);
+        coalesceGroup[i]->eraseFromParent();
     }
 
     return true;
-}
-
-/** Given an instruction, returns true if the instructon may write to
-    memory.  This is a conservative test in that it may return true for
-    some instructions that don't actually end up writing to memory, but
-    should never return false for an instruction that does write to
-    memory. */
-static bool lInstructionMayWriteToMemory(llvm::Instruction *inst) {
-    if (llvm::isa<llvm::StoreInst>(inst) || llvm::isa<llvm::AtomicRMWInst>(inst) ||
-        llvm::isa<llvm::AtomicCmpXchgInst>(inst)) {
-        // FIXME: we could be less conservative and try to allow stores if
-        // we are sure that the pointers don't overlap..
-        return true;
-    }
-
-    // Otherwise, any call instruction that doesn't have an attribute
-    // indicating it won't write to memory has to be treated as a potential
-    // store.
-    llvm::CallInst *ci = llvm::dyn_cast<llvm::CallInst>(inst);
-    if (ci != nullptr) {
-        llvm::Function *calledFunc = ci->getCalledFunction();
-        if (calledFunc == nullptr) {
-            return true;
-        }
-
-        if (calledFunc->onlyReadsMemory() || calledFunc->doesNotAccessMemory()) {
-            return false;
-        }
-        return true;
-    }
-
-    return false;
 }
 
 bool GatherCoalescePass::coalesceGathersFactored(llvm::BasicBlock &bb, MemoryPlanDump *dump) {
@@ -980,6 +810,30 @@ bool GatherCoalescePass::coalesceGathersFactored(llvm::BasicBlock &bb, MemoryPla
             continue;
         }
 
+        auto access = DecodeMemoryAccess(callInst);
+        auto arithmetic = access ? GetBasedArithmetic(access->op->key) : std::nullopt;
+        if (!access || access->laneCount() != static_cast<unsigned>(g->target->getVectorWidth()) ||
+            !llvm::isa<llvm::ConstantInt>(access->scale()) || !arithmetic || !arithmetic->extendOperands ||
+            !arithmetic->canReassociate) {
+            continue;
+        }
+        auto validDelta = [&](llvm::Value *value) {
+            auto *delta = llvm::dyn_cast<llvm::Constant>(value);
+            if (!delta) {
+                return false;
+            }
+            for (unsigned lane = 0; lane < access->laneCount(); ++lane) {
+                auto *c = llvm::dyn_cast_or_null<llvm::ConstantInt>(delta->getAggregateElement(lane));
+                if (!c || c->getSExtValue() % static_cast<int64_t>(access->elementBytes()) != 0) {
+                    return false;
+                }
+            }
+            return true;
+        };
+        if (!validDelta(access->delta())) {
+            continue;
+        }
+
         SourcePos pos;
         LLVMGetSourcePosFromMetadata(callInst, &pos);
         Debug(pos, "Checking for coalescable gathers starting here...");
@@ -1001,14 +855,14 @@ bool GatherCoalescePass::coalesceGathersFactored(llvm::BasicBlock &bb, MemoryPla
         // Then and only then do we have a common base pointer with all
         // offsets from that constants (in which case we can potentially
         // coalesce).
-        if (GetMaskStatusFromValue(mask) != MaskStatus::all_on) {
+        if (access->maskStatus() != MaskStatus::all_on) {
             if (dump != nullptr) {
                 dump->printKeep(llvm::errs(), callInst, "mask");
             }
             continue;
         }
 
-        if (!LLVMVectorValuesAllEqual(variableOffsets)) {
+        if (!llvm::isSplatValue(variableOffsets, /*Index=*/0)) {
             if (dump != nullptr) {
                 dump->printKeep(llvm::errs(), callInst, "varying offsets");
             }
@@ -1027,14 +881,13 @@ bool GatherCoalescePass::coalesceGathersFactored(llvm::BasicBlock &bb, MemoryPla
         llvm::BasicBlock::iterator fwdIter = curIter;
         ++fwdIter;
         for (; fwdIter != bb.end(); ++fwdIter) {
-            // Must stop once we come to an instruction that may write to
-            // memory; otherwise we could end up moving a read before this
-            // write.
-            if (lInstructionMayWriteToMemory(&*fwdIter)) {
+            auto *fwdCall = llvm::dyn_cast<llvm::CallInst>(&*fwdIter);
+            // Recognized gathers return normally. Do not move reads across a
+            // write or any other instruction that may not return normally.
+            if (fwdIter->mayWriteToMemory() || (!(fwdCall && fwdCall->getCalledFunction() == calledFunc) &&
+                                                !llvm::isGuaranteedToTransferExecutionToSuccessor(&*fwdIter))) {
                 break;
             }
-
-            llvm::CallInst *fwdCall = llvm::dyn_cast<llvm::CallInst>(&*fwdIter);
             if (fwdCall == nullptr || fwdCall->getCalledFunction() != calledFunc) {
                 continue;
             }
@@ -1068,7 +921,8 @@ bool GatherCoalescePass::coalesceGathersFactored(llvm::BasicBlock &bb, MemoryPla
             }
 
             if (base == fwdCall->getArgOperand(0) && variableOffsets == fwdCall->getArgOperand(1) &&
-                offsetScale == fwdCall->getArgOperand(2) && mask == fwdCall->getArgOperand(4)) {
+                offsetScale == fwdCall->getArgOperand(2) && mask == fwdCall->getArgOperand(4) &&
+                validDelta(fwdCall->getArgOperand(3))) {
                 Debug(fwdPos, "This gather can be coalesced.");
                 coalesceGroup.push_back(fwdCall);
                 // We deal with a group of instructions handled in a single pass of the optimization.

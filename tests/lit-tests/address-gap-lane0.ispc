@@ -1,13 +1,5 @@
-// Known address gap: a masked access whose lanes that are on access
-// contiguous memory becomes a vector load or store, and ImproveMemoryOps takes
-// its address from lane 0, also when lane 0 is off. For a signed index whose
-// byte offset in lane 0 doesn't fit in 32 bits (the offsets of the lanes that
-// are on do), that address is 4 GB off or poison. Only unsigned offsets that
-// may wrap use the first lane that is on (3985-1.ispc).
-//
-// XFAIL until the address of such an access comes from a lane that is on.
-// The runs below have only the cases that fail today; address-gaps-ok.ispc
-// runs the cases that pass. See address-gaps.inc for the kernels.
+// A masked contiguous access must not use the offset from an inactive lane
+// if it can wrap or be poison. See address-gaps.inc for the kernels.
 
 // RUN: %{ispc} --pic --target=sse4-i32x4 -O2 --woff -h %t-sse4.h %S/address-gaps.inc -o %t-sse4.o
 // RUN: %{cc} -O2 -x c -c %S/address-gaps.inc -o %t-sse4.c.o --include %t-sse4.h
@@ -31,4 +23,3 @@
 
 // Like 3985-1.ispc, this assumes that x86-64 hosts support AVX2.
 // REQUIRES: LINUX_HOST && X86_ENABLED && X86_64_HOST
-// XFAIL: *

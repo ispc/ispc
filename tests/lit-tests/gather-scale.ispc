@@ -5,11 +5,9 @@
 // updates its checks.
 // Related issues: #1256, #1531.
 //
-// With --addressing=32 the shift is visible in the IR: `shl nsw` of the index
-// and a gather with scale 1. With --addressing=64 the IR has the same shift on
-// the 64-bit index, which the x86 backend folds into the scale, so those runs
-// check the asm (for Linux, which fixes the register of the first argument
-// and the symbol names).
+// With --addressing=32 the IR checks the hardware scale directly. With
+// --addressing=64 the x86 backend can fold a 64-bit shift into the scale;
+// check the Linux assembly, where the base argument is in rdi.
 //
 // For the defined addresses in these signed-index cases, `shl nsw` permits
 // moving the element-size shift into the hardware scale:
@@ -32,22 +30,17 @@
 
 // REQUIRES: X86_ENABLED && LINUX_ENABLED
 
-// TODO(#1256): use scale 4 without a separate shift with --addressing=32;
-// with --addressing=64 retain scale 4 and select dword indices
-// (see gather-index-width.ispc).
+// With --addressing=64 the gather uses qword indices (gather-index-width.ispc).
 // IR32-LABEL: @g_f___
-// IR32: shl nsw <{{[0-9]+}} x i32> {{%.*}}, splat (i32 2)
-// IR32: call {{.*}}@llvm.x86.{{avx2.gather.d.ps.256|avx512.mask.gather.dps.512}}({{.*}}, {{i8|i32}} 1)
+// IR32: call {{.*}}@llvm.x86.{{avx2.gather.d.ps.256|avx512.mask.gather.dps.512}}({{.*}}, {{i8|i32}} 4)
 // ASM64-LABEL: {{^}}g_f___
 // ASM64-NOT: vgather{{.*}}(%rdi,%{{[yz]}}mm{{[0-9]+}})
 // ASM64: vgatherqps {{.*}}(%rdi,%{{[yz]}}mm{{[0-9]+}},4)
 // ASM64-NOT: vgather{{.*}}(%rdi,%{{[yz]}}mm{{[0-9]+}})
 void g_f(uniform float *uniform f, uniform int *uniform i, uniform float *uniform r) { r[programIndex] = f[i[programIndex]]; }
 
-// TODO(#1256): use scale 8 without a separate index shift with --addressing=32.
 // IR32-LABEL: @g_d___
-// IR32: shl nsw <{{[0-9]+}} x i32> {{%.*}}, splat (i32 3)
-// IR32: call {{.*}}@llvm.x86.{{avx2.gather.d.pd.256|avx512.mask.gather.dpd.512}}({{.*}}, {{i8|i32}} 1)
+// IR32: call {{.*}}@llvm.x86.{{avx2.gather.d.pd.256|avx512.mask.gather.dpd.512}}({{.*}}, {{i8|i32}} 8)
 // ASM64-LABEL: {{^}}g_d___
 // ASM64-NOT: vgather{{.*}}(%rdi,%{{[yz]}}mm{{[0-9]+}})
 // ASM64: vgatherqpd {{.*}}(%rdi,%{{[yz]}}mm{{[0-9]+}},8)
@@ -56,10 +49,8 @@ void g_d(uniform double *uniform f, uniform int *uniform i, uniform double *unif
     r[programIndex] = f[i[programIndex]];
 }
 
-// TODO(#1256): use scale 8 without a separate index shift with --addressing=32.
 // IR32-LABEL: @g_i64___
-// IR32: shl nsw <{{[0-9]+}} x i32> {{%.*}}, splat (i32 3)
-// IR32: call {{.*}}@llvm.x86.{{avx2.gather.d.q.256|avx512.mask.gather.dpq.512}}({{.*}}, {{i8|i32}} 1)
+// IR32: call {{.*}}@llvm.x86.{{avx2.gather.d.q.256|avx512.mask.gather.dpq.512}}({{.*}}, {{i8|i32}} 8)
 // ASM64-LABEL: {{^}}g_i64___
 // ASM64-NOT: vpgather{{.*}}(%rdi,%{{[yz]}}mm{{[0-9]+}})
 // ASM64: vpgatherqq {{.*}}(%rdi,%{{[yz]}}mm{{[0-9]+}},8)
@@ -69,25 +60,19 @@ void g_i64(uniform int64 *uniform f, uniform int *uniform i, uniform int64 *unif
 }
 
 // AVX2 has no scatter instruction, so the scatter is checked on AVX-512 only.
-// TODO(#1256): use scale 4 without a separate index shift with --addressing=32.
 // IR32-LABEL: @s_f___
-// IR32SKX: shl nsw <16 x i32> {{%.*}}, splat (i32 2)
-// IR32SKX: call {{.*}}@llvm.x86.avx512.mask.scatter.dps.512({{.*}}, i32 1)
+// IR32SKX: call {{.*}}@llvm.x86.avx512.mask.scatter.dps.512({{.*}}, i32 4)
 // ASM64-LABEL: {{^}}s_f___
 // ASM64SKX-NOT: vscatter{{.*}}(%rdi,%zmm{{[0-9]+}})
 // ASM64SKX: vscatterqps {{.*}}(%rdi,%zmm{{[0-9]+}},4)
 // ASM64SKX-NOT: vscatter{{.*}}(%rdi,%zmm{{[0-9]+}})
 void s_f(uniform float *uniform f, uniform int *uniform i, uniform float *uniform r) { f[i[programIndex]] = r[programIndex]; }
 
-// The nested table lookup from #1531 (examples/cpu/noise). The table is not
-// static, so its contents are unknown here. Both lookups use scale 1; the
-// inner one is also qword (see gather-index-width.ispc).
-// TODO(#1531): select dword indices with scale 4 for both lookups, preserving
-// the original arithmetic and its no-wrap conditions.
+// The nested table lookup from #1531 (examples/cpu/noise). Both indices fit
+// in a dword, but the bounded inner index can arrive already byte-scaled.
 // IR32-LABEL: @lookup___
-// IR32: call {{.*}}@llvm.x86.{{avx2.gather.q.d.256|avx512.mask.gather.qpi.512}}({{.*}}, {{i8|i32}} 1)
-// IR32: shl nsw <{{[0-9]+}} x i32> {{%.*}}, splat (i32 2)
 // IR32: call {{.*}}@llvm.x86.{{avx2.gather.d.d.256|avx512.mask.gather.dpi.512}}({{.*}}, {{i8|i32}} 1)
+// IR32: call {{.*}}@llvm.x86.{{avx2.gather.d.d.256|avx512.mask.gather.dpi.512}}({{.*}}, {{i8|i32}} 4)
 // ASM64-LABEL: {{^}}lookup___
 uniform int perm[512];
 void lookup(uniform int out[], uniform int xs[], uniform int ys[]) {
@@ -120,15 +105,11 @@ void rec_x_store(uniform Rec recs[], int i, float v) { recs[i].x = v; }
 // FAC: mul {{(nsw )?}}<4 x i32> {{%.*}}, splat (i32 5)
 void rec_x_load(uniform Rec recs[], int i, uniform float r[]) { r[programIndex] = recs[i].x; }
 
-// i * 20 + 16: the add of the field offset stops the scale extraction. The
-// gather is also qword: when ImproveMemoryOps runs, the 16 is still a
-// broadcast shuffle rather than a constant, so the offset is not accepted as
-// 32-bit.
-// TODO(#1256): factor i * 20 + 16 into a dword index i * 5, scale 4, and
-// displacement 16, proving equivalence across the arithmetic widths.
+// The 64-bit sum i * 20 + 16 need not fit in a dword at scale 1.
+// It does fit after exactly dividing the byte offset by four.
 // IR32-LABEL: @rec_z_load___
 // IR32: mul {{(nsw )?}}<{{[0-9]+}} x i32> {{%.*}}, splat (i32 20)
-// IR32: call {{.*}}@llvm.x86.{{avx2.gather.q.ps.256|avx512.mask.gather.qps.512}}({{.*}}, {{i8|i32}} 1)
+// IR32: call {{.*}}@llvm.x86.{{avx2.gather.d.ps.256|avx512.mask.gather.dps.512}}({{.*}}, {{i8|i32}} 4)
 // FAC-LABEL: @rec_z_load___
 // FAC: mul {{(nsw )?}}<4 x i32> {{%.*}}, splat (i32 20)
 void rec_z_load(uniform Rec recs[], int i, uniform float r[]) { r[programIndex] = recs[i].z; }
@@ -146,8 +127,7 @@ void strided(uniform float p[], int i, uniform int stride, uniform float r[]) { 
 // IR32-LABEL: @gather___
 // ASM64-LABEL: {{^}}gather___
 // IR32-LABEL: @gather(
-// IR32: shl nsw <{{[0-9]+}} x i32> {{%.*}}, splat (i32 2)
-// IR32: call {{.*}}@llvm.x86.{{avx2.gather.d.ps.256|avx512.mask.gather.dps.512}}({{.*}}, {{i8|i32}} 1)
+// IR32: call {{.*}}@llvm.x86.{{avx2.gather.d.ps.256|avx512.mask.gather.dps.512}}({{.*}}, {{i8|i32}} 4)
 // ASM64-LABEL: {{^}}gather:
 // ASM64-NOT: vgather{{.*}}(%rdi,%{{[yz]}}mm{{[0-9]+}})
 // ASM64: vgatherqps {{.*}}(%rdi,%{{[yz]}}mm{{[0-9]+}},4)

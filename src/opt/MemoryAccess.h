@@ -226,6 +226,20 @@ struct AddressCandidate {
     with 64-bit pointers. No value otherwise. */
 std::optional<AddressCandidate> QueryAddressCandidate(const MemoryAccess &access);
 
+/** Arithmetic of the selected based builtin. The index width comes from the
+    base pointer's address space, not from the element size. */
+struct BasedArithmetic {
+    bool extendOperands;
+    bool signedScale;
+    bool canReassociate;
+};
+std::optional<BasedArithmetic> GetBasedArithmetic(const MemoryOpKey &key);
+
+/** Compute the builtin's byte offset for scalar or vector operands. A null
+    delta computes only the scaled index. */
+llvm::Value *MaterializeByteOffset(BasedArithmetic arithmetic, llvm::Value *index, llvm::ConstantInt *scale,
+                                   llvm::Value *delta, llvm::IntegerType *addressType, llvm::Instruction *insertBefore);
+
 /** A 32-bit index whose sign extension equals the access's index (and
     displacement) at the original width wherever the original is not poison,
     when that is directly provable. */

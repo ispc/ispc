@@ -8,6 +8,7 @@
 #include "AddressDecoder.h"
 
 #include <llvm/Analysis/ValueTracking.h>
+#include <llvm/IR/IRBuilder.h>
 
 namespace ispc {
 
@@ -560,6 +561,62 @@ std::optional<AddressCandidate> QueryAddressCandidate(const MemoryAccess &access
     candidate.displacement = access.delta();
     candidate.arithmetic = *arithmetic;
     return candidate;
+}
+
+std::optional<BasedArithmetic> GetBasedArithmetic(const MemoryOpKey &key) {
+    const auto target = g->target->getISPCTarget();
+    const bool factored = key.form == MemoryOpForm::Factored;
+    const bool x86 = ISPCTargetIsX86(target);
+    const bool ispcBuiltin = ISPCTargetIsGeneric(target) || ISPCTargetIsRiscV(target) || ISPCTargetIsVSX(target);
+    const bool narrow = key.offsetBits == 32 && !g->target->is32Bit();
+    if (factored || ispcBuiltin) {
+        // The target factored helpers extend the index and delta separately.
+        // The ISPC implementations multiply and add in the operand type,
+        // with signed nowrap intermediates that must not be reassociated.
+        return BasedArithmetic{!narrow || !ispcBuiltin, true, !ispcBuiltin};
+    }
+    if (narrow && ISPCTargetIsGen(target)) {
+        // Xe also folds the base into the i32 calculation.
+        return std::nullopt;
+    }
+    if (x86 && key.kind == MemoryOpKind::Scatter) {
+        // Emulated scatter passes the scale directly to the factored helper.
+        // Native scatter only has defined behavior for scales 1, 2, 4 and 8.
+        return BasedArithmetic{true, true, true};
+    }
+    // Wider x86 gangs and small element types use gen_gather: a multiply
+    // in the index width followed by a factored gather at scale one.
+    const bool nativeGather = x86 && g->target->hasGather() && GetMemoryElementBytes(key.element) >= 4 &&
+                              g->target->getVectorWidth() < 32 && g->target->getDataTypeWidth() >= 32;
+    return BasedArithmetic{!narrow || nativeGather, false, true};
+}
+
+llvm::Value *MaterializeByteOffset(BasedArithmetic arithmetic, llvm::Value *index, llvm::ConstantInt *scale,
+                                   llvm::Value *delta, llvm::IntegerType *addressType,
+                                   llvm::Instruction *insertBefore) {
+    llvm::IRBuilder<> builder(insertBefore);
+    auto *vector = llvm::dyn_cast<llvm::FixedVectorType>(index->getType());
+    llvm::Type *address = vector ? llvm::FixedVectorType::get(addressType, vector->getNumElements())
+                                 : static_cast<llvm::Type *>(addressType);
+    if (arithmetic.extendOperands) {
+        index = builder.CreateSExtOrTrunc(index, address, "wide_index");
+        if (delta) {
+            delta = builder.CreateSExtOrTrunc(delta, address, "wide_delta");
+        }
+    }
+    auto *type = index->getType();
+    if (!scale->isOne()) {
+        const unsigned bits = type->getScalarSizeInBits();
+        const auto value =
+            arithmetic.signedScale ? scale->getValue().sextOrTrunc(bits) : scale->getValue().zextOrTrunc(bits);
+        auto *factor = llvm::ConstantInt::get(type->getScalarType(), value);
+        index = builder.CreateMul(
+            index, vector ? llvm::ConstantVector::getSplat(vector->getElementCount(), factor) : factor, "scaled_index");
+    }
+    if (delta && !(llvm::isa<llvm::Constant>(delta) && llvm::cast<llvm::Constant>(delta)->isNullValue())) {
+        index = builder.CreateAdd(index, delta, "byte_offset");
+    }
+    return builder.CreateSExtOrTrunc(index, address, "wide_byte_offset");
 }
 
 std::optional<NarrowIndex> QueryNarrowIndex(const MemoryAccess &access) {

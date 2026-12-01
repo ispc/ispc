@@ -16,11 +16,8 @@
 // RUN: %{ispc} %s --pic --target=avx2-i32x8 --addressing=32 -O0 --woff -o %t-o0.o
 // RUN: %{cc} %t-o0.o %t.c.o -o %t-o0.bin
 // RUN: %t-o0.bin
-// Each runtime configuration fails independently. Passing configurations
-// share this kernel/driver through address-nested-sum.ispc.
 // Like 3985-1.ispc, execution assumes an AVX2-capable x86-64 host.
 // REQUIRES: LINUX_HOST && X86_ENABLED && X86_64_HOST
-// XFAIL: *
 
 #ifdef ISPC
 struct Row {

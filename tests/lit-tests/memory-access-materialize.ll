@@ -96,8 +96,8 @@ define <4 x float> @broadcast_constant(ptr %base, <4 x i64> %offsets, <4 x i32> 
   ret <4 x float> %v
 }
 
-; Lane 0 of another operation is splat by a shuffle inserted after it; all
-; lanes then share one address and the gather becomes a scalar load.
+; Lane 0 of another operation is splat by a shuffle inserted after it.
+; A dynamic mask can be all off, so the call cannot become a scalar load.
 ; CHECK-LABEL: define <4 x float> @broadcast_part(
 ; CHECK:      %part = shl <4 x i64> %vec, <i64 2, i64 poison, i64 poison, i64 poison>
 ; CHECK-NEXT: [[SPLAT:%.*]] = shufflevector <4 x i64> %part, <4 x i64> poison, <4 x i32> zeroinitializer
@@ -105,10 +105,7 @@ define <4 x float> @broadcast_constant(ptr %base, <4 x i64> %offsets, <4 x i32> 
 ; CHECK-NEXT: %addresses = shufflevector <4 x i64> %plus, <4 x i64> poison, <4 x i32> zeroinitializer
 ; CHECK-NEXT: {{%.*}} = add <4 x i64> zeroinitializer, [[SPLAT]]
 ; CHECK-NEXT: [[BASE:%.*]] = inttoptr i64 %b to ptr
-; CHECK:      [[PTR:%.*]] = getelementptr i8, ptr [[BASE]], i64 {{%.*}}
-; CHECK-NEXT: [[ELT:%.*]] = load float, ptr [[PTR]], align 4
-; CHECK-NEXT: [[INS:%.*]] = insertelement <4 x float> poison, float [[ELT]], i32 0
-; CHECK-NEXT: [[V:%.*]] = shufflevector <4 x float> [[INS]], <4 x float> poison, <4 x i32> zeroinitializer
+; CHECK-NEXT: [[V:%.*]] = call <4 x float> @__pseudo_gather_factored_base_offsets{{32|64}}_float(ptr [[BASE]], {{.*}}<4 x i32> %mask)
 ; CHECK-NEXT: ret <4 x float> [[V]]
 define <4 x float> @broadcast_part(ptr %base, <4 x i64> %vec, <4 x i32> %mask) {
   %b = ptrtoint ptr %base to i64
@@ -168,9 +165,8 @@ define <4 x float> @constant_lanes_plus(<4 x i64> %extra, <4 x i32> %mask) {
 ; Linear displacements alone become a masked load.
 ; CHECK-LABEL: define <4 x float> @constant_lanes_only(
 ; CHECK-NEXT: [[BASE:%.*]] = inttoptr i64 ptrtoint (ptr @table to i64) to ptr
-; A32:        [[PTR:%.*]] = getelementptr i8, ptr [[BASE]], i32 {{%.*}}
-; A64:        [[PTR:%.*]] = getelementptr i8, ptr [[BASE]], i64 {{%.*}}
-; CHECK-NEXT: [[V:%.*]] = call <4 x float> @__masked_load_float(ptr [[PTR]], <4 x i32> %mask)
+; CHECK:      [[PTR:%.*]] = getelementptr i8, ptr [[BASE]], i64 {{%.*}}
+; CHECK:      [[V:%.*]] = call <4 x float> @llvm.masked.load.v4f32.p0(ptr {{.*}}[[PTR]], <4 x i1> {{.*}}
 ; CHECK-NEXT: ret <4 x float> [[V]]
 define <4 x float> @constant_lanes_only(<4 x i32> %mask) {
   %v = call <4 x float> @__pseudo_gather64_float(<4 x i64> <i64 ptrtoint (ptr @table to i64), i64 add (i64 ptrtoint (ptr @table to i64), i64 4), i64 add (i64 ptrtoint (ptr @table to i64), i64 8), i64 add (i64 ptrtoint (ptr @table to i64), i64 12)>, <4 x i32> %mask)
@@ -202,7 +198,7 @@ define <4 x float> @aggregate(ptr %base, <4 x i64> %offsets, <4 x i64> %unrelate
 ; CHECK:      %addresses = add <4 x i64> %bases, %wide
 ; CHECK-NEXT: {{%.*}} = add <4 x i64> zeroinitializer, %wide
 ; CHECK-NEXT: [[BASE:%.*]] = inttoptr i64 %b to ptr
-; A32:        [[V:%.*]] = call <4 x i32> @__pseudo_gather_factored_base_offsets32_i32(ptr [[BASE]], <4 x i32> %scaled, i32 1, <4 x i32> {{%.*}}, <4 x i32> %mask)
+; A32:        [[V:%.*]] = call <4 x i32> @__pseudo_gather_factored_base_offsets32_i32(ptr [[BASE]], <4 x i32> %scaled, i32 1, <4 x i32> zeroinitializer, <4 x i32> %mask)
 ; A64:        [[V:%.*]] = call <4 x i32> @__pseudo_gather_factored_base_offsets64_i32(ptr [[BASE]], <4 x i64> {{%.*}}, i32 1, <4 x i64> zeroinitializer, <4 x i32> %mask)
 ; CHECK-NEXT: ret <4 x i32> [[V]]
 define <4 x i32> @sext_index(ptr %base, <4 x i32> %index, <4 x i32> %mask) {
@@ -222,8 +218,7 @@ define <4 x i32> @sext_index(ptr %base, <4 x i32> %index, <4 x i32> %mask) {
 ; CHECK:      %addresses = add <4 x i64>
 ; CHECK-NEXT: {{%.*}} = add <4 x i64> <i64 0, i64 4, i64 8, i64 12>, zeroinitializer
 ; CHECK-NEXT: [[BASE:%.*]] = inttoptr i64 ptrtoint (ptr @table to i64) to ptr
-; A32:        [[PTR:%.*]] = getelementptr i8, ptr [[BASE]], i32 {{%.*}}
-; A64:        [[PTR:%.*]] = getelementptr i8, ptr [[BASE]], i64 {{%.*}}
+; CHECK:      [[PTR:%.*]] = getelementptr i8, ptr [[BASE]], i64 0
 ; CHECK-NEXT: [[V:%.*]] = load <4 x float>, ptr [[PTR]], align 4
 ; CHECK-NEXT: ret <4 x float> [[V]]
 define <4 x float> @chain_to_load(<4 x i64> %extra) {
@@ -262,14 +257,11 @@ define <4 x float> @keeps_metadata(ptr %base, <4 x i64> %offsets, <4 x i32> %mas
   ret <4 x float> %v
 }
 
-; With 32-bit addresses the offsets have the addresses' type; the old
-; matcher used the target's pointer width for its zero vector, which did
-; not match in this case.
+; A narrow absolute address can wrap before conversion to a 64-bit pointer.
+; Keep that wrap rather than adding a signed offset to the narrow base.
 ; CHECK-LABEL: define <4 x i32> @addresses32(
 ; CHECK:      %addresses = add <4 x i32> %bases, %offsets
-; CHECK-NEXT: {{%.*}} = add <4 x i32> zeroinitializer, %offsets
-; CHECK-NEXT: [[BASE:%.*]] = inttoptr i32 %b to ptr
-; CHECK:      [[V:%.*]] = call <4 x i32> @__pseudo_gather_factored_base_offsets32_i32(ptr [[BASE]], <4 x i32> %offsets, i32 1, <4 x i32> zeroinitializer, <4 x i32> %mask)
+; CHECK-NEXT: [[V:%.*]] = call <4 x i32> @__pseudo_gather32_i32(<4 x i32> %addresses, <4 x i32> %mask)
 ; CHECK-NEXT: ret <4 x i32> [[V]]
 define <4 x i32> @addresses32(ptr %base, <4 x i32> %offsets, <4 x i32> %mask) {
   %b = ptrtoint ptr %base to i32

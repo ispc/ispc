@@ -10,7 +10,6 @@
 //
 // RUN: %{ispc} %s --target=avx2-i32x8 --addressing=32 --nostdlib --nowrap --emit-llvm-text -o - | FileCheck %s
 // REQUIRES: X86_ENABLED
-// XFAIL: *
 
 // CHECK-LABEL: @wide_sum___
 // CHECK-NOT: @llvm.x86.avx2.gather.d.ps.256(

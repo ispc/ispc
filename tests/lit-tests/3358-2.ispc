@@ -27,11 +27,10 @@ unmasked void foo(uniform int64 Result[], uniform int64 Source[]) {
 // CHECK:      define void @bar
 // CHECK-NEXT: allocas:
 // CHECK-NEXT:   %R = alloca
-// CHECK:        [[PTR1:%.*]] = getelementptr i8, ptr %Source, i64 %0
+// CHECK:        [[PTR1:%.*]] = getelementptr i8, ptr %Source, i64 [[OFFSET:%[a-zA-Z0-9._]+]]
 // CHECK-NEXT:   [[S:%.*]] = load <1 x i64>, ptr [[PTR1]]
-// CHECK-NEXT:   [[PTR2:%.*]] = getelementptr i8, ptr %R, i64 %0
-// CHECK-NEXT:   [[VAL:%.*]] = extractelement <1 x i64> [[S]], i64 0
-// CHECK-NEXT:   store i64 [[VAL]], ptr [[PTR2]], align 8
+// CHECK-NEXT:   [[PTR2:%.*]] = getelementptr i8, ptr %R, i64 [[OFFSET]]
+// CHECK-NEXT:   store <1 x i64> [[S]], ptr [[PTR2]], align 8
 // CHECK-NEXT:   [[R:%.*]] = load <4 x i32>, ptr %R
 // CHECK-NEXT:   store <4 x i32> [[R]], ptr %Result
 // CHECK-NEXT:   ret void

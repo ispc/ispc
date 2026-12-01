@@ -54,6 +54,31 @@ export void signed_wrap_load_i8(uniform int8 r[], uniform int8 p[], uniform int 
     r[programIndex] = p[b + programIndex];
 }
 
+#define INDEX_CASES(T) \
+    export void read_##T(uniform T r[], uniform T p[], uniform int idx[]) { \
+        r[programIndex] = p[idx[programIndex] - 1]; \
+    } \
+    export void write_##T(uniform T p[], uniform int idx[]) { p[idx[programIndex] - 1] = (T)(90 + programIndex); } \
+    export void masked_read_##T(uniform T r[], uniform T p[], uniform int b) { \
+        T v = -1; \
+        if (programIndex > 0) \
+            v = p[b + programIndex]; \
+        r[programIndex] = v; \
+    } \
+    export void masked_write_##T(uniform T p[], uniform int b) { \
+        if (programIndex > 0) \
+            p[b + programIndex] = (T)(90 + programIndex); \
+    }
+INDEX_CASES(int16)
+INDEX_CASES(int32)
+INDEX_CASES(int64)
+
+export void signed_wrap_gather_scatter_i8(uniform int8 r[], uniform int8 src[], uniform int8 dst[], uniform int idx[]) {
+    int offset = idx[programIndex] + programIndex;
+    r[programIndex] = src[offset];
+    dst[offset] = (int8)(90 + programIndex);
+}
+
 // p[idx - 1] with a signed idx: (idx - 1) * 4 fits in 32 bits, idx * 4 doesn't.
 export void minus1_gather(uniform float r[], uniform float p[], uniform int idx[]) {
     r[programIndex] = p[idx[programIndex] - 1];
@@ -172,6 +197,55 @@ static int c_signed_wrap_load_i8(void) {
     return ok;
 }
 
+#define INDEX_TEST(T, CT) \
+    static int c_scaled_##T(void) { \
+        CT *p = (CT *)P, out[64]; \
+        const int boundary = 2 * GB / sizeof(CT); \
+        int idx[64], ok = 1; \
+        for (int j = 0; j < W; j++) { \
+            idx[j] = boundary - 3 * j; \
+            p[boundary - 3 * j - 1] = (CT)(65 + j); \
+            p[-boundary - 3 * j - 1] = -1; \
+        } \
+        read_##T(out, p, idx); \
+        write_##T(p, idx); \
+        for (int j = 0; j < W; j++) \
+            ok &= out[j] == 65 + j && p[boundary - 3 * j - 1] == 90 + j && p[-boundary - 3 * j - 1] == -1; \
+        return ok; \
+    } \
+    static int c_masked_##T(void) { \
+        CT *p = (CT *)P, out[64]; \
+        const int boundary = 2 * GB / sizeof(CT); \
+        for (int j = 1; j < W; j++) { \
+            p[-boundary + j - 1] = (CT)(65 + j); \
+            p[boundary + j - 1] = -1; \
+        } \
+        masked_read_##T(out, p, -boundary - 1); \
+        masked_write_##T(p, -boundary - 1); \
+        int ok = out[0] == -1; \
+        for (int j = 1; j < W; j++) \
+            ok &= out[j] == 65 + j && p[-boundary + j - 1] == 90 + j && p[boundary + j - 1] == -1; \
+        return ok; \
+    }
+INDEX_TEST(int16, int16_t)
+INDEX_TEST(int32, int32_t)
+INDEX_TEST(int64, int64_t)
+
+static int c_signed_wrap_gather_scatter_i8(void) {
+    int8_t *src = (int8_t *)P, *dst = src + 1024, out[64];
+    int idx[64], ok = 1;
+    for (int j = 0; j < W; j++) {
+        idx[j] = j == 1 ? INT_MAX : 3 * j;
+        src[j == 1 ? (int64_t)INT_MIN : 4 * j] = (int8_t)(65 + j);
+    }
+    src[2 * GB] = -1;
+    dst[2 * GB] = -1;
+    signed_wrap_gather_scatter_i8(out, src, dst, idx);
+    for (int j = 0; j < W; j++)
+        ok &= out[j] == 65 + j && dst[j == 1 ? (int64_t)INT_MIN : 4 * j] == 90 + j;
+    return ok && dst[2 * GB] == -1;
+}
+
 static int c_minus1_gather(void) {
     float *p = (float *)P, r[64];
     int idx[64], ok = 1;
@@ -233,6 +307,13 @@ static const struct {
     {"wrap_store_i8", c_wrap_store_i8},
     {"foreach_wrap_load_i8", c_foreach_wrap_load_i8},
     {"signed_wrap_load_i8", c_signed_wrap_load_i8},
+    {"signed_wrap_gather_scatter_i8", c_signed_wrap_gather_scatter_i8},
+    {"scaled_int16", c_scaled_int16},
+    {"scaled_int32", c_scaled_int32},
+    {"scaled_int64", c_scaled_int64},
+    {"masked_int16", c_masked_int16},
+    {"masked_int32", c_masked_int32},
+    {"masked_int64", c_masked_int64},
     {"minus1_gather", c_minus1_gather},
     {"minus1_scatter", c_minus1_scatter},
     {"struct_member", c_struct_member},
@@ -255,7 +336,8 @@ int main(int argc, char *argv[]) {
         return 1;
     }
     P = reserved + 3 * GB;
-    if (!protect(P - 2 * GB, WINDOW) || !protect(P - WINDOW, 2 * WINDOW) || !protect(P + 2 * GB - WINDOW, 2 * WINDOW) ||
+    if (!protect(P - 2 * GB - WINDOW, 2 * WINDOW) || !protect(P - WINDOW, 2 * WINDOW) ||
+        !protect(P + 2 * GB - WINDOW, 2 * WINDOW) ||
         !protect(P + 4 * GB - WINDOW, WINDOW))
         return 1;
     W = width();

@@ -13,8 +13,10 @@ declare <4 x i32> @__pseudo_gather_factored_base_offsets64_i32(ptr, <4 x i64>, i
 
 ; LOAD-LABEL: define <4 x float> @load_negative_scale(
 ; LOAD-NOT: 4294967295
-; LOAD: mul i64 -1, %x
-; LOAD: load float
+; LOAD: [[INDEX:%.*]] = mul i64 %x, -1
+; LOAD: [[OFFSET:%.*]] = add i64 [[INDEX]], 8
+; LOAD: [[PTR:%.*]] = getelementptr i8, ptr %base, i64 [[OFFSET]]
+; LOAD: load float, ptr [[PTR]]
 ; LOAD-NOT: call
 ; LOAD: ret
 define <4 x float> @load_negative_scale(ptr %base, i64 %x) {
@@ -26,9 +28,7 @@ define <4 x float> @load_negative_scale(ptr %base, i64 %x) {
 
 ; LOAD-LABEL: define <4 x float> @split_negative_scale(
 ; LOAD-NOT: 4294967292
-; LOAD: [[C:%.*]] = mul <4 x i64> splat (i64 2), splat (i64 -4)
-; LOAD: [[D:%.*]] = add <4 x i64> [[C]], zeroinitializer
-; LOAD: call <4 x float> @__pseudo_gather_factored_base_offsets64_float(ptr %base, <4 x i64> %v, i32 -4, <4 x i64> [[D]],
+; LOAD: call <4 x float> @__pseudo_gather_factored_base_offsets64_float(ptr %base, <4 x i64> %v, i32 -4, <4 x i64> splat (i64 -8),
 ; LOAD: ret
 define <4 x float> @split_negative_scale(ptr %base, <4 x i64> %v, <4 x i32> %mask) {
   %o = add <4 x i64> %v, splat (i64 2)
@@ -38,8 +38,7 @@ define <4 x float> @split_negative_scale(ptr %base, <4 x i64> %v, <4 x i32> %mas
 
 ; COAL-LABEL: define <4 x i32> @coalesce_negative_scale(
 ; COAL-NOT: zext i32 -4
-; COAL: [[S:%.*]] = sext i32 -4 to i64
-; COAL: mul i64 %x, [[S]]
+; COAL: mul i64 %x, -4
 ; COAL-NOT: call
 ; COAL: ret
 define <4 x i32> @coalesce_negative_scale(ptr %base, i64 %x) {
