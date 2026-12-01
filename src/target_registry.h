@@ -1,5 +1,5 @@
 /*
-  Copyright (c) 2019-2024, Intel Corporation
+  Copyright (c) 2019-2026, Intel Corporation
 
   SPDX-License-Identifier: BSD-3-Clause
 */
@@ -74,8 +74,11 @@ class TargetLibRegistry {
     // Return builtins-c module if available, otherwise nullptr.
     const BitcodeLib *getBuiltinsCLib(TargetOS os, Arch arch) const;
 
-    // Return target module if available, otherwise nullptr.
-    const BitcodeLib *getISPCTargetLib(ISPCTarget target, TargetOS os, Arch arch) const;
+    // Return target module if available, otherwise nullptr. If loadedTarget is given, it is set to the target
+    // whose module is returned, e.g. avx512skx-x8-nozmm for avx512skx-x8 when ZMM registers are not used.
+    // Aliases are not resolved in loadedTarget, because the target hierarchy lists them separately.
+    const BitcodeLib *getISPCTargetLib(ISPCTarget target, TargetOS os, Arch arch,
+                                       ISPCTarget *loadedTarget = nullptr) const;
 
     // Return stdlib module if available, otherwise nullptr.
     const BitcodeLib *getISPCStdLib(ISPCTarget target, TargetOS os, Arch arch) const;
