@@ -54,6 +54,20 @@ export void signed_wrap_load_i8(uniform int8 r[], uniform int8 p[], uniform int 
     r[programIndex] = p[b + programIndex];
 }
 
+// Lane 1 adds 1 to INT32_MAX. The wrap must happen before address widening.
+export void signed_wrap_gather_i8(uniform int8 r[], uniform int8 p[], uniform int idx[]) {
+    r[programIndex] = p[idx[programIndex] + programIndex];
+}
+
+export void signed_wrap_scatter_i8(uniform int8 p[], uniform int idx[]) {
+    p[idx[programIndex] + programIndex] = (int8)(90 + programIndex);
+}
+
+// At INT32_MAX + (1 - 5), both signed adds are defined, but INT32_MAX + 1 is not.
+export void signed_reassoc_gather_i8(uniform int8 r[], uniform int8 p[], uniform int a[], uniform int b[]) {
+    r[programIndex] = p[a[programIndex] + (b[programIndex] - 5)];
+}
+
 // p[idx - 1] with a signed idx: (idx - 1) * 4 fits in 32 bits, idx * 4 doesn't.
 export void minus1_gather(uniform float r[], uniform float p[], uniform int idx[]) {
     r[programIndex] = p[idx[programIndex] - 1];
@@ -172,6 +186,37 @@ static int c_signed_wrap_load_i8(void) {
     return ok;
 }
 
+static int c_signed_wrap_gather_scatter_i8(void) {
+    int8_t *p = (int8_t *)P, r[64];
+    int idx[64], ok = 1;
+    for (int j = 0; j < W; j++) {
+        idx[j] = j == 1 ? INT_MAX : 3 * j;
+        p[signed_wrap_index(idx[j], j)] = (int8_t)(65 + j);
+    }
+    p[2 * GB] = -1;
+    signed_wrap_gather_i8(r, p, idx);
+    signed_wrap_scatter_i8(p, idx);
+    for (int j = 0; j < W; j++) {
+        ok &= r[j] == 65 + j;
+        ok &= p[signed_wrap_index(idx[j], j)] == 90 + j;
+    }
+    return ok && p[2 * GB] == -1;
+}
+
+static int c_signed_reassoc_gather_i8(void) {
+    int8_t *p = (int8_t *)P, r[64];
+    int a[64], b[64], ok = 1;
+    for (int j = 0; j < W; j++) {
+        a[j] = INT_MAX - j;
+        b[j] = 1;
+        p[INT_MAX - j - 4] = (int8_t)(35 + j);
+    }
+    signed_reassoc_gather_i8(r, p, a, b);
+    for (int j = 0; j < W; j++)
+        ok &= r[j] == 35 + j;
+    return ok;
+}
+
 static int c_minus1_gather(void) {
     float *p = (float *)P, r[64];
     int idx[64], ok = 1;
@@ -233,6 +278,8 @@ static const struct {
     {"wrap_store_i8", c_wrap_store_i8},
     {"foreach_wrap_load_i8", c_foreach_wrap_load_i8},
     {"signed_wrap_load_i8", c_signed_wrap_load_i8},
+    {"signed_wrap_gather_scatter_i8", c_signed_wrap_gather_scatter_i8},
+    {"signed_reassoc_gather_i8", c_signed_reassoc_gather_i8},
     {"minus1_gather", c_minus1_gather},
     {"minus1_scatter", c_minus1_scatter},
     {"struct_member", c_struct_member},

@@ -8,7 +8,6 @@
 ;
 ; RUN: %{ispc-opt} --target=sse4-i32x4 --addressing=64 --passes=improve-memory-ops %s -o - | FileCheck %s
 ; REQUIRES: X86_ENABLED
-; XFAIL: *
 
 declare <4 x i8> @__pseudo_gather_factored_base_offsets64_i8(ptr, <4 x i64>, i32, <4 x i64>, <4 x i32>)
 declare <4 x i8> @__pseudo_gather_factored_base_offsets32_i8(ptr, <4 x i32>, i32, <4 x i32>, <4 x i32>)
@@ -26,5 +25,24 @@ define <4 x i8> @nneg_sum(ptr %base, <4 x i32> %x, <4 x i32> %mask) {
   %sum = add <4 x i32> %x, <i32 -2147483648, i32 -2147483648, i32 -2147483648, i32 -2147483648>
   %off = zext nneg <4 x i32> %sum to <4 x i64>
   %v = call <4 x i8> @__pseudo_gather_factored_base_offsets64_i8(ptr %base, <4 x i64> %off, i32 1, <4 x i64> zeroinitializer, <4 x i32> %mask)
+  ret <4 x i8> %v
+}
+
+; Moving the constant 2 into the delta gives INT32_MAX + 1, which does not
+; fit even though the original nsw addition itself is valid for x = 0.
+; CHECK-LABEL: define <4 x i8> @delta_overflow(
+; CHECK: call <4 x i8> @__pseudo_gather_factored_base_offsets32_i8(ptr %base, <4 x i32> %sum, i32 2,
+define <4 x i8> @delta_overflow(ptr %base, <4 x i32> %x, <4 x i32> %mask) {
+  %sum = add nsw <4 x i32> %x, <i32 2, i32 2, i32 2, i32 2>
+  %v = call <4 x i8> @__pseudo_gather_factored_base_offsets32_i8(ptr %base, <4 x i32> %sum, i32 2, <4 x i32> <i32 2147483644, i32 2147483644, i32 2147483644, i32 2147483644>, <4 x i32> %mask)
+  ret <4 x i8> %v
+}
+
+; The same split is legal when the new delta is INT32_MAX.
+; CHECK-LABEL: define <4 x i8> @delta_fits(
+; CHECK: call <4 x i8> @__pseudo_gather_factored_base_offsets32_i8(ptr %base, <4 x i32> %x, i32 2, <4 x i32> {{splat \(i32 2147483647\)|<i32 2147483647, i32 2147483647, i32 2147483647, i32 2147483647>}}, <4 x i32> %mask)
+define <4 x i8> @delta_fits(ptr %base, <4 x i32> %x, <4 x i32> %mask) {
+  %sum = add nsw <4 x i32> %x, <i32 2, i32 2, i32 2, i32 2>
+  %v = call <4 x i8> @__pseudo_gather_factored_base_offsets32_i8(ptr %base, <4 x i32> %sum, i32 2, <4 x i32> <i32 2147483643, i32 2147483643, i32 2147483643, i32 2147483643>, <4 x i32> %mask)
   ret <4 x i8> %v
 }
