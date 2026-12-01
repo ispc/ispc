@@ -364,6 +364,14 @@ struct Decoder {
                 }
             }
         }
+        // The index under an explicit extension is reported, so it is read
+        // as the index itself is when the GEP extends it, at any width.
+        if (llvm::CastInst *ext = llvm::dyn_cast<llvm::CastInst>(v);
+            ext != nullptr &&
+            (ext->getOpcode() == llvm::Instruction::SExt || ext->getOpcode() == llvm::Instruction::ZExt) &&
+            lReadLanes(ext->getOperand(0)).undecodable) {
+            return false;
+        }
         AddressTerm term;
         term.index = v;
         term.uniform = uniform;
@@ -376,12 +384,6 @@ struct Decoder {
             // The GEP truncates a wider index: not a form the decoder knows.
             return false;
         } else if (llvm::CastInst *cast = llvm::dyn_cast<llvm::CastInst>(v)) {
-            // The index under an extension is reported, so it is read as the
-            // index itself is when the GEP extends it.
-            if ((cast->getOpcode() == llvm::Instruction::SExt || cast->getOpcode() == llvm::Instruction::ZExt) &&
-                lReadLanes(cast->getOperand(0)).undecodable) {
-                return false;
-            }
             if (cast->getOpcode() == llvm::Instruction::SExt) {
                 term.extension = AddressTerm::Extension::Sign;
                 term.narrow = cast->getOperand(0);

@@ -416,8 +416,11 @@ define <4 x float> @poison_shuffles(ptr %a, i64 %u, <4 x i32> %m) {
 ; a poison lane (read as with any other stride), a broadcast of a lane that
 ; was never inserted, an insert at a poison position (every lane poison) and
 ; an explicit sext of a constant with a poison lane, as the GEP's own
-; extension of it is, at any stride.
+; extension of it is, at any stride, also to an index narrower than the index
+; width (i8 to i32, which the GEP then extends to i64), and a zext of one.
 ; CHECK-LABEL: memory accesses of @undefined_lanes:
+; CHECK:      address: unknown
+; CHECK:      address: unknown
 ; CHECK:      address: unknown
 ; CHECK:      address: unknown
 ; CHECK:      address: unknown
@@ -473,8 +476,18 @@ define <4 x float> @undefined_lanes(ptr %a, i64 %u, <4 x i32> %m) {
   %x3 = fadd <4 x float> %x2, %v4
   %x4 = fadd <4 x float> %x3, %v5
   %x5 = fadd <4 x float> %x4, %v6
+  %n = sext <4 x i8> <i8 0, i8 poison, i8 2, i8 3> to <4 x i32>
+  %nz = getelementptr [0 x i8], ptr %a, <4 x i32> %n
+  %jd = ptrtoint <4 x ptr> %nz to <4 x i64>
+  %v9 = call <4 x float> @__pseudo_gather64_float(<4 x i64> %jd, <4 x i32> %m)
+  %zx = zext <4 x i8> <i8 0, i8 poison, i8 2, i8 3> to <4 x i32>
+  %zi = getelementptr i8, ptr %a, <4 x i32> %zx
+  %kd = ptrtoint <4 x ptr> %zi to <4 x i64>
+  %v10 = call <4 x float> @__pseudo_gather64_float(<4 x i64> %kd, <4 x i32> %m)
   %x6 = fadd <4 x float> %x5, %v7
-  %x = fadd <4 x float> %x6, %v8
+  %x7 = fadd <4 x float> %x6, %v8
+  %x8 = fadd <4 x float> %x7, %v9
+  %x = fadd <4 x float> %x8, %v10
   ret <4 x float> %x
 }
 
