@@ -169,10 +169,11 @@ static ISPCTarget lGetAliasTarget(ISPCTarget target) {
     return ISPCTarget::none;
 }
 
-// Canonicalize target: check for unsupported targets, apply nozmm transforms, and optionally resolve aliases
+// Canonicalize target: check for unsupported targets, apply nozmm transforms (unless applyZMMChoice is false, which
+// gives the target as registered, independent of the ZMM choice), and optionally resolve aliases
 // Returns ISPCTarget::none if target is unsupported on the given OS
 // Otherwise returns the canonicalized target
-static ISPCTarget lCanonicalizeTarget(ISPCTarget target, TargetOS os, bool applyAliases) {
+static ISPCTarget lCanonicalizeTarget(ISPCTarget target, TargetOS os, bool applyAliases, bool applyZMMChoice = true) {
     // Check if target is unsupported on this OS
     // There's no Mac that supports SPR/GNR, so the decision is not support these targets when targeting macOS.
     // If these targets are linked in, then we still can use them for cross compilation, for example for Linux.
@@ -189,13 +190,18 @@ static ISPCTarget lCanonicalizeTarget(ISPCTarget target, TargetOS os, bool apply
         return ISPCTarget::none;
     }
 
-    // Apply nozmm transformation when ZMM is disabled
-    // nozmm target is not explicitly visible for user but should be used when ZMM is disabled.
-    if (target == ISPCTarget::avx512skx_x16 && !TargetUsesZMM(target)) {
-        target = ISPCTarget::avx512skx_x16_nozmm;
-    }
-    if (target == ISPCTarget::avx512icl_x16 && !TargetUsesZMM(target)) {
-        target = ISPCTarget::avx512icl_x16_nozmm;
+    // Apply nozmm transformation when ZMM is not used (see TargetUsesZMM()).
+    // nozmm target is not explicitly visible for user but should be used when ZMM is not used.
+    if (applyZMMChoice) {
+        if (target == ISPCTarget::avx512skx_x8 && !TargetUsesZMM(target)) {
+            target = ISPCTarget::avx512skx_x8_nozmm;
+        }
+        if (target == ISPCTarget::avx512skx_x16 && !TargetUsesZMM(target)) {
+            target = ISPCTarget::avx512skx_x16_nozmm;
+        }
+        if (target == ISPCTarget::avx512icl_x16 && !TargetUsesZMM(target)) {
+            target = ISPCTarget::avx512icl_x16_nozmm;
+        }
     }
 
     // Canonicalize aliases if requested
@@ -210,11 +216,11 @@ static ISPCTarget lCanonicalizeTarget(ISPCTarget target, TargetOS os, bool apply
 }
 
 static const BitcodeLib *lGetTargetLib(const std::map<uint32_t, const BitcodeLib *> &libs, ISPCTarget target,
-                                       TargetOS os, Arch arch) {
+                                       TargetOS os, Arch arch, bool applyZMMChoice = true) {
     // TODO: validate parameters not to be errors or forbidden values.
 
     // Canonicalize target: check unsupported, apply nozmm, resolve aliases
-    target = lCanonicalizeTarget(target, os, true);
+    target = lCanonicalizeTarget(target, os, true, applyZMMChoice);
     if (target == ISPCTarget::none) {
         return nullptr;
     }
@@ -246,7 +252,11 @@ static const BitcodeLib *lGetTargetLib(const std::map<uint32_t, const BitcodeLib
     return nullptr;
 }
 
-const BitcodeLib *TargetLibRegistry::getISPCTargetLib(ISPCTarget target, TargetOS os, Arch arch) const {
+const BitcodeLib *TargetLibRegistry::getISPCTargetLib(ISPCTarget target, TargetOS os, Arch arch,
+                                                      ISPCTarget *loadedTarget) const {
+    if (loadedTarget) {
+        *loadedTarget = lCanonicalizeTarget(target, os, false);
+    }
     return lGetTargetLib(m_targets, target, os, arch);
 }
 
@@ -276,19 +286,24 @@ static ISPCTarget mapToStdlibTarget(ISPCTarget target) {
     return target;
 }
 
-const BitcodeLib *TargetLibRegistry::getISPCStdLib(ISPCTarget target, TargetOS os, Arch arch) const {
+static const BitcodeLib *lGetStdLib(const std::map<uint32_t, const BitcodeLib *> &stdlibs, ISPCTarget target,
+                                    TargetOS os, Arch arch, bool applyZMMChoice) {
     // Apply target canonicalizations
     // Note: Don't apply alias resolution here (false) - aliases are resolved by mapToStdlibTarget
     // nozmm canonicalization must happen BEFORE stdlib mapping because nozmm targets have separate
     // stdlib bitcode files that avoid ZMM instructions.
-    target = lCanonicalizeTarget(target, os, false);
+    target = lCanonicalizeTarget(target, os, false, applyZMMChoice);
     if (target == ISPCTarget::none) {
         return nullptr;
     }
 
     // Map target to its stdlib representative target
     ISPCTarget stdlibTarget = mapToStdlibTarget(target);
-    return lGetTargetLib(m_stdlibs, stdlibTarget, os, arch);
+    return lGetTargetLib(stdlibs, stdlibTarget, os, arch, applyZMMChoice);
+}
+
+const BitcodeLib *TargetLibRegistry::getISPCStdLib(ISPCTarget target, TargetOS os, Arch arch) const {
+    return lGetStdLib(m_stdlibs, target, os, arch, true);
 }
 
 std::vector<std::string> TargetLibRegistry::checkBitcodeLibs() const {
@@ -296,13 +311,16 @@ std::vector<std::string> TargetLibRegistry::checkBitcodeLibs() const {
     if (!g->isSlimBinary) {
         return missedFiles;
     }
+    // Check the libraries registered for each target independently of the ZMM choice (--opt=enable-zmm and
+    // --opt=disable-zmm), which would otherwise replace e.g. avx512skx-x8 with avx512skx-x8-nozmm. The nozmm
+    // targets are checked in their own iterations.
     for (ISPCTarget target = ISPCTarget::sse2_i32x4; target < ISPCTarget::error; target++) {
         for (TargetOS os = TargetOS::windows; os < TargetOS::error; os++) {
             for (Arch arch = Arch::none; arch < Arch::error; arch++) {
                 if (isSupported(target, os, arch)) {
                     const BitcodeLib *clib = getBuiltinsCLib(os, arch);
-                    const BitcodeLib *tlib = getISPCTargetLib(target, os, arch);
-                    const BitcodeLib *slib = getISPCStdLib(target, os, arch);
+                    const BitcodeLib *tlib = lGetTargetLib(m_targets, target, os, arch, false);
+                    const BitcodeLib *slib = lGetStdLib(m_stdlibs, target, os, arch, false);
                     if (!clib->fileExists()) {
                         missedFiles.push_back(clib->getFilename());
                     }

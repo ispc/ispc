@@ -518,7 +518,8 @@ std::unordered_map<ISPCTarget, ISPCTarget> targetParentMap = {
     {ISPCTarget::avx512gnr_x8, ISPCTarget::avx512spr_x8},
     {ISPCTarget::avx512spr_x8, ISPCTarget::avx512icl_x8},
     {ISPCTarget::avx512icl_x8, ISPCTarget::avx512skx_x8},
-    {ISPCTarget::avx512skx_x8, ISPCTarget::generic_i1x8},
+    {ISPCTarget::avx512skx_x8, ISPCTarget::avx512skx_x8_nozmm},
+    {ISPCTarget::avx512skx_x8_nozmm, ISPCTarget::generic_i1x8},
 
     {ISPCTarget::avx512gnr_x16, ISPCTarget::avx512spr_x16},
     {ISPCTarget::avx512spr_x16, ISPCTarget::avx512icl_x16},
@@ -620,8 +621,9 @@ void lFillTargetBuiltins(llvm::Module *bcModule, llvm::StringSet<> &targetBuilti
     }
 }
 
-llvm::Module *lGetTargetBCModule(ISPCTarget target) {
-    const BitcodeLib *lib = g->target_registry->getISPCTargetLib(target, g->target_os, g->target->getArch());
+llvm::Module *lGetTargetBCModule(ISPCTarget target, ISPCTarget *loadedTarget = nullptr) {
+    const BitcodeLib *lib =
+        g->target_registry->getISPCTargetLib(target, g->target_os, g->target->getArch(), loadedTarget);
     if (!lib) {
         Error(SourcePos(), "Failed to get target bitcode library for target %s.", ISPCTargetToString(target).c_str());
         return nullptr;
@@ -645,8 +647,11 @@ void lCollectAllDefinedFunctions(ISPCTarget target, llvm::StringSet<> &definedFu
     }
 }
 
-void lLinkBuitinsForTarget(llvm::Module *m, ISPCTarget target, llvm::StringSet<> &functions) {
-    llvm::Module *bc = lGetTargetBCModule(target);
+// Link the builtins of the target into the module, and set target to the target whose builtins were loaded, e.g.
+// avx512skx-x8-nozmm for avx512skx-x8 when ZMM registers are not used, so that the next parent is looked up from it
+// and the same builtins are not loaded again.
+void lLinkBuitinsForTarget(llvm::Module *m, ISPCTarget &target, llvm::StringSet<> &functions) {
+    llvm::Module *bc = lGetTargetBCModule(target, &target);
     lFillTargetBuiltins(bc, functions);
 
     bc->setDataLayout(g->target->getDataLayout()->getStringRepresentation());
