@@ -712,10 +712,23 @@ static std::optional<MemoryPlan> lBuildDecodedBasedForm(const MemoryAccess &acce
     }
     llvm::SmallVector<llvm::APInt, ISPC_MAX_NVEC> laneOffsets(decode.laneOffsets.begin(), decode.laneOffsets.end());
     auto zeroLanes = [&]() { return llvm::all_of(laneOffsets, [](const llvm::APInt &l) { return l.isZero(); }); };
-    if (native && decode.laneOffsetsEqual() && !zeroLanes()) {
-        base =
-            builder.CreateGEP(builder.getInt8Ty(), base, llvm::ConstantInt::get(wideType, laneOffsets[0]), "lane_base");
-        laneOffsets.assign(lanes, llvm::APInt(bits, 0));
+    // A base-offset form takes the constant of lane 0 into the base, so that
+    // the accesses to the members of a struct have the same offsets: their
+    // lowering then extracts them once. An emulated gather reads the base
+    // for the lanes that are off, so the new base must lie between the old
+    // one and the address of every lane: in the same object as the old base
+    // and the lanes that are on.
+    auto between = [&](const llvm::APInt &first) {
+        return llvm::all_of(laneOffsets, [&](const llvm::APInt &lane) {
+            return first.isNonNegative() ? first.sle(lane) : lane.sle(first);
+        });
+    };
+    if (native && !laneOffsets[0].isZero() && between(laneOffsets[0])) {
+        const llvm::APInt first = laneOffsets[0];
+        base = builder.CreateGEP(builder.getInt8Ty(), base, llvm::ConstantInt::get(wideType, first), "lane_base");
+        for (llvm::APInt &lane : laneOffsets) {
+            lane -= first;
+        }
     }
     // The based forms take an i8 pointer of the default address space. Where
     // SPIR-V can't cast to it, the base keeps its integer.

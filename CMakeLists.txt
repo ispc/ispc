@@ -531,6 +531,8 @@ list(APPEND OPT_SOURCES
     src/opt/ReplaceStdlibShiftPass.h
     src/opt/ScalarizePass.cpp
     src/opt/ScalarizePass.h
+    src/opt/SplitUniformLanes.cpp
+    src/opt/SplitUniformLanes.h
     src/opt/FastMath.cpp
     src/opt/FastMath.h
     src/opt/XeGatherCoalescePass.cpp
