@@ -732,10 +732,18 @@ static std::optional<MemoryPlan> lBuildDecodedBasedForm(const MemoryAccess &acce
         base = builder.CreateGEP(builder.getInt8Ty(), base, bytes, "uniform_base");
     }
     llvm::SmallVector<llvm::APInt, ISPC_MAX_NVEC> laneOffsets(decode.laneOffsets.begin(), decode.laneOffsets.end());
-    if (native && decode.laneOffsetsEqual() && !lAllLanesZero(laneOffsets)) {
-        base =
-            builder.CreateGEP(builder.getInt8Ty(), base, llvm::ConstantInt::get(wideType, laneOffsets[0]), "lane_base");
-        laneOffsets.assign(lanes, llvm::APInt(bits, 0));
+    // A base-offset form takes the constant of lane 0 into the base, so that
+    // the accesses to the members of a struct have the same offsets: their
+    // lowering then extracts them once. The new base may be outside the
+    // object: the lanes that are off read no memory through it, as an
+    // emulated gather loads the base for them only where it is known to be
+    // readable (lLowerGeneralGather() in ReplacePseudoMemoryOps).
+    if (native && !laneOffsets[0].isZero()) {
+        const llvm::APInt first = laneOffsets[0];
+        base = builder.CreateGEP(builder.getInt8Ty(), base, llvm::ConstantInt::get(wideType, first), "lane_base");
+        for (llvm::APInt &lane : laneOffsets) {
+            lane -= first;
+        }
     }
     // The based forms take an i8 pointer of the default address space. Where
     // SPIR-V can't cast to it, the base keeps its integer.

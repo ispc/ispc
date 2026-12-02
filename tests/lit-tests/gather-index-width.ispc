@@ -196,7 +196,7 @@ void nested(uniform Row rows[], uniform int idx[], uniform int jdx[], uniform fl
 // An int64 index with a constant outside the 32-bit range. With
 // --addressing=32 the offset arithmetic is 32-bit, so the 2^32 is dropped and
 // the offsets are 8 * lane; with --addressing=64 they are 2^34 + 8 * lane,
-// which don't fit in 32 bits.
+// and the 2^34 of lane 0 goes into the base, so they are dword offsets too.
 // TODO(#3990): evaluate vector loads plus a shuffle for this stride-2 read.
 // Preserve these offsets and the active-lane footprint. Two unmasked vector
 // loads would read extra elements, requiring a readable-range proof that
@@ -206,9 +206,10 @@ void nested(uniform Row rows[], uniform int idx[], uniform int jdx[], uniform fl
 // A32: call {{.*}}@[[GD]](
 // A32-NOT: call {{.*}}@[[GQ]](
 // A64-LABEL: @big_const___
-// A64-NOT: call {{.*}}@[[GD]](
-// A64: call {{.*}}@[[GQ]](
-// A64-NOT: call {{.*}}@[[GD]](
+// A64: getelementptr i8, ptr %p, i64 17179869184
+// A64-NOT: call {{.*}}@[[GQ]](
+// A64: call {{.*}}@[[GD]](
+// A64-NOT: call {{.*}}@[[GQ]](
 void big_const(uniform float p[], uniform float r[]) {
     int64 i = programIndex * 2;
     r[programIndex] = p[i + 0x100000000];

@@ -26,7 +26,7 @@ float linear(uniform float a[]) { return a[programIndex]; }
 
 // A gather of decreasing addresses with the mask all on becomes a load of
 // the lowest address and a reverse.
-// FACT: memory-plan: ImproveMemoryOps@{{[0-9]+}} [[BWD:backward___[^ ]*]] {{[^ ]+}} [[BWD]]:1#2 __pseudo_gather_factored_base_offsets32_float -> gs-to-load-store: reverse-load __masked_load_float offsets=i32 pointer=last
+// FACT: memory-plan: ImproveMemoryOps@{{[0-9]+}} [[BWD:backward___[^ ]*]] {{[^ ]+}} [[BWD]]:1#1 __pseudo_gather_factored_base_offsets32_float -> gs-to-load-store: reverse-load __masked_load_float offsets=i32 pointer=last
 // NAT:  memory-plan: ImproveMemoryOps@{{[0-9]+}} [[BWD:backward___[^ ]*]] {{[^ ]+}} [[BWD]]:1#1 __pseudo_gather_base_offsets32_float -> gs-to-load-store: reverse-load __masked_load_float offsets=i32 pointer=last
 float backward(uniform float a[], uniform int n) {
     float r;

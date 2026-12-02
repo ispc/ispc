@@ -1061,16 +1061,14 @@ define <WIDTH x $1> @__masked_load_blend_$1(i8 *, <WIDTH x MASK> %mask) nounwind
 define <WIDTH x $1> @__masked_load_$1(i8 *, <WIDTH x MASK> %mask) nounwind alwaysinline {
 entry:
   %retptr = alloca <WIDTH x $1>
-  %mm = call i64 @__movmsk(<WIDTH x MASK> %mask)
 
   ; if the first lane and the last lane are on, then it is safe to do a vector load
   ; of the whole thing--what the lanes in the middle want turns out to not matter...
-  %mm_and_low = and i64 %mm, 1
-  %mm_and_high = and i64 %mm, MASK_HIGH_BIT_ON
-  %mm_and_high_shift = lshr i64 %mm_and_high, eval(WIDTH-1)
-  %mm_and_low_i1 = trunc i64 %mm_and_low to i1
-  %mm_and_high_shift_i1 = trunc i64 %mm_and_high_shift to i1
-  %can_vload = and i1 %mm_and_low_i1, %mm_and_high_shift_i1
+  ; The two lanes are read from the mask directly: SPIR-V has no bitcast of a
+  ; vector of booleans to an integer.
+  %mask_low = extractelement <WIDTH x MASK> %mask, i32 0
+  %mask_high = extractelement <WIDTH x MASK> %mask, i32 eval(WIDTH-1)
+  %can_vload = and i1 %mask_low, %mask_high
 
   ; if we are not able to do a singe vload, we will accumulate lanes in this memory..
   %retptr32 = bitcast <WIDTH x $1> * %retptr to $1 *
