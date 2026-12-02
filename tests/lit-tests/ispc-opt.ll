@@ -16,6 +16,8 @@
 ; CHECK-PRINT-NEXT:   replace-masked-memory-ops
 ; CHECK-PRINT-NEXT:   replace-pseudo-memory-ops
 ; CHECK-PRINT-NEXT:   replace-stdlib-shift
+; CHECK-PRINT-NEXT:   scalarize
+; CHECK-PRINT-NEXT:   split-uniform-lanes
 
 ; RUN: not %{ispc-opt} --passes=unknown %s -o - 2>&1 | FileCheck --check-prefix=CHECK-UNKNOWN %s
 ; CHECK-UNKNOWN: Error: Unknown pass: unknown
