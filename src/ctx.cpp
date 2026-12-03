@@ -3069,9 +3069,13 @@ AddressInfo *FunctionEmitContext::AllocaInst(llvm::Type *llvmType, llvm::Value *
     // unlikely that this array will be loaded into varying variables with
     // what will be aligned accesses if the uniform -> varying load is done
     // in regular chunks.
+    // The alignment of the element type is kept when it is larger: the
+    // loads and stores of a varying struct member, like <8 x double> on an
+    // 8-wide AVX2 target, take it as theirs.
     llvm::ArrayType *arrayType = llvm::dyn_cast<llvm::ArrayType>(llvmType);
     if (align == 0 && arrayType != nullptr && !llvm::isa<llvm::VectorType>(arrayType->getElementType())) {
-        align = g->target->getNativeVectorAlignment();
+        align = std::max<int>(g->target->getNativeVectorAlignment(),
+                              llvmFunction->getParent()->getDataLayout().getABITypeAlign(llvmType).value());
     }
 
     if (align != 0) {
@@ -3106,9 +3110,13 @@ AddressInfo *FunctionEmitContext::AllocaInst(llvm::Type *llvmType, const llvm::T
     // unlikely that this array will be loaded into varying variables with
     // what will be aligned accesses if the uniform -> varying load is done
     // in regular chunks.
+    // The alignment of the element type is kept when it is larger: the
+    // loads and stores of a varying struct member, like <8 x double> on an
+    // 8-wide AVX2 target, take it as theirs.
     llvm::ArrayType *arrayType = llvm::dyn_cast<llvm::ArrayType>(llvmType);
     if (align == 0 && arrayType != nullptr && !llvm::isa<llvm::VectorType>(arrayType->getElementType())) {
-        align = g->target->getNativeVectorAlignment();
+        align = std::max<int>(g->target->getNativeVectorAlignment(),
+                              llvmFunction->getParent()->getDataLayout().getABITypeAlign(llvmType).value());
     }
 
     if (align != 0) {
