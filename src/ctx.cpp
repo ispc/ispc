@@ -2747,8 +2747,11 @@ llvm::Value *FunctionEmitContext::ApplySliceOffset(llvm::Value *ptr, const Point
     // The final pointer type is a uniform or varying pointer to the
     // underlying uniform type, depending on whether the given pointer is
     // uniform or varying.
+    // In the address space of the slice pointer.
+    AddressSpace addrSpace = (*ptrType)->GetAddressSpace();
     *ptrType =
-        (*ptrType)->IsUniformType() ? PointerType::GetUniform(unifBaseType) : PointerType::GetVarying(unifBaseType);
+        ((*ptrType)->IsUniformType() ? PointerType::GetUniform(unifBaseType) : PointerType::GetVarying(unifBaseType))
+            ->GetWithAddrSpace(addrSpace);
 
     // For uniform pointers, bitcast to a pointer to the uniform element
     // type, so that the GEP below does the desired indexing
@@ -2889,10 +2892,43 @@ llvm::Value *FunctionEmitContext::LoadInst(llvm::Value *ptr, llvm::Value *mask, 
         m->symbolTable->LookupFunction(builtin::__count_trailing_zeros_uniform_i64, &lz);
         llvm::Function *flz = lz[0]->function;
         llvm::Value *elem_idx = CallInst(flz, nullptr, int_mask, llvm::Twine(mask->getName()) + "_clz");
+        // A slice pointer is a vector of pointers and a vector of offsets:
+        // the lane's element of each.
+        if (llvm::StructType *slice = llvm::dyn_cast<llvm::StructType>(gather_result->getType())) {
+            llvm::Value *elem = llvm::PoisonValue::get(llvm::StructType::get(
+                *g->ctx, {llvm::cast<llvm::VectorType>(slice->getElementType(0))->getElementType(),
+                          llvm::cast<llvm::VectorType>(slice->getElementType(1))->getElementType()}));
+            for (unsigned k = 0; k < 2; ++k) {
+                llvm::Value *part = llvm::ExtractElementInst::Create(ExtractInst(gather_result, k), elem_idx,
+                                                                     "umasked_slice_elem", bblock);
+                elem = InsertInst(elem, part, k);
+            }
+            return elem;
+        }
         llvm::Value *elem = llvm::ExtractElementInst::Create(
             gather_result, elem_idx, llvm::Twine(gather_result->getName()) + "_umasked_elem", bblock);
         return elem;
     }
+}
+
+void FunctionEmitContext::sliceSlots(llvm::Value *ptr, const PointerType *slicePtrType, bool varyingElement,
+                                     llvm::Value **ptrSlots, llvm::Value **offsetSlots) {
+    // A uniform slice pointer is { ptr, i32 }; ptr points to it. A varying one
+    // is { <W x ptr>, <W x i32> }, and ptr points to its start in every lane:
+    // the lane's pointer and offset are its elements in the two vectors.
+    const Type *storedType = varyingElement ? slicePtrType->GetAsVaryingType() : slicePtrType->GetAsUniformType();
+    llvm::StructType *memType = llvm::cast<llvm::StructType>(storedType->LLVMStorageType(g->ctx));
+    const llvm::DataLayout *DL = g->target->getDataLayout();
+    const uint64_t offsetField = DL->getStructLayout(memType)->getElementOffset(1);
+    const uint64_t ptrBytes = DL->getTypeStoreSize(LLVMTypes::VoidPointerType);
+    llvm::SmallVector<llvm::Constant *, ISPC_MAX_NVEC> ptrLanes, offsetLanes;
+    for (int i = 0; i < g->target->getVectorWidth(); ++i) {
+        const uint64_t lane = varyingElement ? i : 0;
+        ptrLanes.push_back(llvm::ConstantInt::get(LLVMTypes::PointerIntType, lane * ptrBytes));
+        offsetLanes.push_back(llvm::ConstantInt::get(LLVMTypes::PointerIntType, offsetField + lane * 4));
+    }
+    *ptrSlots = varyingElement ? VaryingByteGEP(ptr, llvm::ConstantVector::get(ptrLanes), "slice_ptr_slots") : ptr;
+    *offsetSlots = VaryingByteGEP(ptr, llvm::ConstantVector::get(offsetLanes), "slice_offset_slots");
 }
 
 llvm::Value *FunctionEmitContext::gather(llvm::Value *ptr, const PointerType *ptrType, llvm::Value *mask,
@@ -2939,6 +2975,13 @@ llvm::Value *FunctionEmitContext::gather(llvm::Value *ptr, const PointerType *pt
         //
         // FIXME: would it be better to do the corresponding same thing for
         // all of the varying offsets stuff here (and in scatter)?
+        if (const PointerType *rpt = CastType<PointerType>(returnType); rpt != nullptr && rpt->IsSlice()) {
+            // An soa<> struct stores a slice pointer member as an array of the
+            // pointers and an array of the offsets, whose length isn't known
+            // here.
+            Error(currentPos, "Gathering a slice pointer member of an soa<> struct is not supported.");
+            return llvm::PoisonValue::get(llvmReturnType);
+        }
         ptr = ApplySliceOffset(ptr, &ptrType);
     }
 
@@ -2948,6 +2991,17 @@ llvm::Value *FunctionEmitContext::gather(llvm::Value *ptr, const PointerType *pt
     // Figure out which gather function to call based on the size of
     // the elements.
     const PointerType *pt = CastType<PointerType>(returnType);
+    if (pt != nullptr && pt->IsSlice()) {
+        // A slice pointer in memory is a pointer and a 32-bit offset: gather
+        // them apart.
+        llvm::Value *ptrSlots = nullptr, *offsetSlots = nullptr;
+        sliceSlots(ptr, pt, ptrType->GetBaseType()->IsVaryingType(), &ptrSlots, &offsetSlots);
+        llvm::Value *ptrs = gather(ptrSlots, PointerType::GetVarying(pt->GetAsNonSlice()->GetAsUniformType()), mask,
+                                   llvm::Twine(name) + "_ptr");
+        llvm::Value *offsets =
+            gather(offsetSlots, PointerType::GetVarying(AtomicType::UniformInt32), mask, llvm::Twine(name) + "_offset");
+        return MakeSlicePointer(ptrs, offsets);
+    }
     const char *funcName = nullptr;
     if (pt != nullptr) {
         funcName = g->target->is32Bit() ? builtin::__pseudo_gather32_i32 : builtin::__pseudo_gather64_i64;
@@ -3324,7 +3378,14 @@ void FunctionEmitContext::scatter(llvm::Value *value, llvm::Value *ptr, const Ty
             // we'll smear it out to be varying before making the recursive
             // scatter() call below.
             if (srcEltType->IsUniformType() && Type::IsBasicType(srcEltType)) {
-                eltValue = SmearUniform(eltValue, "to_varying");
+                const PointerType *slice = CastType<PointerType>(srcEltType);
+                if (slice != nullptr && slice->IsSlice()) {
+                    // A slice pointer is smeared part by part.
+                    eltValue = MakeSlicePointer(SmearUniform(ExtractInst(eltValue, 0), "to_varying"),
+                                                SmearUniform(ExtractInst(eltValue, 1), "to_varying"));
+                } else {
+                    eltValue = SmearUniform(eltValue, "to_varying");
+                }
                 srcEltType = srcEltType->GetAsVaryingType();
             }
 
@@ -3352,10 +3413,25 @@ void FunctionEmitContext::scatter(llvm::Value *value, llvm::Value *ptr, const Ty
     } else if (ptrType->IsSlice()) {
         // As with gather, we need to add the final slice offset finally
         // once we get to a terminal SOA array of basic types..
+        if (const PointerType *vpt = CastType<PointerType>(valueType); vpt != nullptr && vpt->IsSlice()) {
+            Error(currentPos, "Scattering a slice pointer member of an soa<> struct is not supported.");
+            return;
+        }
         ptr = ApplySliceOffset(ptr, &ptrType);
     }
 
     const PointerType *pt = CastType<PointerType>(valueType);
+    if (pt != nullptr && pt->IsSlice()) {
+        // A slice pointer in memory is a pointer and a 32-bit offset:
+        // scatter them apart.
+        llvm::Value *ptrSlots = nullptr, *offsetSlots = nullptr;
+        sliceSlots(ptr, pt, ptrType->GetBaseType()->IsVaryingType(), &ptrSlots, &offsetSlots);
+        const PointerType *nonSlice = pt->GetAsNonSlice();
+        scatter(ExtractInst(value, 0), ptrSlots, nonSlice, PointerType::GetVarying(nonSlice->GetAsUniformType()), mask);
+        scatter(ExtractInst(value, 1), offsetSlots, AtomicType::VaryingInt32,
+                PointerType::GetVarying(AtomicType::UniformInt32), mask);
+        return;
+    }
 
     // And everything should be a pointer or atomic (or enum) from here on out...
     AssertPos(currentPos,
@@ -4190,6 +4266,12 @@ llvm::Value *FunctionEmitContext::addVaryingOffsetsIfNeeded(llvm::Value *ptr, co
     }
 
     if (baseType->IsVaryingType() == false) {
+        return ptr;
+    }
+
+    // A varying slice pointer isn't stored as a vector of uniform ones; the
+    // gather or scatter of it finds the lane's parts (sliceSlots()).
+    if (const PointerType *bpt = CastType<PointerType>(baseType); bpt != nullptr && bpt->IsSlice()) {
         return ptr;
     }
 
