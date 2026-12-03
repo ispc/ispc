@@ -104,6 +104,18 @@ bool Expr::HasAmbiguousVariability(std::vector<const Expr *> &warn) const { retu
 
 ///////////////////////////////////////////////////////////////////////////
 
+/** The address space of the memory that a pointer or reference type refers
+    to: the memory of a member or element of it is in the same space. */
+static AddressSpace lAddressSpaceOf(const Type *type) {
+    if (const PointerType *pt = CastType<PointerType>(type)) {
+        return pt->GetAddressSpace();
+    }
+    if (const ReferenceType *rt = CastType<ReferenceType>(type)) {
+        return rt->GetAddressSpace();
+    }
+    return AddressSpace::ispc_default;
+}
+
 static llvm::APFloat lCreateAPFloat(double value, llvm::Type *type) {
     llvm::APFloat f(value);
     const llvm::fltSemantics &FS = type->getFltSemantics();
@@ -122,6 +134,48 @@ static Expr *lArrayToPointer(Expr *expr) {
     addr = TypeCheckAndOptimize(addr);
     Assert(addr != nullptr);
     return addr;
+}
+
+/** The type of the pointer to the first element of the array expr, of
+    &expr[0]: the element type in storage, in the address space of the array,
+    and varying when its address varies, as when each program instance
+    indexes another array. The type of expr itself has varying elements then.
+    nullptr if it can't be determined. */
+static const PointerType *lArrayDecayPointer(Expr *expr) {
+    if (expr == nullptr || CastType<ArrayType>(expr->GetTypeUnsafe()) == nullptr) {
+        return nullptr;
+    }
+    IndexExpr *first = new IndexExpr(expr, new ConstExpr(AtomicType::UniformInt32, 0, expr->pos), expr->pos);
+    return CastType<PointerType>(first->GetLValueType());
+}
+
+/** How an array converts to a pointer type. */
+enum class ArrayToPointer { Ok, Varying, AddressSpace, Incompatible };
+
+/** Whether an array whose elements have the type eltType in memory, in the
+    address space addrSpace, converts to the pointer type to: to any void
+    pointer, or to a pointer to its elements, which may add const, in its
+    address space. When addressVarying, each program instance may have
+    another array, so the pointer must be varying. *elementPointer is set to
+    the pointer to the elements that is compared with to. */
+static ArrayToPointer lArrayConvertsToPointer(const Type *eltType, AddressSpace addrSpace, bool addressVarying,
+                                              const PointerType *to, const PointerType **elementPointer) {
+    if (to->GetBaseType()->IsConstType()) {
+        eltType = eltType->GetAsConstType();
+    }
+    const PointerType *pt =
+        new PointerType(eltType, to->GetVariability(), to->IsConstType(), PointerType::NONE, addrSpace);
+    if (elementPointer != nullptr) {
+        *elementPointer = pt;
+    }
+    if (addressVarying && to->IsUniformType()) {
+        return ArrayToPointer::Varying;
+    }
+    if (PointerType::IsVoidPointer(to) || Type::Equal(to, pt)) {
+        return ArrayToPointer::Ok;
+    }
+    return Type::Equal(to, pt->GetWithAddrSpace(to->GetAddressSpace())) ? ArrayToPointer::AddressSpace
+                                                                        : ArrayToPointer::Incompatible;
 }
 
 static bool lIsAllIntZeros(Expr *expr) {
@@ -255,22 +309,34 @@ static bool lDoTypeConv(const Type *fromType, const Type *toType, Expr **expr, b
     // "float foo[10]" -> "float * uniform foo", we have what's seemingly
     // a varying to uniform conversion (but not really)
     if (fromArrayType != nullptr && toPointerType != nullptr) {
-        // can convert any array to a void pointer (both uniform and
-        // varying).
-        if (PointerType::IsVoidPointer(toPointerType)) {
+        // The lvalue of the array gives what its type doesn't: the element
+        // type in memory, the address space, and whether each program
+        // instance may have another array. Without the expression, the array
+        // is taken in the default space, as for a local or global array;
+        // overload resolution gets this pointer of an array argument itself
+        // (computeOverloadCost()).
+        const PointerType *first = (expr != nullptr) ? lArrayDecayPointer(*expr) : nullptr;
+        const PointerType *elementPointer = nullptr;
+        switch (lArrayConvertsToPointer(first != nullptr ? first->GetBaseType() : fromArrayType->GetElementType(),
+                                        first != nullptr ? first->GetAddressSpace() : AddressSpace::ispc_default,
+                                        first != nullptr && first->IsVaryingType(), toPointerType, &elementPointer)) {
+        case ArrayToPointer::Ok:
             return lTypeCastOk(expr, toType, pos);
-        }
-
-        // array to pointer to array element type
-        const Type *eltType = fromArrayType->GetElementType();
-        if (toPointerType->GetBaseType()->IsConstType()) {
-            eltType = eltType->GetAsConstType();
-        }
-
-        PointerType pt(eltType, toPointerType->GetVariability(), toPointerType->IsConstType());
-        if (Type::Equal(toPointerType, &pt)) {
-            return lTypeCastOk(expr, toType, pos);
-        } else {
+        case ArrayToPointer::Varying:
+            if (!failureOk) {
+                Error(pos, "Can't convert from type \"%s\" to type \"%s\" for %s.", first->GetString().c_str(),
+                      toType->GetString().c_str(), errorMsgBase);
+            }
+            return false;
+        case ArrayToPointer::AddressSpace:
+            if (!failureOk) {
+                Error(pos,
+                      "Can't convert between pointer types with different "
+                      "address spaces \"%s\" and \"%s\" for %s.",
+                      elementPointer->GetString().c_str(), toType->GetString().c_str(), errorMsgBase);
+            }
+            return false;
+        case ArrayToPointer::Incompatible:
             if (!failureOk) {
                 Error(pos,
                       "Can't convert from incompatible array type \"%s\" "
@@ -290,7 +356,7 @@ static bool lDoTypeConv(const Type *fromType, const Type *toType, Expr **expr, b
     }
 
     if (fromReferenceType && toReferenceType) {
-        if (Type::Equal(fromReferenceType->GetReferenceTarget(), toReferenceType->GetReferenceTarget()) &&
+        if (Type::EqualIgnoringConst(fromReferenceType->GetReferenceTarget(), toReferenceType->GetReferenceTarget()) &&
             fromReferenceType->GetAddressSpace() != toReferenceType->GetAddressSpace()) {
 
             if (!failureOk) {
@@ -303,8 +369,9 @@ static bool lDoTypeConv(const Type *fromType, const Type *toType, Expr **expr, b
         }
     }
 
-    if (fromPointerType && toPointerType) {
-        if (Type::Equal(fromPointerType->GetBaseType(), toPointerType->GetBaseType()) &&
+    // A null pointer constant converts to a pointer of any address space.
+    if (fromPointerType && toPointerType && !(expr != nullptr && llvm::dyn_cast<NullPointerExpr>(*expr) != nullptr)) {
+        if (Type::EqualIgnoringConst(fromPointerType->GetBaseType(), toPointerType->GetBaseType()) &&
             fromPointerType->GetAddressSpace() != toPointerType->GetAddressSpace()) {
 
             if (!failureOk) {
@@ -360,9 +427,13 @@ static bool lDoTypeConv(const Type *fromType, const Type *toType, Expr **expr, b
             return lTypeCastOk(expr, toType, pos);
         } else if (!Type::Equal(fromPointerType->GetBaseType(), toPointerType->GetBaseType()) &&
                    !Type::Equal(fromPointerType->GetBaseType()->GetAsConstType(), toPointerType->GetBaseType())) {
-            // for const * -> * conversion, print warning.
+            // for const * -> * conversion, print warning. A check that may
+            // fail, as overload resolution for a candidate that may not be
+            // called, stays silent; the conversion of the argument for the
+            // selected function warns.
             if (Type::EqualIgnoringConst(fromPointerType->GetBaseType(), toPointerType->GetBaseType())) {
-                if (!Type::Equal(fromPointerType->GetBaseType()->GetAsConstType(), toPointerType->GetBaseType())) {
+                if (!failureOk &&
+                    !Type::Equal(fromPointerType->GetBaseType()->GetAsConstType(), toPointerType->GetBaseType())) {
                     Warning(pos,
                             "Converting from const pointer type \"%s\" to "
                             "pointer type \"%s\" for %s discards const qualifier.",
@@ -4105,15 +4176,21 @@ Expr *SelectExpr::TypeCheck() {
         return this;
     }
 
+    // An array decays to the pointer to its first element, in the address
+    // space of the array and varying when its address varies.
     if (const ArrayType *at1 = CastType<ArrayType>(type1)) {
-        expr1 = TypeConvertExpr(expr1, PointerType::GetUniform(at1->GetBaseType()), "select");
+        const PointerType *first = lArrayDecayPointer(expr1);
+        expr1 = TypeConvertExpr(
+            expr1, first != nullptr ? first->GetAsNonSlice() : PointerType::GetUniform(at1->GetBaseType()), "select");
         if (expr1 == nullptr) {
             return nullptr;
         }
         type1 = expr1->GetType();
     }
     if (const ArrayType *at2 = CastType<ArrayType>(type2)) {
-        expr2 = TypeConvertExpr(expr2, PointerType::GetUniform(at2->GetBaseType()), "select");
+        const PointerType *first = lArrayDecayPointer(expr2);
+        expr2 = TypeConvertExpr(
+            expr2, first != nullptr ? first->GetAsNonSlice() : PointerType::GetUniform(at2->GetBaseType()), "select");
         if (expr2 == nullptr) {
             return nullptr;
         }
@@ -4429,7 +4506,8 @@ llvm::Value *FunctionCallExpr::GetLValue(FunctionEmitContext *ctx) const {
 }
 
 static bool lFullResolveOverloads(Expr *func, ExprList *args, std::vector<const Type *> *argTypes,
-                                  std::vector<bool> *argCouldBeNULL, std::vector<bool> *argIsConstant) {
+                                  std::vector<bool> *argCouldBeNULL, std::vector<bool> *argIsConstant,
+                                  std::vector<const PointerType *> *argArrayPointers) {
     for (unsigned int i = 0; i < args->exprs.size(); ++i) {
         Expr *expr = args->exprs[i];
         if (expr == nullptr) {
@@ -4440,6 +4518,9 @@ static bool lFullResolveOverloads(Expr *func, ExprList *args, std::vector<const 
             return false;
         }
         argTypes->push_back(t);
+        // The type of an array doesn't tell its address space; its lvalue
+        // does.
+        argArrayPointers->push_back(CastType<ArrayType>(t) != nullptr ? lArrayDecayPointer(expr) : nullptr);
         argCouldBeNULL->push_back(lIsAllIntZeros(expr) || llvm::dyn_cast<NullPointerExpr>(expr));
         argIsConstant->push_back(llvm::dyn_cast<ConstExpr>(expr) || llvm::dyn_cast<NullPointerExpr>(expr));
     }
@@ -4449,14 +4530,15 @@ static bool lFullResolveOverloads(Expr *func, ExprList *args, std::vector<const 
 const Type *FunctionCallExpr::GetTypeImpl() const {
     std::vector<const Type *> argTypes;
     std::vector<bool> argCouldBeNULL, argIsConstant;
+    std::vector<const PointerType *> argArrayPointers;
     if (func == nullptr || args == nullptr) {
         return nullptr;
     }
 
-    if (lFullResolveOverloads(func, args, &argTypes, &argCouldBeNULL, &argIsConstant) == true) {
+    if (lFullResolveOverloads(func, args, &argTypes, &argCouldBeNULL, &argIsConstant, &argArrayPointers) == true) {
         FunctionSymbolExpr *fse = llvm::dyn_cast<FunctionSymbolExpr>(func);
         if (fse != nullptr) {
-            fse->ResolveOverloads(args->pos, argTypes, &argCouldBeNULL, &argIsConstant);
+            fse->ResolveOverloads(args->pos, argTypes, &argCouldBeNULL, &argIsConstant, &argArrayPointers);
         }
     }
     const Type *type = lGetFunctionType(func);
@@ -4531,8 +4613,9 @@ Expr *FunctionCallExpr::TypeCheck() {
 
     std::vector<const Type *> argTypes;
     std::vector<bool> argCouldBeNULL, argIsConstant;
+    std::vector<const PointerType *> argArrayPointers;
 
-    if (lFullResolveOverloads(func, args, &argTypes, &argCouldBeNULL, &argIsConstant) == false) {
+    if (lFullResolveOverloads(func, args, &argTypes, &argCouldBeNULL, &argIsConstant, &argArrayPointers) == false) {
         return nullptr;
     }
 
@@ -4540,7 +4623,7 @@ Expr *FunctionCallExpr::TypeCheck() {
     const FunctionType *funcType = nullptr;
     if (fse != nullptr) {
         // Regular function call
-        if (fse->ResolveOverloads(args->pos, argTypes, &argCouldBeNULL, &argIsConstant) == false) {
+        if (fse->ResolveOverloads(args->pos, argTypes, &argCouldBeNULL, &argIsConstant, &argArrayPointers) == false) {
             return nullptr;
         }
 
@@ -4611,9 +4694,12 @@ Expr *FunctionCallExpr::TypeCheck() {
         // parameter types..
         for (int i = 0; i < (int)argTypes.size(); ++i) {
             if (i < funcType->GetNumParameters()) {
-                // make sure it can type convert
+                // make sure it can type convert; the argument itself is
+                // converted, so that a reference binds to the memory of its
+                // lvalue, in its address space
                 const Type *paramType = funcType->GetParameterType(i);
-                if (CanConvertTypes(argTypes[i], paramType) == false &&
+                Expr *arg = args->exprs[i];
+                if (lDoTypeConv(argTypes[i], paramType, &arg, true, nullptr, arg->pos) == false &&
                     !(argCouldBeNULL[i] == true && CastType<PointerType>(paramType) != nullptr)) {
                     Error(args->exprs[i]->pos,
                           "Can't convert argument of "
@@ -5394,6 +5480,10 @@ llvm::Value *IndexExpr::GetLValue(FunctionEmitContext *ctx) const {
     if (CastType<ArrayType>(baseExprType) || CastType<VectorType>(baseExprType)) {
         basePtr = baseExpr->GetLValue(ctx);
         basePtrType = CastType<PointerType>(baseExpr->GetLValueType());
+        // An array through a reference, as GetLValueType() regularizes it.
+        if (const ReferenceType *rt = CastType<ReferenceType>(baseExpr->GetLValueType())) {
+            basePtrType = PointerType::GetUniform(rt->GetReferenceTarget())->GetWithAddrSpace(rt->GetAddressSpace());
+        }
         if (baseExpr->GetLValueType()) {
             AssertPos(pos, basePtrType != nullptr);
         }
@@ -5444,11 +5534,17 @@ const Type *IndexExpr::GetLValueType() const {
     }
 
     // regularize to a PointerType
-    if (CastType<ReferenceType>(baseExprLValueType) != nullptr) {
+    if (const ReferenceType *rt = CastType<ReferenceType>(baseExprLValueType)) {
         const Type *refTarget = baseExprLValueType->GetReferenceTarget();
-        baseExprLValueType = PointerType::GetUniform(refTarget);
+        baseExprLValueType = PointerType::GetUniform(refTarget)->GetWithAddrSpace(rt->GetAddressSpace());
     }
     AssertPos(pos, CastType<PointerType>(baseExprLValueType) != nullptr);
+    // The element is in the address space of the pointer or the memory that
+    // is indexed.
+    const PointerType *spacePointer = CastType<PointerType>(baseExprType) != nullptr
+                                          ? CastType<PointerType>(baseExprType)
+                                          : CastType<PointerType>(baseExprLValueType);
+    const AddressSpace addrSpace = spacePointer->GetAddressSpace();
 
     // Find the type of thing that we're indexing into
     const Type *elementType = nullptr;
@@ -5478,9 +5574,9 @@ const Type *IndexExpr::GetLValueType() const {
     // The return type is uniform iff. the base is a uniform pointer / a
     // collection of uniform typed elements and the index is uniform.
     if (baseVarying == false && indexType->IsUniformType()) {
-        lvalueType = PointerType::GetUniform(elementType);
+        lvalueType = PointerType::GetUniform(elementType)->GetWithAddrSpace(addrSpace);
     } else {
-        lvalueType = PointerType::GetVarying(elementType);
+        lvalueType = PointerType::GetVarying(elementType)->GetWithAddrSpace(addrSpace);
     }
 
     // Finally, if we're indexing into an SOA type, then the resulting
@@ -5759,6 +5855,7 @@ const Type *StructMemberExpr::GetLValueType() const {
     const PointerType *ptrType = (exprLValueType->IsUniformType() || CastType<ReferenceType>(exprLValueType) != nullptr)
                                      ? PointerType::GetUniform(getElementType())
                                      : PointerType::GetVarying(getElementType());
+    ptrType = ptrType->GetWithAddrSpace(lAddressSpaceOf(exprLValueType));
 
     // If struct pointer is a slice pointer, the resulting member pointer
     // needs to be a frozen slice pointer--i.e. any further indexing with
@@ -5943,10 +6040,11 @@ const Type *VectorMemberExpr::GetLValueType() const {
         // but a pointer to a float, etc.
         const Type *elementType = vt->GetElementType();
         if (CastType<ReferenceType>(exprLValueType) != nullptr) {
-            lvalueType = new ReferenceType(elementType);
+            lvalueType = new ReferenceType(elementType, lAddressSpaceOf(exprLValueType));
         } else {
             const PointerType *ptrType = exprLValueType->IsUniformType() ? PointerType::GetUniform(elementType)
                                                                          : PointerType::GetVarying(elementType);
+            ptrType = ptrType->GetWithAddrSpace(lAddressSpaceOf(exprLValueType));
             // FIXME: replicated logic with structmemberexpr....
             if (CastType<PointerType>(exprLValueType) && CastType<PointerType>(exprLValueType)->IsSlice()) {
                 ptrType = ptrType->GetAsFrozenSlice();
@@ -7113,7 +7211,8 @@ llvm::Value *ConstSymbolExpr::GetLValue(FunctionEmitContext *ctx) const {
 
 const Type *ConstSymbolExpr::GetLValueType() const {
     if (CastType<ReferenceType>(symbol->type) != nullptr) {
-        return PointerType::GetUniform(symbol->type->GetReferenceTarget());
+        return PointerType::GetUniform(symbol->type->GetReferenceTarget())
+            ->GetWithAddrSpace(lAddressSpaceOf(symbol->type));
     } else {
         return PointerType::GetUniform(symbol->type);
     }
@@ -7934,13 +8033,36 @@ llvm::Value *TypeCastExpr::GetValue(FunctionEmitContext *ctx) const {
             }
 
             if (fromType->IsUniformType() && toType->IsUniformType()) {
-                // bitcast to the actual pointer type
+                if (value->getType() == toType->LLVMType(g->ctx)) {
+                    return value;
+                }
+                if (toPointerType->IsSlice()) {
+                    // The pointer of the slice changes its address space;
+                    // the offset stays.
+                    llvm::Value *ptr = ctx->ExtractInst(value, 0);
+                    llvm::Value *offset = ctx->ExtractInst(value, 1);
+                    ptr = ctx->IntToPtrInst(ptr, toPointerType->GetAsNonSlice()->LLVMType(g->ctx));
+                    return ctx->MakeSlicePointer(ptr, offset);
+                }
+                // A pointer may change its address space; otherwise bitcast
+                // to the actual pointer type.
+                if (value->getType()->isPointerTy()) {
+                    return ctx->IntToPtrInst(value, toType->LLVMType(g->ctx));
+                }
                 return ctx->BitCastInst(value, toType->LLVMType(g->ctx));
             } else if (fromType->IsVaryingType() && toType->IsVaryingType()) {
                 // Both are vectors of pointers; only the address space may
                 // differ.
-                if (toPointerType->IsSlice() || value->getType() == toType->LLVMType(g->ctx)) {
+                if (value->getType() == toType->LLVMType(g->ctx)) {
                     return value;
+                }
+                if (toPointerType->IsSlice()) {
+                    // The pointers of the slice change their address space;
+                    // the offsets stay.
+                    llvm::Value *ptr = ctx->ExtractInst(value, 0);
+                    llvm::Value *offset = ctx->ExtractInst(value, 1);
+                    ptr = ctx->IntToPtrInst(ptr, toPointerType->GetAsNonSlice()->LLVMType(g->ctx));
+                    return ctx->MakeSlicePointer(ptr, offset);
                 }
                 return ctx->IntToPtrInst(value, toType->LLVMType(g->ctx));
             } else {
@@ -7952,6 +8074,8 @@ llvm::Value *TypeCastExpr::GetValue(FunctionEmitContext *ctx) const {
                     // already been converted to a uniform slice pointer above.
                     llvm::Value *ptr = ctx->ExtractInst(value, 0);
                     llvm::Value *offset = ctx->ExtractInst(value, 1);
+                    // In the address space of the varying pointer.
+                    ptr = ctx->IntToPtrInst(ptr, toPointerType->GetAsNonSlice()->GetAsUniformType()->LLVMType(g->ctx));
                     ptr = ctx->SmearUniform(ptr);
                     offset = ctx->SmearUniform(offset);
                     return ctx->MakeSlicePointer(ptr, offset);
@@ -7959,6 +8083,8 @@ llvm::Value *TypeCastExpr::GetValue(FunctionEmitContext *ctx) const {
                     // Otherwise we smear the pointer out to a vector of
                     // pointers.
                     AssertPos(pos, !fromPointerType->IsSlice());
+                    // In the address space of the varying pointer.
+                    value = ctx->IntToPtrInst(value, toPointerType->GetAsUniformType()->LLVMType(g->ctx));
                     return ctx->SmearUniform(value);
                 }
             }
@@ -8035,8 +8161,15 @@ llvm::Value *TypeCastExpr::GetValue(FunctionEmitContext *ctx) const {
         const Type *arrayType = arrayAsPtr->GetType();
         Assert(arrayType);
         if (Type::EqualIgnoringConst(arrayType, toPointerType) == false) {
+            // The cast may change the variability and, explicitly, the
+            // address space of the pointer.
+            const PointerType *arrayPtrType = CastType<PointerType>(arrayType);
+            const PointerType *inSpace =
+                arrayPtrType != nullptr ? arrayPtrType->GetWithAddrSpace(toPointerType->GetAddressSpace()) : nullptr;
             AssertPos(pos, PointerType::IsVoidPointer(toPointerType) ||
-                               Type::EqualIgnoringConst(arrayType->GetAsVaryingType(), toPointerType) == true);
+                               (inSpace != nullptr &&
+                                (Type::EqualIgnoringConst(inSpace, toPointerType) ||
+                                 Type::EqualIgnoringConst(inSpace->GetAsVaryingType(), toPointerType))));
             arrayAsPtr = new TypeCastExpr(toPointerType, arrayAsPtr, pos);
             arrayAsPtr = ::TypeCheckAndOptimize(arrayAsPtr);
             AssertPos(pos, arrayAsPtr != nullptr);
@@ -8340,6 +8473,18 @@ Expr *TypeCastExpr::TypeCheck() {
         return this;
     }
 
+    // An array decays to a pointer to its first element, in the address
+    // space of the array; an explicit cast may also change the space.
+    if (CastType<ArrayType>(fromType) != nullptr && toPtr != nullptr) {
+        AddressSpace arraySpace = lAddressSpaceOf(expr->GetLValueType());
+        if (arraySpace != toPtr->GetAddressSpace()) {
+            Expr *e = expr;
+            if (lDoTypeConv(fromType, toPtr->GetWithAddrSpace(arraySpace), &e, true, nullptr, pos)) {
+                return this;
+            }
+        }
+    }
+
     const ReferenceType *fromRef = CastType<ReferenceType>(fromType);
     const ReferenceType *toRef = CastType<ReferenceType>(toType);
     if (fromRef != nullptr && toRef != nullptr) {
@@ -8541,6 +8686,17 @@ static llvm::Constant *lSmearConstant(llvm::Constant *c, const Type *constType) 
     }
 }
 
+/** The pointer constant c in the address space of the elements of the vector
+    type, before it is smeared to it. */
+static llvm::Constant *lInAddressSpaceOf(llvm::Constant *c, llvm::Type *vectorType) {
+    llvm::Type *elementType = vectorType != nullptr && vectorType->isVectorTy() ? vectorType->getScalarType() : nullptr;
+    if (c == nullptr || elementType == nullptr || !c->getType()->isPointerTy() || !elementType->isPointerTy() ||
+        c->getType() == elementType) {
+        return c;
+    }
+    return llvm::ConstantExpr::getAddrSpaceCast(c, elementType);
+}
+
 static llvm::Constant *lConvertPointerConstant(llvm::Constant *c, const Type *constType) {
     if (c == nullptr || constType->IsUniformType()) {
         return c;
@@ -8548,9 +8704,9 @@ static llvm::Constant *lConvertPointerConstant(llvm::Constant *c, const Type *co
 
     const PointerType *pt = CastType<PointerType>(constType);
     if (pt != nullptr && pt->IsSlice()) {
-        // A uniform slice pointer is a { pointer, offset } struct: convert
-        // the pointer to an int and smear the pointer and the offset
-        // separately.
+        // A uniform slice pointer is a { pointer, offset } struct: bring the
+        // pointer to the address space of the varying one and smear the
+        // pointer and the offset separately.
         if (!c->getType()->isStructTy()) {
             return nullptr;
         }
@@ -8559,13 +8715,14 @@ static llvm::Constant *lConvertPointerConstant(llvm::Constant *c, const Type *co
             Assert(m->errorCount > 0);
             return nullptr;
         }
-        llvm::Constant *ptr = lSmearConstant(c->getAggregateElement(0u), constType);
+        llvm::Constant *ptr =
+            lSmearConstant(lInAddressSpaceOf(c->getAggregateElement(0u), st->getElementType(0)), constType);
         llvm::Constant *offset = lSmearConstant(c->getAggregateElement(1u), constType);
         return llvm::ConstantStruct::get(st, {ptr, offset});
     }
 
     // Smear the pointer to a vector or array of pointers
-    return lSmearConstant(c, constType);
+    return lSmearConstant(lInAddressSpaceOf(c, constType->LLVMType(g->ctx)), constType);
 }
 
 std::pair<llvm::Constant *, bool> TypeCastExpr::GetConstant(const Type *constType) const {
@@ -8661,7 +8818,8 @@ const Type *ReferenceExpr::GetTypeImpl() const {
         return AtomicType::Dependent;
     }
 
-    return new ReferenceType(type);
+    // The reference is to the memory of the lvalue, in its address space.
+    return new ReferenceType(type, lAddressSpaceOf(expr->GetLValueType()));
 }
 
 const Type *ReferenceExpr::GetLValueType() const {
@@ -8674,7 +8832,7 @@ const Type *ReferenceExpr::GetLValueType() const {
         return nullptr;
     }
 
-    return PointerType::GetUniform(type);
+    return PointerType::GetUniform(type)->GetWithAddrSpace(lAddressSpaceOf(expr->GetLValueType()));
 }
 
 Expr *ReferenceExpr::Optimize() {
@@ -8973,7 +9131,7 @@ const Type *AddressOfExpr::GetTypeImpl() const {
     }
 
     if (CastType<ReferenceType>(exprType) != nullptr) {
-        return PointerType::GetUniform(exprType->GetReferenceTarget());
+        return PointerType::GetUniform(exprType->GetReferenceTarget())->GetWithAddrSpace(lAddressSpaceOf(exprType));
     }
 
     const Type *t = expr->GetLValueType();
@@ -9366,7 +9524,8 @@ const Type *SymbolExpr::GetLValueType() const {
     }
 
     if (CastType<ReferenceType>(symbol->type) != nullptr) {
-        return PointerType::GetUniform(symbol->type->GetReferenceTarget());
+        return PointerType::GetUniform(symbol->type->GetReferenceTarget())
+            ->GetWithAddrSpace(lAddressSpaceOf(symbol->type));
     } else {
         return PointerType::GetUniform(symbol->type);
     }
@@ -10056,7 +10215,8 @@ static bool lArgIsPointerType(const Type *type) {
  */
 int FunctionSymbolExpr::computeOverloadCost(const FunctionType *ftype, const std::vector<const Type *> &argTypes,
                                             const std::vector<bool> *argCouldBeNULL,
-                                            const std::vector<bool> *argIsConstant, int *cost) {
+                                            const std::vector<bool> *argIsConstant,
+                                            const std::vector<const PointerType *> *argArrayPointers, int *cost) {
     int costSum = 0;
 
     // In computing the cost function, we only worry about the actual
@@ -10073,6 +10233,16 @@ int FunctionSymbolExpr::computeOverloadCost(const FunctionType *ftype, const std
 
         const Type *fargType = ftype->GetParameterType(i);
         const Type *callType = argTypes[i];
+        // The pointer to the first element of an array argument, from its
+        // lvalue or from the reference to it.
+        const PointerType *arrayPtr = argArrayPointers != nullptr ? (*argArrayPointers)[i] : nullptr;
+        if (const ReferenceType *rt = CastType<ReferenceType>(callType);
+            rt != nullptr && CastType<ArrayType>(rt->GetReferenceTarget()) != nullptr) {
+            arrayPtr = PointerType::GetUniform(CastType<ArrayType>(rt->GetReferenceTarget())->GetElementType())
+                           ->GetWithAddrSpace(rt->GetAddressSpace());
+        }
+        AddressSpace arraySpace = arrayPtr != nullptr ? arrayPtr->GetAddressSpace() : AddressSpace::ispc_default;
+        bool arrayIsVarying = arrayPtr != nullptr && arrayPtr->IsVaryingType();
 
         if (Type::Equal(callType, fargType)) {
             // Perfect match: no cost
@@ -10102,6 +10272,12 @@ int FunctionSymbolExpr::computeOverloadCost(const FunctionType *ftype, const std
                     // but it is worse than (vf -> vfr) or (cvf -> cvfr)
                     // Step "3" from documentation
                     cost[i] += 2 * costScale;
+                }
+                // An array binds only to a reference in its address space, and
+                // not when each program instance may have another array.
+                if (CastType<ArrayType>(callType) != nullptr &&
+                    (CastType<ReferenceType>(fargType)->GetAddressSpace() != arraySpace || arrayIsVarying)) {
+                    return -1;
                 }
                 if (!Type::Equal(callType->GetReferenceTarget()->GetAsNonConstType(),
                                  fargType->GetReferenceTarget()->GetAsNonConstType())) {
@@ -10160,7 +10336,19 @@ int FunctionSymbolExpr::computeOverloadCost(const FunctionType *ftype, const std
                 // Step "10" from documentation
                 cost[i] += 128 * costScale;
             }
-            if (CanConvertTypes(callTypeNC, fargTypeNC)) {
+            // An array converts with the facts of the pointer to its first
+            // element, with its elements taken without const, as callTypeNC
+            // takes the array.
+            bool converts = false;
+            if (arrayPtr != nullptr && CastType<PointerType>(fargTypeNC) != nullptr &&
+                CastType<ArrayType>(callTypeNC) != nullptr) {
+                converts = lArrayConvertsToPointer(arrayPtr->GetBaseType()->GetAsNonConstType(),
+                                                   arrayPtr->GetAddressSpace(), arrayPtr->IsVaryingType(),
+                                                   CastType<PointerType>(fargTypeNC), nullptr) == ArrayToPointer::Ok;
+            } else {
+                converts = CanConvertTypes(callTypeNC, fargTypeNC);
+            }
+            if (converts) {
                 // two cases: the worst is 128 + 64: uf -> vi and
                 // the only 64: (64 < 128) uf -> ui worse than uf -> vd
                 // Step "8" from documentation
@@ -10191,7 +10379,8 @@ static bool lReportErrorUnableToFindOverload(std::vector<Symbol *> &candidates,
 int FunctionSymbolExpr::FindBestMatchCost(const std::vector<Symbol *> &actualCandidates,
                                           const std::vector<const Type *> &argTypes,
                                           const std::vector<bool> *argCouldBeNULL,
-                                          const std::vector<bool> *argIsConstant, SourcePos pos,
+                                          const std::vector<bool> *argIsConstant,
+                                          const std::vector<const PointerType *> *argArrayPointers, SourcePos pos,
                                           const std::string &name, std::vector<Symbol *> &matches) {
     int bestMatchCost = 1 << 30;
     std::vector<int> candidateCosts;
@@ -10206,7 +10395,8 @@ int FunctionSymbolExpr::FindBestMatchCost(const std::vector<Symbol *> &actualCan
         const FunctionType *ft = CastType<FunctionType>(actualCandidates[i]->type);
         AssertPos(pos, ft != nullptr);
         int *cost = new int[argTypes.size()];
-        candidateCosts.push_back(computeOverloadCost(ft, argTypes, argCouldBeNULL, argIsConstant, cost));
+        candidateCosts.push_back(
+            computeOverloadCost(ft, argTypes, argCouldBeNULL, argIsConstant, argArrayPointers, cost));
         candidateExpandCosts.push_back(cost);
     }
 
@@ -10257,7 +10447,8 @@ int FunctionSymbolExpr::FindBestMatchCost(const std::vector<Symbol *> &actualCan
 
 bool FunctionSymbolExpr::ResolveOverloads(SourcePos argPos, const std::vector<const Type *> &argTypes,
                                           const std::vector<bool> *argCouldBeNULL,
-                                          const std::vector<bool> *argIsConstant) {
+                                          const std::vector<bool> *argIsConstant,
+                                          const std::vector<const PointerType *> *argArrayPointers) {
     // Note: this name may be different from "name" only for intrinsics and this is
     // probably also wrong.
     // const char *funName = candidateFunctions.front()->name.c_str();
@@ -10312,10 +10503,10 @@ bool FunctionSymbolExpr::ResolveOverloads(SourcePos argPos, const std::vector<co
     }
 
     // Calculate best match costs for functions and function templates separately
-    int bestFuncMatchCost =
-        FindBestMatchCost(funcCandidates, argTypes, argCouldBeNULL, argIsConstant, pos, name, funcMatches);
-    int bestTemplateMatchCost =
-        FindBestMatchCost(templateCandidates, argTypes, argCouldBeNULL, argIsConstant, pos, name, templateMatches);
+    int bestFuncMatchCost = FindBestMatchCost(funcCandidates, argTypes, argCouldBeNULL, argIsConstant, argArrayPointers,
+                                              pos, name, funcMatches);
+    int bestTemplateMatchCost = FindBestMatchCost(templateCandidates, argTypes, argCouldBeNULL, argIsConstant,
+                                                  argArrayPointers, pos, name, templateMatches);
 
     std::vector<Symbol *> combinedCandidates = std::move(funcCandidates);
     combinedCandidates.insert(combinedCandidates.end(), templateCandidates.begin(), templateCandidates.end());

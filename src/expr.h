@@ -839,19 +839,23 @@ class FunctionSymbolExpr : public Expr {
         corresponding argument is a compile-time constant value.  Both of
         these parameters may be nullptr (for cases where overload resolution
         is being done just given type information without the parameter
-        argument expressions being available.  This function returns true
-        on success.
+        argument expressions being available.  If argArrayPointers is
+        non-nullptr, each element gives the pointer to the first element of
+        an array argument, with the address space and variability that its
+        type doesn't tell, and nullptr for other arguments.  This function
+        returns true on success.
      */
     bool ResolveOverloads(SourcePos argPos, const std::vector<const Type *> &argTypes,
                           const std::vector<bool> *argCouldBeNULL = nullptr,
-                          const std::vector<bool> *argIsConstant = nullptr);
+                          const std::vector<bool> *argIsConstant = nullptr,
+                          const std::vector<const PointerType *> *argArrayPointers = nullptr);
 
   private:
     std::vector<Symbol *> getCandidateFunctions(int argCount) const;
     std::vector<Symbol *> getCandidateTemplateFunctions(const std::vector<const Type *> &argTypes) const;
     static int computeOverloadCost(const FunctionType *ftype, const std::vector<const Type *> &argTypes,
                                    const std::vector<bool> *argCouldBeNULL, const std::vector<bool> *argIsConstant,
-                                   int *cost);
+                                   const std::vector<const PointerType *> *argArrayPointers, int *cost);
     /**Determines the best match cost for function or template candidates.
       Evaluates a list of candidate functions or template functions
       against the provided argument types and computes the cost of calling each candidate.
@@ -861,7 +865,8 @@ class FunctionSymbolExpr : public Expr {
     */
     static int FindBestMatchCost(const std::vector<Symbol *> &candidates, const std::vector<const Type *> &argTypes,
                                  const std::vector<bool> *argCouldBeNULL, const std::vector<bool> *argIsConstant,
-                                 SourcePos pos, const std::string &name, std::vector<Symbol *> &matches);
+                                 const std::vector<const PointerType *> *argArrayPointers, SourcePos pos,
+                                 const std::string &name, std::vector<Symbol *> &matches);
     /** This function applies "normalization" to the template arguments, specifically
         adjusting their variability to ensure consistency with the expected types.
 
