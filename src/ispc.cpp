@@ -221,6 +221,8 @@ static ISPCTarget lGetARMSystemISA() {
 #if defined(ISPC_HOST_IS_X86)
 static bool lHostRunsISA(Target::ISA isa);
 static Target::ISA lGetBaseISA(Target::ISA isa);
+#else
+static std::vector<std::string> lGetHostLackedISAFeatures(Target::ISA isa);
 #endif
 
 static ISPCTarget lGetSystemISA() {
@@ -230,6 +232,13 @@ static ISPCTarget lGetSystemISA() {
 #if defined(ISPC_HOST_IS_ARM) || defined(ISPC_HOST_IS_AARCH64)
     return lGetARMSystemISA();
 #elif defined(ISPC_HOST_IS_RISCV)
+#if defined(ISPC_RISCV_ENABLED)
+    // The vector extension is optional, and without it the host runs the
+    // generic targets.
+    if (!lGetHostLackedISAFeatures(Target::RV64GCV).empty()) {
+        return ISPCTarget::generic_i32x4;
+    }
+#endif
     return ISPCTarget::rvv_x4;
 #elif defined(ISPC_HOST_IS_PPC64LE)
     return ISPCTarget::vsx_i32x4;
@@ -315,14 +324,16 @@ static std::string lGetHostMissingFeatures(const llvm::StringSet<> &enabled) {
     std::sort(missing.begin(), missing.end());
     return llvm::join(missing, ",");
 }
+#endif
 
-// Adds the CPU features that code of the x86 ISA uses without a fallback: the
+// Adds the CPU features that code of the ISA uses without a fallback: the
 // instruction sets of the ISA and of the ISAs it extends, by which
-// dispatch::get_x86_isa() selects it, BMI2, which the AVX2 and AVX-512
+// dispatch::get_x86_isa() selects an x86 ISA, BMI2, which the AVX2 and AVX-512
 // builtins use (LLVM before 23 cannot lower PDEP and PEXT without it), and
 // AVX512VBMI, which the Ice Lake builtins use. The other features of the CPU
-// model of the ISA are optional, as the target disables the ones the host
-// lacks, e.g. POPCNT, FMA, F16C and RDRAND (which have fallbacks) and APX.
+// model of an x86 ISA are optional, as the target disables the ones the host
+// lacks, e.g. POPCNT, FMA, F16C and RDRAND (which have fallbacks) and APX. RVV
+// needs V.
 static void lAddISAFeatures(Target::ISA isa, std::vector<llvm::StringRef> &features) {
 #if ISPC_LLVM_VERSION >= ISPC_LLVM_22_0
     const char *avx10_2 = "avx10.2";
@@ -380,11 +391,33 @@ static void lAddISAFeatures(Target::ISA isa, std::vector<llvm::StringRef> &featu
         lAddISAFeatures(Target::NVL_AVX10_2, features);
         features.insert(features.end(), {"amx-complex"});
         break;
+#ifdef ISPC_RISCV_ENABLED
+    case Target::RV64GCV:
+        features.insert(features.end(), {"v"});
+        break;
+#endif
     default:
         break;
     }
 }
 
+// The features that code of the ISA uses without a fallback and that are not
+// available, sorted by name.
+static std::vector<std::string> lGetMissingISAFeatures(Target::ISA isa, const llvm::StringSet<> &available) {
+    std::vector<llvm::StringRef> required;
+    lAddISAFeatures(isa, required);
+    std::vector<std::string> missing;
+    for (llvm::StringRef feature : required) {
+        if (!available.contains(feature)) {
+            missing.push_back(feature.str());
+        }
+    }
+    std::sort(missing.begin(), missing.end());
+    missing.erase(std::unique(missing.begin(), missing.end()), missing.end());
+    return missing;
+}
+
+#if defined(ISPC_HOST_IS_X86)
 // The ISA that the x86 ISA extends, or the ISA itself for SSE2 and the ISAs
 // that are not x86.
 static Target::ISA lGetBaseISA(Target::ISA isa) {
@@ -415,22 +448,58 @@ static Target::ISA lGetBaseISA(Target::ISA isa) {
     }
 }
 
-// The features that code of the x86 ISA uses without a fallback and that are
-// not available, sorted by name.
-static std::vector<std::string> lGetMissingISAFeatures(Target::ISA isa, const llvm::StringSet<> &available) {
+// The features of a mocked host: those of its ISA.
+static llvm::StringSet<> lGetMockHostFeatures() {
+    std::vector<llvm::StringRef> features;
+    lAddISAFeatures(Target::TargetToISA(g->mockHostTarget), features);
+    llvm::StringSet<> available;
+    for (llvm::StringRef feature : features) {
+        available.insert(feature);
+    }
+    return available;
+}
+#else
+// The features that code of the ISA uses without a fallback and that the host
+// does not have, sorted by name. Features that LLVM cannot detect on the host
+// are taken as available.
+static std::vector<std::string> lGetHostLackedISAFeatures(Target::ISA isa) {
     std::vector<llvm::StringRef> required;
     lAddISAFeatures(isa, required);
-    std::vector<std::string> missing;
+    auto hostFeatures = llvm::sys::getHostCPUFeatures();
+    llvm::StringSet<> available;
     for (llvm::StringRef feature : required) {
-        if (!available.contains(feature)) {
-            missing.push_back(feature.str());
+        auto it = hostFeatures.find(feature);
+        if (it == hostFeatures.end() || it->second) {
+            available.insert(feature);
         }
     }
-    std::sort(missing.begin(), missing.end());
-    missing.erase(std::unique(missing.begin(), missing.end()), missing.end());
-    return missing;
+    return lGetMissingISAFeatures(isa, available);
 }
 #endif
+
+// The features of the host as a "+feature,-feature" list, as ORC's
+// JITTargetMachineBuilder::detectHost() gets them.
+static std::string lGetHostFeatureString() {
+    std::vector<std::string> features;
+    for (const auto &feature : llvm::sys::getHostCPUFeatures()) {
+        features.push_back((feature.getValue() ? "+" : "-") + feature.getKey().str());
+    }
+    std::sort(features.begin(), features.end());
+    return llvm::join(features, ",");
+}
+
+// Whether code for the target triple can run in a process of the host triple.
+// ARM and Thumb code interwork, so they are compatible if their byte order
+// matches. The OS must match, as the builtins are selected for it: Android is
+// a Linux environment of its own, and macOS has two OS names (darwin, macosx).
+static bool lIsJitCompatibleTriple(const llvm::Triple &target, const llvm::Triple &host) {
+    bool archOK = target.getArch() == host.getArch();
+    if ((target.isARM() || target.isThumb()) && (host.isARM() || host.isThumb())) {
+        archOK = target.isLittleEndian() == host.isLittleEndian();
+    }
+    bool osOK = target.getOS() == host.getOS() || (target.isMacOSX() && host.isMacOSX());
+    return archOK && osOK && target.isAndroid() == host.isAndroid();
+}
 
 // The features that the backend enables for the CPU and the feature string,
 // including the implied ones, e.g. AVX-512 for AVX10.2.
@@ -1152,12 +1221,12 @@ DeviceType lGetARMDeviceType(Arch arch) {
 #endif
 
 Target::Target(Arch arch, const char *cpu, ISPCTarget ispc_target, PICLevel picLevel, MCModel code_model,
-               bool printTarget)
-    : m_target(nullptr), m_targetMachine(nullptr), m_dataLayout(nullptr), m_valid(false), m_ispc_target(ispc_target),
-      m_isa(SSE2), m_arch(Arch::none), m_is32Bit(true), m_cpu(""), m_attributes(""), m_tf_attributes(nullptr),
-      m_nativeVectorWidth(-1), m_nativeVectorAlignment(-1), m_dataTypeWidth(-1), m_vectorWidth(-1),
-      m_picLevel(picLevel), m_codeModel(code_model), m_maskingIsFree(false), m_maskBitCount(-1), m_capabilities(),
-      m_hasGather(false), m_hasScatter(false), m_disabledAPX(g->opt.disableAPX), m_warnings(0) {
+               bool printTarget, const JitHost *jitHost)
+    : m_target(nullptr), m_targetMachine(nullptr), m_forJit(jitHost != nullptr), m_dataLayout(nullptr), m_valid(false),
+      m_ispc_target(ispc_target), m_isa(SSE2), m_arch(Arch::none), m_is32Bit(true), m_cpu(""), m_attributes(""),
+      m_tf_attributes(nullptr), m_nativeVectorWidth(-1), m_nativeVectorAlignment(-1), m_dataTypeWidth(-1),
+      m_vectorWidth(-1), m_picLevel(picLevel), m_codeModel(code_model), m_maskingIsFree(false), m_maskBitCount(-1),
+      m_capabilities(), m_hasGather(false), m_hasScatter(false), m_disabledAPX(g->opt.disableAPX), m_warnings(0) {
     // Set Fp64Support to true by default
     setCapability(TargetCapability::Fp64Support, true);
     DeviceType CPUID = CPU_None, CPUfromISA = CPU_None;
@@ -1165,6 +1234,9 @@ Target::Target(Arch arch, const char *cpu, ISPCTarget ispc_target, PICLevel picL
     std::string featuresString;
     // Whether the target is detected from the host system.
     bool hostRequested = m_ispc_target == ISPCTarget::host || (m_ispc_target == ISPCTarget::none && !cpu);
+    // Whether the code runs on this host: the target is detected from it, or
+    // the JIT runs the code in this process.
+    bool runsOnHost = hostRequested || m_forJit;
 
     if (cpu) {
         CPUID = a.GetTypeFromName(cpu);
@@ -1333,16 +1405,22 @@ Target::Target(Arch arch, const char *cpu, ISPCTarget ispc_target, PICLevel picL
     }
 
 #if defined(ISPC_HOST_IS_X86)
-    // Disable APX for the host target if the OS does not support it.
-    if (hostRequested && ISPCTargetIsApxCapable(m_ispc_target) && !lHostOSHasAPX()) {
+    // Disable APX for code that runs on the host if the OS does not support it.
+    if (runsOnHost && ISPCTargetIsApxCapable(m_ispc_target) && !lHostOSHasAPX()) {
         m_disabledAPX |= Opt::APX_all;
     }
 #else
-    (void)hostRequested;
+    (void)runsOnHost;
 #endif
 
     if (arch == Arch::none) {
         arch = lGetArchFromTarget(m_ispc_target);
+#if defined(ISPC_HOST_IS_RISCV)
+        // A generic target detected from the host is for the host.
+        if (hostRequested && ISPCTargetIsGeneric(m_ispc_target)) {
+            arch = Arch::riscv64;
+        }
+#endif
     }
 
     bool error = false;
@@ -2531,8 +2609,15 @@ Target::Target(Arch arch, const char *cpu, ISPCTarget ispc_target, PICLevel picL
     this->m_cpu = cpu;
 
     if (!error) {
-        // Create TargetMachine
-        llvm::Triple triple = GetTriple();
+        // Create TargetMachine. Code for the JIT runs in this process, so it
+        // is generated for the process triple.
+        llvm::Triple requestedTriple = getRequestedTriple();
+        llvm::Triple triple = m_forJit ? jitHost->triple : requestedTriple;
+        if (m_forJit && !lIsJitCompatibleTriple(requestedTriple, triple)) {
+            Error(SourcePos(), "JIT compilation for \"%s\" is not supported on host \"%s\".",
+                  requestedTriple.str().c_str(), triple.str().c_str());
+            return;
+        }
 
         // The last validity check to ensure that supported for this target was enabled in the build.
         if (!g->disableTargetValidation && !g->target_registry->isSupported(m_ispc_target, g->target_os, arch)) {
@@ -2544,23 +2629,30 @@ Target::Target(Arch arch, const char *cpu, ISPCTarget ispc_target, PICLevel picL
             return;
         }
 
+        // The JIT's relocation and code models and base TargetOptions (e.g.
+        // emulated TLS) suit the memory it allocates for the code.
         std::optional<llvm::Reloc::Model> relocModel;
         std::optional<llvm::CodeModel::Model> mcModel;
-
-        if (m_picLevel == PICLevel::SmallPIC || m_picLevel == PICLevel::BigPIC) {
-            relocModel = llvm::Reloc::PIC_;
-        }
-        switch (m_codeModel) {
-        case MCModel::Small:
-            mcModel = llvm::CodeModel::Small;
-            break;
-        case MCModel::Large:
-            mcModel = llvm::CodeModel::Large;
-            break;
-        case ispc::MCModel::Default:
-            break;
-        }
         llvm::TargetOptions options;
+        if (m_forJit) {
+            relocModel = jitHost->relocModel;
+            mcModel = jitHost->codeModel;
+            options = jitHost->options;
+        } else {
+            if (m_picLevel == PICLevel::SmallPIC || m_picLevel == PICLevel::BigPIC) {
+                relocModel = llvm::Reloc::PIC_;
+            }
+            switch (m_codeModel) {
+            case MCModel::Small:
+                mcModel = llvm::CodeModel::Small;
+                break;
+            case MCModel::Large:
+                mcModel = llvm::CodeModel::Large;
+                break;
+            case ispc::MCModel::Default:
+                break;
+            }
+        }
 #if ISPC_LLVM_VERSION >= ISPC_LLVM_24_0
         // Library options (e.g. -x86-asm-syntax) parsed in ParseCommandLineArgs
         // live in g->ctx. The TargetMachine reads them from here when it is
@@ -2569,7 +2661,12 @@ Target::Target(Arch arch, const char *cpu, ISPCTarget ispc_target, PICLevel picL
 #endif
 #ifdef ISPC_ARM_ENABLED
 #if ISPC_LLVM_VERSION < ISPC_LLVM_24_0
-        options.FloatABIType = llvm::FloatABI::Hard;
+        // Code for the JIT is called from this process, so it keeps the float
+        // ABI of the process triple: a soft-float ARM process passes floats in
+        // integer registers.
+        if (!m_forJit) {
+            options.FloatABIType = llvm::FloatABI::Hard;
+        }
 #endif
         if (arch == Arch::arm || arch == Arch::aarch64) {
             // Set the supported features for ARM target
@@ -2611,6 +2708,15 @@ Target::Target(Arch arch, const char *cpu, ISPCTarget ispc_target, PICLevel picL
             featuresString += "+longlong";
         }
 
+        // Code for the host without a CPU model (the targets for RISC-V) is
+        // generated for the host CPU, like ORC does for the JIT: the ABI of the
+        // process may need its features, e.g. lp64d needs D.
+        if (runsOnHost && m_cpu.empty()) {
+            std::string hostFeatures = jitHost ? jitHost->features : lGetHostFeatureString();
+            m_cpu = jitHost ? jitHost->cpu : llvm::sys::getHostCPUName().str();
+            featuresString = featuresString.empty() ? hostFeatures : hostFeatures + "," + featuresString;
+        }
+
         // Disable the requested x86 APX sub-features. They are enabled by
         // default on APX-capable targets (e.g. avx10.2dmr, avx10.2nvl).
         if (m_disabledAPX && ISPCTargetIsX86(m_ispc_target)) {
@@ -2620,22 +2726,40 @@ Target::Target(Arch arch, const char *cpu, ISPCTarget ispc_target, PICLevel picL
             featuresString += Opt::APXDisableFeatureString(m_disabledAPX);
         }
 
-        if (ISPCTargetIsX86(m_ispc_target)) {
+#if !defined(ISPC_HOST_IS_X86)
+        // Code for the host must have the features that its ISA needs, e.g. V
+        // for RVV, which the target enables over the host features.
+        if (runsOnHost) {
+            std::vector<std::string> missing = lGetHostLackedISAFeatures(m_isa);
+            if (!missing.empty()) {
+                Error(SourcePos(), "Target \"%s\" needs CPU features that are not available on the host: %s.",
+                      ISPCTargetToString(m_ispc_target).c_str(), llvm::join(missing, ", ").c_str());
+                return;
+            }
+        }
+#endif
+
+        // By the backend: generic targets for x86 also get the features of
+        // their CPU model.
+        if (triple.isX86()) {
             llvm::StringSet<> enabled;
 #if defined(ISPC_HOST_IS_X86)
             // Code for the host must not use features that the host does not
             // have, and must have the ones that its ISA needs. A mocked host
-            // has no real features to check.
-            if (hostRequested && g->mockHostTarget == ISPCTarget::none) {
+            // has no real features to check, but those of its ISA.
+            if (runsOnHost && g->mockHostTarget == ISPCTarget::none) {
                 enabled = lRestrictToHost(m_target, triple, m_cpu, featuresString);
-                std::vector<std::string> missing = lGetMissingISAFeatures(m_isa, enabled);
+            } else {
+                enabled = lGetEnabledFeatures(m_target, triple, m_cpu, featuresString);
+            }
+            if (runsOnHost) {
+                std::vector<std::string> missing = lGetMissingISAFeatures(
+                    m_isa, g->mockHostTarget == ISPCTarget::none ? enabled : lGetMockHostFeatures());
                 if (!missing.empty()) {
                     Error(SourcePos(), "Target \"%s\" needs CPU features that are not available on the host: %s.",
                           ISPCTargetToString(m_ispc_target).c_str(), llvm::join(missing, ", ").c_str());
                     return;
                 }
-            } else {
-                enabled = lGetEnabledFeatures(m_target, triple, m_cpu, featuresString);
             }
 #else
             enabled = lGetEnabledFeatures(m_target, triple, m_cpu, featuresString);
@@ -2664,36 +2788,6 @@ Target::Target(Arch arch, const char *cpu, ISPCTarget ispc_target, PICLevel picL
 
         // For Xe target we do not need to create target/targetMachine
         if (!isXeTarget()) {
-#if defined(ISPC_ARM_ENABLED) && ISPC_LLVM_VERSION >= ISPC_LLVM_23_0
-            // Workaround for an LLVM 23 AArch64 regression. Starting with LLVM
-            // commit ad1a45b903b8 (#174746), optnone/-O0 functions are lowered
-            // with GlobalISel instead of FastISel. The GlobalISel path
-            // miscompiles float16 vector min/max and masked reductions (the
-            // upper vector lanes are wrong), causing -O0 float16 functional
-            // tests to fail on aarch64. Restore the previous (correct) behavior
-            // by disabling "GlobalISel at opt level" via the AArch64 backend's
-            // hidden option, which makes -O0 fall back to FastISel. The option
-            // is consumed in the TargetMachine constructor, so it must be set
-            // before createTargetMachine() below. Scoped to aarch64/arm at -O0;
-            // a no-op for other targets and opt levels. Remove once the
-            // upstream GlobalISel float16 lowering bug is fixed.
-            if ((arch == Arch::aarch64 || arch == Arch::arm) && g->codegenOptLevel == Globals::CodegenOptLevel::None) {
-                auto &optMap = llvm::cl::getRegisteredOptions();
-                auto it = optMap.find("aarch64-enable-global-isel-at-O");
-                if (it != optMap.end()) {
-                    static_cast<llvm::cl::opt<int> *>(it->second)->setValue(-1);
-                }
-            }
-#endif
-#if ISPC_LLVM_VERSION >= ISPC_LLVM_21_0
-            m_targetMachine =
-                m_target->createTargetMachine(triple, m_cpu, featuresString, options, relocModel, mcModel);
-#else
-            m_targetMachine =
-                m_target->createTargetMachine(triple.str(), m_cpu, featuresString, options, relocModel, mcModel);
-#endif
-            Assert(m_targetMachine != nullptr);
-
             // Set Optimization level for llvm codegen based on Optimization level
             // requested by user via ISPC Optimization Flag. Mapping is :
             // ISPC O0 -> Codegen O0
@@ -2713,14 +2807,17 @@ Target::Target(Arch arch, const char *cpu, ISPCTarget ispc_target, PICLevel picL
                 cOptLevel = CodegenOptLevel::Aggressive;
                 break;
             }
-            m_targetMachine->setOptLevel(cOptLevel);
 
-            m_targetMachine->Options.MCOptions.AsmVerbose = true;
+            options.MCOptions.AsmVerbose = true;
 
             // Change default version of generated DWARF.
             if (g->generateDWARFVersion) {
-                m_targetMachine->Options.MCOptions.DwarfVersion = g->generateDWARFVersion;
+                options.MCOptions.DwarfVersion = g->generateDWARFVersion;
             }
+
+            m_tmParams = {triple, m_cpu, featuresString, options, relocModel, mcModel, cOptLevel, m_forJit};
+            m_targetMachine = CreateTargetMachine().release();
+            Assert(m_targetMachine != nullptr);
         }
         // Initialize TargetData/DataLayout in 3 steps.
         // 1. Get default data layout first
@@ -2802,9 +2899,48 @@ Target::~Target() {
     }
 }
 
+std::unique_ptr<llvm::TargetMachine> Target::CreateTargetMachine() const {
+    const TargetMachineParams &p = m_tmParams;
+#if defined(ISPC_ARM_ENABLED) && ISPC_LLVM_VERSION >= ISPC_LLVM_23_0
+    // Workaround for an LLVM 23 AArch64 regression. Starting with LLVM
+    // commit ad1a45b903b8 (#174746), optnone/-O0 functions are lowered
+    // with GlobalISel instead of FastISel. The GlobalISel path
+    // miscompiles float16 vector min/max and masked reductions (the
+    // upper vector lanes are wrong), causing -O0 float16 functional
+    // tests to fail on aarch64. Restore the previous (correct) behavior
+    // by disabling "GlobalISel at opt level" via the AArch64 backend's
+    // hidden option, which makes -O0 fall back to FastISel. The option
+    // is consumed in the TargetMachine constructor, so it must be set
+    // before createTargetMachine() below. Scoped to aarch64/arm at -O0;
+    // a no-op for other targets and opt levels. Remove once the
+    // upstream GlobalISel float16 lowering bug is fixed.
+    if ((m_arch == Arch::aarch64 || m_arch == Arch::arm) && p.optLevel == CodegenOptLevel::None) {
+        auto &optMap = llvm::cl::getRegisteredOptions();
+        auto it = optMap.find("aarch64-enable-global-isel-at-O");
+        if (it != optMap.end()) {
+            static_cast<llvm::cl::opt<int> *>(it->second)->setValue(-1);
+        }
+    }
+#endif
+    // Created at the default level and then set to the requested one: some
+    // backends decide on the level when they are created, e.g. AArch64 uses
+    // GlobalISel at -O0.
+#if ISPC_LLVM_VERSION >= ISPC_LLVM_21_0
+    std::unique_ptr<llvm::TargetMachine> tm(m_target->createTargetMachine(
+        p.triple, p.cpu, p.features, p.options, p.relocModel, p.codeModel, CodegenOptLevel::Default, p.jit));
+#else
+    std::unique_ptr<llvm::TargetMachine> tm(m_target->createTargetMachine(
+        p.triple.str(), p.cpu, p.features, p.options, p.relocModel, p.codeModel, CodegenOptLevel::Default, p.jit));
+#endif
+    if (tm) {
+        tm->setOptLevel(p.optLevel);
+    }
+    return tm;
+}
+
 std::unique_ptr<Target> Target::Create(Arch arch, const char *cpu, ISPCTarget target, PICLevel picLevel,
-                                       MCModel codeModel, bool printTarget) {
-    auto ptr = std::make_unique<Target>(arch, cpu, target, picLevel, codeModel, printTarget);
+                                       MCModel codeModel, bool printTarget, const JitHost *jitHost) {
+    auto ptr = std::make_unique<Target>(arch, cpu, target, picLevel, codeModel, printTarget, jitHost);
     if (!ptr->isValid()) {
         return nullptr;
     }
@@ -2950,7 +3086,9 @@ std::string Target::SupportedCPUs() {
     return a.HumanReadableListOfNames();
 }
 
-llvm::Triple Target::GetTriple() const {
+llvm::Triple Target::GetTriple() const { return m_forJit ? m_tmParams.triple : getRequestedTriple(); }
+
+llvm::Triple Target::getRequestedTriple() const {
     llvm::Triple triple;
     llvm::VersionTuple darwinVersionMin = g->darwinVersionMin;
     switch (g->target_os) {
