@@ -135,6 +135,11 @@ void take_element(AS1 uniform int *uniform q);
 // CHECK: call void @take_element___{{.*}}(ptr addrspace(1)
 void array_decay(AS1 uniform int (*uniform p)[8]) { take_element(*p); }
 
+// The elements of slice pointers of another space are compared in that space.
+// CHECK-LABEL: @"slice_member_cmp___
+// CHECK: icmp eq ptr addrspace(1)
+uniform bool slice_member_cmp(AS1 soa<8> SliceS *uniform a, AS1 soa<8> SliceS *uniform b) { return &a->x == &b->x; }
+
 // Overloads see a local array in the default space and an array of another
 // space in its space.
 uniform int choose(uniform int *uniform p) { return 1; }

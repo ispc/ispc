@@ -491,15 +491,21 @@ class FunctionEmitContext {
     llvm::Value *GetElementPtrInst(llvm::Value *basePtr, llvm::Value *index0, llvm::Value *index1, const Type *ptrType,
                                    const Type *index0Type, const Type *index1Type, const llvm::Twine &name = "");
 
-    /** This method returns a new pointer that represents offsetting the
-        given base pointer to point at the given element number of the
-        structure type that the base pointer points to.  (The provided
-        pointer in AddressInfo must be a pointer to a structure type.) */
+    /** The addresses of the pointers and of the offsets of the slice pointers
+        that ptr points to in each lane: of uniform slice pointers, or of the
+        lane's parts of a varying slice pointer when varyingElement. */
+    void sliceSlots(llvm::Value *ptr, const PointerType *slicePtrType, bool varyingElement, llvm::Value **ptrSlots,
+                    llvm::Value **offsetSlots);
+
     /** Returns the vector of pointers basePtr + offsets, a GEP of bytes: basePtr
         is a uniform pointer or a vector of pointers, and offsets is the byte
         offset of each lane at the pointer width. */
     llvm::Value *VaryingByteGEP(llvm::Value *basePtr, llvm::Value *offsets, const llvm::Twine &name = "");
 
+    /** This method returns a new pointer that represents offsetting the
+        given base pointer to point at the given element number of the
+        structure type that the base pointer points to.  (The provided
+        pointer in AddressInfo must be a pointer to a structure type.) */
     llvm::Value *AddElementOffset(AddressInfo *basePtrInfo, int elementNum, const llvm::Twine &name = "",
                                   const PointerType **resultPtrType = nullptr);
 

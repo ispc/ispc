@@ -47,6 +47,12 @@ uniform int64 vector_off(soa<8> V3 * uniform p) { return (uniform int64)(&p[1].v
 
 // CHECK-ERR: Can't cast from pointer to SOA type "soa<8> struct P3 * slice varying" to integer type "varying int64"
 varying int64 varying_off(soa<8> P3 * uniform p) { return (varying int64)(&p[programIndex]); }
+
+// An soa<> block stores the pointers of a slice pointer member and then its
+// offsets, so the member isn't contiguous either.
+struct SP { soa<8> P3 *p; };
+// CHECK-ERR: Can't cast from pointer to SOA type "soa<8> struct P3 * slice soa<8> * slice uniform" to integer type "uniform int64"
+uniform int64 slice_ptr_off(soa<8> SP * uniform p) { return (uniform int64)(&p[1].p); }
 #endif
 
 // Pointers to SOA members of basic types can still be cast to integers.

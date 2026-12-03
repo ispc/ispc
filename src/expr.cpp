@@ -116,6 +116,15 @@ static AddressSpace lAddressSpaceOf(const Type *type) {
     return AddressSpace::ispc_default;
 }
 
+/** Whether the element that the slice pointer ptrType points to is stored
+    contiguously, at a single address: a basic type, but not a slice
+    pointer, whose soa<> layout stores its pointers and then its offsets. */
+static bool lSliceElementIsContiguous(const PointerType *ptrType) {
+    const Type *base = ptrType->GetBaseType();
+    const PointerType *basePtr = CastType<PointerType>(base);
+    return Type::IsBasicType(base) && (basePtr == nullptr || !basePtr->IsSlice());
+}
+
 static llvm::APFloat lCreateAPFloat(double value, llvm::Type *type) {
     llvm::APFloat f(value);
     const llvm::fltSemantics &FS = type->getFltSemantics();
@@ -2059,8 +2068,39 @@ static llvm::Value *lEmitBinaryCmp(BinaryExpr::Op op, llvm::Value *e0Val, llvm::
     llvm::CmpInst::Predicate pred = lBinaryExprCmpOpPred(op, isFloatOp, isUnsignedOp);
     const char *opName = lBinaryExprOpName(op);
 
-    llvm::Value *cmp = ctx->CmpInst(isFloatOp ? llvm::Instruction::FCmp : llvm::Instruction::ICmp, pred, e0Val, e1Val,
-                                    (((llvm::Twine(opName) + "_") + e0Val->getName()) + "_") + e1Val->getName());
+    llvm::Value *cmp = nullptr;
+    const PointerType *slicePtrType = CastType<PointerType>(type);
+    if (e0Val->getType()->isStructTy() && slicePtrType != nullptr && lSliceElementIsContiguous(slicePtrType)) {
+        // A slice pointer to a contiguous element addresses it at the
+        // address that its integer cast gives: compare the addresses, which
+        // are the same for pointers built from the same integer.
+        const PointerType *type0 = slicePtrType, *type1 = slicePtrType;
+        llvm::Value *a0 = ctx->ApplySliceOffset(e0Val, &type0);
+        llvm::Value *a1 = ctx->ApplySliceOffset(e1Val, &type1);
+        cmp = ctx->CmpInst(llvm::Instruction::ICmp, pred, a0, a1, opName);
+    } else if (e0Val->getType()->isStructTy()) {
+        // Slice pointers to structs, arrays, short vectors or slice pointers: a
+        // pointer and an offset, compared in that order.
+        llvm::Value *p0 = ctx->ExtractInst(e0Val, 0), *p1 = ctx->ExtractInst(e1Val, 0);
+        llvm::Value *o0 = ctx->ExtractInst(e0Val, 1), *o1 = ctx->ExtractInst(e1Val, 1);
+        llvm::Value *ptrs = ctx->CmpInst(llvm::Instruction::ICmp, pred, p0, p1, "slice_ptr_cmp");
+        llvm::Value *offsets = ctx->CmpInst(llvm::Instruction::ICmp, pred, o0, o1, "slice_offset_cmp");
+        if (pred == llvm::CmpInst::ICMP_EQ) {
+            cmp = ctx->BinaryOperator(llvm::Instruction::And, ptrs, offsets, nullptr, WrapSemantics::None, opName);
+        } else if (pred == llvm::CmpInst::ICMP_NE) {
+            cmp = ctx->BinaryOperator(llvm::Instruction::Or, ptrs, offsets, nullptr, WrapSemantics::None, opName);
+        } else {
+            llvm::Value *strict = ctx->CmpInst(llvm::Instruction::ICmp, llvm::CmpInst::getStrictPredicate(pred), p0, p1,
+                                               "slice_ptr_strict");
+            llvm::Value *same = ctx->CmpInst(llvm::Instruction::ICmp, llvm::CmpInst::ICMP_EQ, p0, p1, "slice_ptr_eq");
+            llvm::Value *tie =
+                ctx->BinaryOperator(llvm::Instruction::And, same, offsets, nullptr, WrapSemantics::None, "slice_tie");
+            cmp = ctx->BinaryOperator(llvm::Instruction::Or, strict, tie, nullptr, WrapSemantics::None, opName);
+        }
+    } else {
+        cmp = ctx->CmpInst(isFloatOp ? llvm::Instruction::FCmp : llvm::Instruction::ICmp, pred, e0Val, e1Val,
+                           (((llvm::Twine(opName) + "_") + e0Val->getName()) + "_") + e1Val->getName());
+    }
     // This is a little ugly: CmpInst returns i1 values, but we use vectors
     // of i32s for varying bool values; type convert the result here if
     // needed.
@@ -5177,6 +5217,12 @@ static llvm::Value *lAddVaryingOffsetsIfNeeded(FunctionEmitContext *ctx, llvm::V
 
     // must be indexing into varying atomic, enum, or pointer types
     if (Type::IsBasicType(baseType) == false) {
+        return ptr;
+    }
+
+    // A varying slice pointer isn't stored as a vector of uniform ones; the
+    // gather or scatter of it finds the lane's parts.
+    if (const PointerType *bpt = CastType<PointerType>(baseType); bpt != nullptr && bpt->IsSlice()) {
         return ptr;
     }
 
@@ -8504,10 +8550,10 @@ Expr *TypeCastExpr::TypeCheck() {
 
     // ptr -> int type casts
     if (fromPtr != nullptr && toAtomic != nullptr && toAtomic->IsIntType()) {
-        // A slice pointer to a struct, array or short vector doesn't
-        // address a single contiguous element, so it has no meaningful
-        // integer value.
-        if (fromPtr->IsSlice() && !Type::IsBasicType(fromPtr->GetBaseType())) {
+        // A slice pointer to a struct, array, short vector or slice pointer
+        // doesn't address a single contiguous element, so it has no
+        // meaningful integer value.
+        if (fromPtr->IsSlice() && !lSliceElementIsContiguous(fromPtr)) {
             Error(pos,
                   "Can't cast from pointer to SOA type \"%s\" to integer type \"%s\". "
                   "The pointed-to element is not stored contiguously.",
