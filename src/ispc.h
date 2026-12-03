@@ -49,6 +49,7 @@
 
 #include <llvm/ADT/APFloat.h>
 #include <llvm/ADT/StringRef.h>
+#include <llvm/ADT/StringSet.h>
 #include <llvm/Support/VersionTuple.h>
 
 /** @def ISPC_MAX_NVEC maximum vector size of any of the compliation
@@ -473,6 +474,10 @@ class Target {
 
     /** llvm TargetMachine. Deconstrcted in ~Target. */
     llvm::TargetMachine *m_targetMachine;
+
+    /** The features that the backend enables for an x86 target, without
+        those that the host lacks for code that runs on the host. */
+    llvm::StringSet<> m_x86Features;
 
     /** This is deconstructed in ~Target. */
     llvm::DataLayout *m_dataLayout;
