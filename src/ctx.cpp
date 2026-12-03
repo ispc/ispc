@@ -2038,8 +2038,21 @@ llvm::Value *FunctionEmitContext::IntToPtrInst(llvm::Value *value, llvm::Type *t
     if (fromType == toType) {
         return value;
     }
-    if (toTypePtrVector && fromType->isVectorTy() && fromType->getScalarType()->isPointerTy()) {
-        // Between vectors of pointers of different address spaces.
+    if (fromType->isPtrOrPtrVectorTy() && toType->isPtrOrPtrVectorTy() &&
+        fromType->isVectorTy() == toType->isVectorTy()) {
+        // Between pointers, or vectors of pointers, of different address
+        // spaces. SPIR-V casts only to and from the generic space, so on Xe
+        // a varying pointer keeps its integer between two other spaces, as
+        // it did as a vector of integers.
+        unsigned generic = static_cast<unsigned>(AddressSpace::ispc_generic);
+        if (g->target->isXeTarget() && fromType->isVectorTy() &&
+            fromType->getScalarType()->getPointerAddressSpace() != generic &&
+            toType->getScalarType()->getPointerAddressSpace() != generic) {
+            llvm::Type *intType = g->target->getDataLayout()->getIntPtrType(fromType);
+            llvm::Value *address =
+                CastInst(llvm::Instruction::PtrToInt, value, intType, llvm::Twine(value->getName()) + "_ptr2int");
+            return CastInst(llvm::Instruction::IntToPtr, address, toType, name);
+        }
         return CastInst(llvm::Instruction::AddrSpaceCast, value, toType, name);
     }
 
@@ -2341,8 +2354,8 @@ const PointerType *FunctionEmitContext::RegularizePointer(const Type *ptrRefType
     // The pointer or reference may have been created when its target was a
     // forward declared struct that has been defined since.
     ptrRefType = ResolveForwardDeclaredStruct(ptrRefType);
-    if (CastType<ReferenceType>(ptrRefType) != nullptr) {
-        return PointerType::GetUniform(ptrRefType->GetReferenceTarget());
+    if (const ReferenceType *rt = CastType<ReferenceType>(ptrRefType)) {
+        return PointerType::GetUniform(ptrRefType->GetReferenceTarget())->GetWithAddrSpace(rt->GetAddressSpace());
     } else {
         return CastType<PointerType>(ptrRefType);
     }

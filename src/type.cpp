@@ -1211,6 +1211,10 @@ std::string PointerType::Mangle() const {
     if (IsSlice() || IsFrozenSlice()) {
         ret += "-";
     }
+    // Overloads that differ only in the address space get different names.
+    if (addrSpace != AddressSpace::ispc_default) {
+        ret += "AS" + std::to_string(static_cast<unsigned>(addrSpace));
+    }
     return ret + baseType->Mangle() + std::string("_3E_"); // >
 }
 
@@ -2781,9 +2785,11 @@ std::string ReferenceType::Mangle() const {
         Assert(m->errorCount > 0);
         return "";
     }
-    std::string ret;
-    ret += std::string("REF") + targetType->Mangle();
-    return ret;
+    std::string ret = "REF";
+    if (addrSpace != AddressSpace::ispc_default) {
+        ret += "AS" + std::to_string(static_cast<unsigned>(addrSpace));
+    }
+    return ret + targetType->Mangle();
 }
 
 std::string ReferenceType::GetDeclaration(const std::string &name, DeclarationSyntax syntax) const {
