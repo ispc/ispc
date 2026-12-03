@@ -17,6 +17,7 @@
 #include <set>
 #include <vector>
 
+#include <llvm/Analysis/ConstantFolding.h>
 #include <llvm/Analysis/ValueTracking.h>
 #include <llvm/IR/BasicBlock.h>
 #include <llvm/IR/ConstantFold.h>
@@ -2113,38 +2114,85 @@ void FixFunctionAttribute(llvm::Function &Fn, llvm::Attribute::AttrKind attr, ll
 #endif
 /** type with every vector of pointers replaced by the vector of
     pointer-sized integers, or type itself if it has none. */
-static llvm::Type *lPointerVectorsAsIntegers(llvm::Type *type, const llvm::DataLayout &DL) {
+static llvm::Type *lPointerVectorsAsIntegers(llvm::Type *type, const llvm::DataLayout &DL,
+                                             llvm::DenseMap<llvm::Type *, llvm::Type *> &seen) {
     if (type->isVectorTy() && type->getScalarType()->isPointerTy()) {
-        return DL.getIntPtrType(type);
+        // Only where the integers have the layout of the pointers, as on
+        // every ISPC target; a data layout whose vectors are aligned like
+        // their elements may align the two differently.
+        // Only pointers that are their integer: not a non-integral space,
+        // whose pointers may carry state an integer doesn't (CHERI), and
+        // not a space whose null pointer isn't zero.
+        unsigned addrSpace = type->getScalarType()->getPointerAddressSpace();
+        if (DL.isNonIntegralAddressSpace(addrSpace)) {
+            return type;
+        }
+#if ISPC_LLVM_VERSION >= ISPC_LLVM_23_0
+        if (!DL.getNullPtrValue(addrSpace).isZero()) {
+            return type;
+        }
+#endif
+        llvm::Type *ints = DL.getIntPtrType(type);
+        bool sameLayout = DL.getTypeAllocSize(ints) == DL.getTypeAllocSize(type) &&
+                          DL.getABITypeAlign(ints) == DL.getABITypeAlign(type) &&
+                          DL.getPrefTypeAlign(ints) == DL.getPrefTypeAlign(type);
+        return sameLayout ? ints : type;
     }
     if (llvm::ArrayType *at = llvm::dyn_cast<llvm::ArrayType>(type)) {
-        llvm::Type *elt = lPointerVectorsAsIntegers(at->getElementType(), DL);
+        llvm::Type *elt = lPointerVectorsAsIntegers(at->getElementType(), DL, seen);
         return elt == at->getElementType() ? type : llvm::ArrayType::get(elt, at->getNumElements());
     }
     if (llvm::StructType *st = llvm::dyn_cast<llvm::StructType>(type)) {
         if (st->isOpaque()) {
             return type;
         }
+        // A struct type is visited once: the same member type may appear
+        // many times in nested structs.
+        auto known = seen.find(st);
+        if (known != seen.end()) {
+            return known->second;
+        }
         bool changed = false;
         llvm::SmallVector<llvm::Type *, 8> elts;
         for (llvm::Type *elt : st->elements()) {
-            elts.push_back(lPointerVectorsAsIntegers(elt, DL));
+            elts.push_back(lPointerVectorsAsIntegers(elt, DL, seen));
             changed |= elts.back() != elt;
         }
         // A literal struct with the same layout: the element offsets don't
         // change, as each element keeps its size and alignment.
-        return changed ? llvm::StructType::get(st->getContext(), elts, st->isPacked()) : type;
+        llvm::Type *result = changed ? llvm::StructType::get(st->getContext(), elts, st->isPacked()) : type;
+        seen[st] = result;
+        return result;
     }
     return type;
 }
 
+static llvm::Constant *
+lPointerVectorConstantAsIntegersOnce(llvm::Constant *c, llvm::Type *to, const llvm::DataLayout &DL,
+                                     llvm::DenseMap<std::pair<llvm::Constant *, llvm::Type *>, llvm::Constant *> &seen);
+
 /** The constant c, of type from, as a constant of type to that
     lPointerVectorsAsIntegers() gave. */
-static llvm::Constant *lPointerVectorConstantAsIntegers(llvm::Constant *c, llvm::Type *to) {
+static llvm::Constant *
+lPointerVectorConstantAsIntegers(llvm::Constant *c, llvm::Type *to, const llvm::DataLayout &DL,
+                                 llvm::DenseMap<std::pair<llvm::Constant *, llvm::Type *>, llvm::Constant *> &seen) {
     llvm::Type *from = c->getType();
     if (from == to) {
         return c;
     }
+    // A constant is converted once: nested initializers may share it.
+    auto known = seen.find({c, to});
+    if (known != seen.end()) {
+        return known->second;
+    }
+    llvm::Constant *result = lPointerVectorConstantAsIntegersOnce(c, to, DL, seen);
+    seen[{c, to}] = result;
+    return result;
+}
+
+static llvm::Constant *lPointerVectorConstantAsIntegersOnce(
+    llvm::Constant *c, llvm::Type *to, const llvm::DataLayout &DL,
+    llvm::DenseMap<std::pair<llvm::Constant *, llvm::Type *>, llvm::Constant *> &seen) {
     if (c->isNullValue()) {
         return llvm::Constant::getNullValue(to);
     }
@@ -2166,8 +2214,11 @@ static llvm::Constant *lPointerVectorConstantAsIntegers(llvm::Constant *c, llvm:
             if (elt == nullptr) {
                 return nullptr;
             }
-            elts.push_back(elt->isNullValue() ? llvm::Constant::getNullValue(vt->getElementType())
-                                              : llvm::ConstantExpr::getPtrToInt(elt, vt->getElementType()));
+            // The integer of the pointer as the data layout gives it: a null
+            // pointer isn't zero in every address space.
+            llvm::Constant *bits =
+                llvm::ConstantFoldCastOperand(llvm::Instruction::PtrToInt, elt, vt->getElementType(), DL);
+            elts.push_back(bits != nullptr ? bits : llvm::ConstantExpr::getPtrToInt(elt, vt->getElementType()));
         }
         return llvm::ConstantVector::get(elts);
     }
@@ -2177,9 +2228,9 @@ static llvm::Constant *lPointerVectorConstantAsIntegers(llvm::Constant *c, llvm:
     for (unsigned i = 0; i < count; ++i) {
         llvm::Constant *elt = element(i);
         llvm::Constant *converted =
-            elt == nullptr
-                ? nullptr
-                : lPointerVectorConstantAsIntegers(elt, at != nullptr ? at->getElementType() : st->getElementType(i));
+            elt == nullptr ? nullptr
+                           : lPointerVectorConstantAsIntegers(
+                                 elt, at != nullptr ? at->getElementType() : st->getElementType(i), DL, seen);
         if (converted == nullptr) {
             return nullptr;
         }
@@ -2189,18 +2240,25 @@ static llvm::Constant *lPointerVectorConstantAsIntegers(llvm::Constant *c, llvm:
 }
 
 void LLVMStorePointerVectorGlobalsAsIntegers(llvm::Module *M) {
+    // Without a data layout the width of the pointers isn't known; the
+    // globals are kept as they are.
+    if (M->getDataLayoutStr().empty()) {
+        return;
+    }
     const llvm::DataLayout &DL = M->getDataLayout();
+    llvm::DenseMap<llvm::Type *, llvm::Type *> seen;
+    llvm::DenseMap<std::pair<llvm::Constant *, llvm::Type *>, llvm::Constant *> constants;
     llvm::SmallVector<llvm::GlobalVariable *, 8> globals;
     for (llvm::GlobalVariable &gv : M->globals()) {
-        if (lPointerVectorsAsIntegers(gv.getValueType(), DL) != gv.getValueType()) {
+        if (lPointerVectorsAsIntegers(gv.getValueType(), DL, seen) != gv.getValueType()) {
             globals.push_back(&gv);
         }
     }
     for (llvm::GlobalVariable *gv : globals) {
-        llvm::Type *type = lPointerVectorsAsIntegers(gv->getValueType(), DL);
+        llvm::Type *type = lPointerVectorsAsIntegers(gv->getValueType(), DL, seen);
         llvm::Constant *init = nullptr;
         if (gv->hasInitializer()) {
-            init = lPointerVectorConstantAsIntegers(gv->getInitializer(), type);
+            init = lPointerVectorConstantAsIntegers(gv->getInitializer(), type, DL, constants);
             if (init == nullptr) {
                 // An initializer that can't be split into lanes is kept.
                 continue;
@@ -2211,7 +2269,14 @@ void LLVMStorePointerVectorGlobalsAsIntegers(llvm::Module *M) {
                                      gv->getThreadLocalMode(), gv->getAddressSpace(), gv->isExternallyInitialized());
         newGV->copyAttributesFrom(gv);
         newGV->setComdat(gv->getComdat());
-        newGV->setAlignment(DL.getPreferredAlign(gv));
+        // copyAttributesFrom() kept an explicit alignment. A strong
+        // definition, which the linker keeps, gets the alignment the pointers
+        // would get; a declaration, an available_externally or a weak or ODR
+        // definition, which another module's copy may replace, promises only
+        // the ABI alignment, the same for both types.
+        if (!gv->getAlign() && gv->isStrongDefinitionForLinker()) {
+            newGV->setAlignment(DL.getPreferredAlign(gv));
+        }
         newGV->copyMetadata(gv, 0);
         newGV->takeName(gv);
         gv->replaceAllUsesWith(newGV);
