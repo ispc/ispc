@@ -495,6 +495,11 @@ class FunctionEmitContext {
         given base pointer to point at the given element number of the
         structure type that the base pointer points to.  (The provided
         pointer in AddressInfo must be a pointer to a structure type.) */
+    /** Returns the vector of pointers basePtr + offsets, a GEP of bytes: basePtr
+        is a uniform pointer or a vector of pointers, and offsets is the byte
+        offset of each lane at the pointer width. */
+    llvm::Value *VaryingByteGEP(llvm::Value *basePtr, llvm::Value *offsets, const llvm::Twine &name = "");
+
     llvm::Value *AddElementOffset(AddressInfo *basePtrInfo, int elementNum, const llvm::Twine &name = "",
                                   const PointerType **resultPtrType = nullptr);
 

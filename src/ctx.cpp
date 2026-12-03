@@ -1946,16 +1946,9 @@ llvm::Value *FunctionEmitContext::SmearUniform(llvm::Value *value, const llvm::T
     llvm::Type *eltType = value->getType();
     llvm::Type *vecType = nullptr;
 
-    llvm::PointerType *pt = llvm::dyn_cast<llvm::PointerType>(eltType);
-    if (pt != nullptr) {
-        // Varying pointers are represented as vectors of i32/i64s
-        vecType = LLVMTypes::VoidPointerVectorType;
-        value = PtrToIntInst(value);
-    } else {
-        // All other varying types are represented as vectors of the
-        // underlying type.
-        vecType = LLVMVECTOR::get(eltType, g->target->getVectorWidth());
-    }
+    // Varying types, pointers included, are represented as vectors of the
+    // underlying type.
+    vecType = LLVMVECTOR::get(eltType, g->target->getVectorWidth());
 
     // Check for a constant case.
     if (llvm::Constant *const_val = llvm::dyn_cast<llvm::Constant>(value)) {
@@ -2236,15 +2229,25 @@ llvm::Value *FunctionEmitContext::applyVaryingGEP(llvm::Value *basePtr, llvm::Va
         offset = lExtendIntTo64(this, offset, indexType, llvm::Twine(offset->getName()) + "_to_64");
     }
 
-    // Smear out the pointer to be varying; either the base pointer or the
-    // index must be varying for this method to be called.
+    // Either the base pointer or the index must be varying for this method
+    // to be called. A uniform base stays a scalar operand of the GEP.
     bool baseIsUniform = (llvm::isa<llvm::PointerType>(basePtr->getType()));
     AssertPos(currentPos, baseIsUniform == false || indexIsVarying == true);
-    llvm::Value *varyingPtr = baseIsUniform ? SmearUniform(basePtr) : basePtr;
 
     // newPtr = ptr + offset
-    return BinaryOperator(llvm::Instruction::Add, varyingPtr, offset, ptrType, WrapSemantics::None,
-                          llvm::Twine(basePtr->getName()) + "_offset");
+    return VaryingByteGEP(basePtr, offset, llvm::Twine(basePtr->getName()) + "_offset");
+}
+
+llvm::Value *FunctionEmitContext::VaryingByteGEP(llvm::Value *basePtr, llvm::Value *offsets, const llvm::Twine &name) {
+    if (basePtr == nullptr || offsets == nullptr) {
+        AssertPos(currentPos, m->errorCount > 0);
+        return nullptr;
+    }
+    AssertPos(currentPos, llvm::isa<llvm::VectorType>(offsets->getType()));
+    AssertPos(currentPos, offsets->getType()->getScalarType() == LLVMTypes::PointerIntType);
+    llvm::Instruction *inst = llvm::GetElementPtrInst::Create(LLVMTypes::Int8Type, basePtr, {offsets}, name, bblock);
+    AddDebugPos(inst);
+    return inst;
 }
 
 void FunctionEmitContext::MatchIntegerTypes(llvm::Value **v0, llvm::Value **v1) {
@@ -2560,8 +2563,7 @@ llvm::Value *FunctionEmitContext::AddElementOffset(AddressInfo *fullBasePtrInfo,
             offset = SExtInst(offset, LLVMTypes::Int64VectorType, "offset_to_64");
         }
 
-        resultPtr =
-            BinaryOperator(llvm::Instruction::Add, basePtr, offset, nullptr, WrapSemantics::None, "struct_ptr_offset");
+        resultPtr = VaryingByteGEP(basePtr, offset, "struct_ptr_offset");
     }
 
     // Finally, if had a slice pointer going in, mash back together with
@@ -2967,7 +2969,8 @@ llvm::Value *FunctionEmitContext::gather(llvm::Value *ptr, const PointerType *pt
     }
 #endif
 
-    llvm::Value *gatherCall = CallInst(gatherFunc, nullptr, ptr, mask, name);
+    // The pseudo gathers take the addresses as integers.
+    llvm::Value *gatherCall = CallInst(gatherFunc, nullptr, PtrToIntInst(ptr), mask, name);
     addMemoryAccessId(gatherCall);
 
     // Add metadata about the source file location so that the
@@ -2981,6 +2984,9 @@ llvm::Value *FunctionEmitContext::gather(llvm::Value *ptr, const PointerType *pt
     if (returnType->IsBoolType()) {
         gatherCall =
             SwitchBoolToMaskType(gatherCall, llvmReturnType, llvm::Twine(gatherCall->getName()) + "_switch_bool");
+    } else if (pt != nullptr) {
+        // Gathered pointers are gathered as integers.
+        gatherCall = IntToPtrInst(gatherCall, llvmReturnType, llvm::Twine(gatherCall->getName()) + "_int2ptr");
     }
     return gatherCall;
 }
@@ -3224,6 +3230,8 @@ void FunctionEmitContext::maskedStore(llvm::Value *value, llvm::Value *ptr, cons
         } else {
             maskedStoreFunc = m->module->getFunction(builtin::__pseudo_masked_store_i64);
         }
+        // Pointers are stored as integers.
+        value = PtrToIntInst(value);
     } else if (llvmValueType == LLVMTypes::Int1VectorType) {
         llvm::Value *notMask = BinaryXorOperator(mask, LLVMMaskAllOn, "~mask");
         AddressInfo *ptrInfo = new AddressInfo(ptr, llvmValueStorageType);
@@ -3350,6 +3358,8 @@ void FunctionEmitContext::scatter(llvm::Value *value, llvm::Value *ptr, const Ty
     const char *funcName = nullptr;
     if (pt != nullptr) {
         funcName = g->target->is32Bit() ? builtin::__pseudo_scatter32_i32 : builtin::__pseudo_scatter64_i64;
+        // Pointers are scattered as integers.
+        value = PtrToIntInst(value);
     } else if (llvmStorageType == LLVMTypes::DoubleVectorType) {
         funcName = g->target->is32Bit() ? builtin::__pseudo_scatter32_double : builtin::__pseudo_scatter64_double;
     } else if (llvmStorageType == LLVMTypes::Int64VectorType) {
@@ -3377,8 +3387,9 @@ void FunctionEmitContext::scatter(llvm::Value *value, llvm::Value *ptr, const Ty
         mask = XeSimdCFPredicate(mask);
     }
 #endif
+    // The pseudo scatters take the addresses as integers.
     std::vector<llvm::Value *> args;
-    args.push_back(ptr);
+    args.push_back(PtrToIntInst(ptr));
     args.push_back(value);
     args.push_back(mask);
     llvm::Value *inst = CallInst(scatterFunc, nullptr, args);
@@ -4189,7 +4200,7 @@ llvm::Value *FunctionEmitContext::addVaryingOffsetsIfNeeded(llvm::Value *ptr, co
         offset = SExtInst(offset, LLVMTypes::Int64VectorType, "offset_to_64");
     }
 
-    return BinaryOperator(llvm::Instruction::Add, ptr, offset, ptrType, WrapSemantics::None);
+    return VaryingByteGEP(ptr, offset, llvm::Twine(ptr->getName()) + "_lane_offset");
 }
 
 CFInfo *FunctionEmitContext::popCFState() {
@@ -4336,8 +4347,23 @@ llvm::Value *FunctionEmitContext::XeUpdateAddrSpaceForParam(llvm::Value *val, co
     llvm::Value *adrCast = val;
     if (fType->getFunctionNumParams() >= paramIndex) {
         // We need to check addrspace for arguments with pointer type only
+        llvm::Type *paramType = fType->getFunctionParamType(paramIndex);
+        if (val->getType()->isVectorTy() && val->getType()->getScalarType()->isPointerTy() && paramType->isVectorTy() &&
+            paramType->getScalarType()->isPointerTy()) {
+            // A varying pointer: cast the vector of pointers.
+            if (val->getType() != paramType) {
+                if (atEntryBlock) {
+                    adrCast =
+                        new llvm::AddrSpaceCastInst(val, paramType, val->getName() + "__cast",
+                                                    ISPC_INSERTION_POINT_INSTRUCTION(allocaBlock->getTerminator()));
+                } else {
+                    adrCast = new llvm::AddrSpaceCastInst(val, paramType, val->getName() + "__cast", bblock);
+                }
+            }
+            return adrCast;
+        }
         llvm::PointerType *valType = llvm::dyn_cast<llvm::PointerType>(val->getType());
-        llvm::PointerType *fArgType = llvm::dyn_cast<llvm::PointerType>(fType->getFunctionParamType(paramIndex));
+        llvm::PointerType *fArgType = llvm::dyn_cast<llvm::PointerType>(paramType);
         if (valType && fArgType) {
             // Compare address spaces and make cast if needed
             const unsigned int paramAddrSpace = fArgType->getPointerAddressSpace();
@@ -4399,11 +4425,16 @@ llvm::Value *FunctionEmitContext::InvokeSyclInst(llvm::Value *func, const Functi
         llvm::Value *argCast = args[i];
         if (g->target->isXeTarget() && funcType->IsExternSYCL() && funcType->GetParameterType(i)->IsUniformType()) {
             if (!llvm::isa<llvm::VectorType>(argCast->getType())) {
-                if (argCast->getType()->isPointerTy()) {
-                    argCast = PtrToIntInst(argCast, LLVMTypes::Int64Type, argCast->getName() + "_ptrtoint");
-                }
                 llvm::VectorType *typecast = llvm::dyn_cast<llvm::VectorType>(
                     funcType->GetParameterType(i)->GetAsVaryingType()->LLVMType(g->ctx));
+                // A pointer is broadcast to a vector of pointers of the
+                // address space of the parameter.
+                if (llvm::PointerType *pt = llvm::dyn_cast<llvm::PointerType>(argCast->getType())) {
+                    unsigned addrSpace = typecast->getElementType()->getPointerAddressSpace();
+                    if (pt->getAddressSpace() != addrSpace) {
+                        argCast = AddrSpaceCastInst(argCast, ispc::AddressSpace(addrSpace));
+                    }
+                }
 
                 argCast = BroadcastValue(argCast, typecast, argCast->getName() + "_broadcast");
             }

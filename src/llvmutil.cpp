@@ -19,6 +19,7 @@
 
 #include <llvm/Analysis/ValueTracking.h>
 #include <llvm/IR/BasicBlock.h>
+#include <llvm/IR/ConstantFold.h>
 #include <llvm/IR/DataLayout.h>
 #include <llvm/IR/Instructions.h>
 #include <llvm/IR/Module.h>
@@ -58,8 +59,6 @@ llvm::VectorType *LLVMTypes::Float16VectorType = nullptr;
 llvm::VectorType *LLVMTypes::FloatVectorType = nullptr;
 llvm::VectorType *LLVMTypes::DoubleVectorType = nullptr;
 llvm::VectorType *LLVMTypes::PtrVectorType = nullptr;
-
-llvm::VectorType *LLVMTypes::VoidPointerVectorType = nullptr;
 
 llvm::Constant *LLVMTrue = nullptr;
 llvm::Constant *LLVMFalse = nullptr;
@@ -119,7 +118,14 @@ void InitLLVMUtil(llvm::LLVMContext *ctx, Target &target) {
     LLVMTypes::FloatVectorType = LLVMVECTOR::get(LLVMTypes::FloatType, target.getVectorWidth());
     LLVMTypes::DoubleVectorType = LLVMVECTOR::get(LLVMTypes::DoubleType, target.getVectorWidth());
     LLVMTypes::PtrVectorType = LLVMVECTOR::get(LLVMTypes::PtrType, target.getVectorWidth());
-    LLVMTypes::VoidPointerVectorType = g->target->is32Bit() ? LLVMTypes::Int32VectorType : LLVMTypes::Int64VectorType;
+
+    // A varying pointer is a vector of pointers, laid out in memory like the
+    // vector of pointer-sized integers that it was before.
+    if (const llvm::DataLayout *DL = target.getDataLayout()) {
+        llvm::Type *intVectorType = DL->getIntPtrType(LLVMTypes::PtrVectorType);
+        Assert(DL->getTypeAllocSize(LLVMTypes::PtrVectorType) == DL->getTypeAllocSize(intVectorType));
+        Assert(DL->getABITypeAlign(LLVMTypes::PtrVectorType) == DL->getABITypeAlign(intVectorType));
+    }
 
     LLVMTrue = llvm::ConstantInt::getTrue(*ctx);
     LLVMFalse = llvm::ConstantInt::getFalse(*ctx);
@@ -2105,4 +2111,112 @@ void FixFunctionAttribute(llvm::Function &Fn, llvm::Attribute::AttrKind attr, ll
 }
 
 #endif
+/** type with every vector of pointers replaced by the vector of
+    pointer-sized integers, or type itself if it has none. */
+static llvm::Type *lPointerVectorsAsIntegers(llvm::Type *type, const llvm::DataLayout &DL) {
+    if (type->isVectorTy() && type->getScalarType()->isPointerTy()) {
+        return DL.getIntPtrType(type);
+    }
+    if (llvm::ArrayType *at = llvm::dyn_cast<llvm::ArrayType>(type)) {
+        llvm::Type *elt = lPointerVectorsAsIntegers(at->getElementType(), DL);
+        return elt == at->getElementType() ? type : llvm::ArrayType::get(elt, at->getNumElements());
+    }
+    if (llvm::StructType *st = llvm::dyn_cast<llvm::StructType>(type)) {
+        if (st->isOpaque()) {
+            return type;
+        }
+        bool changed = false;
+        llvm::SmallVector<llvm::Type *, 8> elts;
+        for (llvm::Type *elt : st->elements()) {
+            elts.push_back(lPointerVectorsAsIntegers(elt, DL));
+            changed |= elts.back() != elt;
+        }
+        // A literal struct with the same layout: the element offsets don't
+        // change, as each element keeps its size and alignment.
+        return changed ? llvm::StructType::get(st->getContext(), elts, st->isPacked()) : type;
+    }
+    return type;
+}
+
+/** The constant c, of type from, as a constant of type to that
+    lPointerVectorsAsIntegers() gave. */
+static llvm::Constant *lPointerVectorConstantAsIntegers(llvm::Constant *c, llvm::Type *to) {
+    llvm::Type *from = c->getType();
+    if (from == to) {
+        return c;
+    }
+    if (c->isNullValue()) {
+        return llvm::Constant::getNullValue(to);
+    }
+    if (llvm::isa<llvm::UndefValue>(c)) {
+        return llvm::isa<llvm::PoisonValue>(c) ? llvm::PoisonValue::get(to) : llvm::UndefValue::get(to);
+    }
+    // The element i of c, also of a vector constant expression; nullptr if
+    // it can't be folded.
+    auto element = [c](unsigned i) -> llvm::Constant * {
+        if (llvm::Constant *elt = c->getAggregateElement(i)) {
+            return elt;
+        }
+        return c->getType()->isVectorTy() ? llvm::ConstantFoldExtractElementInstruction(c, LLVMInt32(i)) : nullptr;
+    };
+    llvm::SmallVector<llvm::Constant *, 16> elts;
+    if (llvm::FixedVectorType *vt = llvm::dyn_cast<llvm::FixedVectorType>(to)) {
+        for (unsigned i = 0; i < vt->getNumElements(); ++i) {
+            llvm::Constant *elt = element(i);
+            if (elt == nullptr) {
+                return nullptr;
+            }
+            elts.push_back(elt->isNullValue() ? llvm::Constant::getNullValue(vt->getElementType())
+                                              : llvm::ConstantExpr::getPtrToInt(elt, vt->getElementType()));
+        }
+        return llvm::ConstantVector::get(elts);
+    }
+    llvm::ArrayType *at = llvm::dyn_cast<llvm::ArrayType>(to);
+    llvm::StructType *st = llvm::dyn_cast<llvm::StructType>(to);
+    unsigned count = at != nullptr ? at->getNumElements() : st->getNumElements();
+    for (unsigned i = 0; i < count; ++i) {
+        llvm::Constant *elt = element(i);
+        llvm::Constant *converted =
+            elt == nullptr
+                ? nullptr
+                : lPointerVectorConstantAsIntegers(elt, at != nullptr ? at->getElementType() : st->getElementType(i));
+        if (converted == nullptr) {
+            return nullptr;
+        }
+        elts.push_back(converted);
+    }
+    return at != nullptr ? llvm::ConstantArray::get(at, elts) : llvm::ConstantStruct::get(st, elts);
+}
+
+void LLVMStorePointerVectorGlobalsAsIntegers(llvm::Module *M) {
+    const llvm::DataLayout &DL = M->getDataLayout();
+    llvm::SmallVector<llvm::GlobalVariable *, 8> globals;
+    for (llvm::GlobalVariable &gv : M->globals()) {
+        if (lPointerVectorsAsIntegers(gv.getValueType(), DL) != gv.getValueType()) {
+            globals.push_back(&gv);
+        }
+    }
+    for (llvm::GlobalVariable *gv : globals) {
+        llvm::Type *type = lPointerVectorsAsIntegers(gv->getValueType(), DL);
+        llvm::Constant *init = nullptr;
+        if (gv->hasInitializer()) {
+            init = lPointerVectorConstantAsIntegers(gv->getInitializer(), type);
+            if (init == nullptr) {
+                // An initializer that can't be split into lanes is kept.
+                continue;
+            }
+        }
+        llvm::GlobalVariable *newGV =
+            new llvm::GlobalVariable(*M, type, gv->isConstant(), gv->getLinkage(), init, "", gv,
+                                     gv->getThreadLocalMode(), gv->getAddressSpace(), gv->isExternallyInitialized());
+        newGV->copyAttributesFrom(gv);
+        newGV->setComdat(gv->getComdat());
+        newGV->setAlignment(DL.getPreferredAlign(gv));
+        newGV->copyMetadata(gv, 0);
+        newGV->takeName(gv);
+        gv->replaceAllUsesWith(newGV);
+        gv->eraseFromParent();
+    }
+}
+
 } // namespace ispc

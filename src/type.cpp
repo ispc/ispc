@@ -1299,9 +1299,9 @@ llvm::Type *PointerType::LLVMType(llvm::LLVMContext *ctx) const {
         return ptype;
     }
     case Variability::Varying:
-        // always the same, since we currently use int vectors for varying
-        // pointers
-        return LLVMTypes::VoidPointerVectorType;
+        // A vector of pointers, one per program instance.
+        return llvm::FixedVectorType::get(llvm::PointerType::get(*ctx, (unsigned)addrSpace),
+                                          g->target->getVectorWidth());
     case Variability::SOA: {
         ArrayType at(GetAsUniformType(), variability.soaWidth);
         return at.LLVMType(ctx);

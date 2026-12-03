@@ -65,8 +65,6 @@ struct LLVMTypes {
     static llvm::VectorType *FloatVectorType;
     static llvm::VectorType *DoubleVectorType;
     static llvm::VectorType *PtrVectorType;
-
-    static llvm::VectorType *VoidPointerVectorType;
 };
 
 /** These variables hold the corresponding LLVM constant values as a
@@ -423,5 +421,14 @@ extern AddressSpace GetAddressSpace(llvm::Value *v);
     https://reviews.llvm.org/D135780
 */
 extern void FixFunctionAttribute(llvm::Function &Fn, llvm::Attribute::AttrKind attr, llvm::MemoryEffects memEf);
+
 #endif
+
+/** Rewrites the global variables of M whose type contains vectors of
+    pointers to the same layout with vectors of pointer-sized integers, and
+    their initializers to match. LLVM 23 and later can't emit the
+    initializer of a global vector of null pointers (the AsmPrinter asserts
+    on it), and nothing reads a global's value type after optimization:
+    called once optimization is done, before the outputs are written. */
+extern void LLVMStorePointerVectorGlobalsAsIntegers(llvm::Module *M);
 } // namespace ispc
