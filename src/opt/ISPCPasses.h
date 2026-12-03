@@ -19,6 +19,7 @@
 #include "IsCompileTimeConstant.h"
 #include "LowerAMXBuiltinsPass.h"
 #include "LowerISPCIntrinsics.h"
+#include "LowerVaryingGEPs.h"
 #include "MangleOpenCLBuiltins.h"
 #include "MemoryAccess.h"
 #include "PeepholePass.h"
