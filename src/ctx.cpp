@@ -33,6 +33,46 @@
 
 namespace ispc {
 
+/** Converts a varying pointer, or the pointers of a varying slice pointer
+    { <N x ptr>, <N x i32> }, to the type to: between pointers and the
+    pointer-sized integers in which Xe function signatures and the SYCL
+    backend pass them, or between address spaces. The offsets of a slice
+    stay. Returns v unchanged for any other pair of types. */
+static llvm::Value *lConvertPointersForABI(llvm::Value *v, llvm::Type *to, llvm::InsertPosition at) {
+    llvm::Type *from = v->getType();
+    if (from == to) {
+        return v;
+    }
+    if (from->isVectorTy() && to->isVectorTy() && (from->isPtrOrPtrVectorTy() || to->isPtrOrPtrVectorTy())) {
+        if (from->isPtrOrPtrVectorTy() && to->isPtrOrPtrVectorTy() &&
+            !LLVMCanAddrSpaceCast(from->getScalarType()->getPointerAddressSpace(),
+                                  to->getScalarType()->getPointerAddressSpace())) {
+            llvm::Type *intType = g->target->getDataLayout()->getIntPtrType(from);
+            llvm::Value *address = llvm::CastInst::Create(llvm::Instruction::PtrToInt, v, intType, "", at);
+            return llvm::CastInst::Create(llvm::Instruction::IntToPtr, address, to, v->getName() + "__cast", at);
+        }
+        llvm::Instruction::CastOps op = llvm::Instruction::AddrSpaceCast;
+        if (!from->isPtrOrPtrVectorTy()) {
+            op = llvm::Instruction::IntToPtr;
+        } else if (!to->isPtrOrPtrVectorTy()) {
+            op = llvm::Instruction::PtrToInt;
+        }
+        return llvm::CastInst::Create(op, v, to, v->getName() + "__cast", at);
+    }
+    llvm::StructType *fromSlice = llvm::dyn_cast<llvm::StructType>(from);
+    llvm::StructType *toSlice = llvm::dyn_cast<llvm::StructType>(to);
+    if (fromSlice != nullptr && toSlice != nullptr && fromSlice->getNumElements() == 2 &&
+        toSlice->getNumElements() == 2 && fromSlice->getElementType(1) == toSlice->getElementType(1) &&
+        fromSlice->getElementType(0)->isVectorTy() && toSlice->getElementType(0)->isVectorTy()) {
+        llvm::Value *ptrs = llvm::ExtractValueInst::Create(v, {0}, v->getName() + "_ptrs", at);
+        llvm::Value *offsets = llvm::ExtractValueInst::Create(v, {1}, v->getName() + "_offsets", at);
+        ptrs = lConvertPointersForABI(ptrs, toSlice->getElementType(0), at);
+        llvm::Value *slice = llvm::InsertValueInst::Create(llvm::PoisonValue::get(toSlice), ptrs, {0}, "", at);
+        return llvm::InsertValueInst::Create(slice, offsets, {1}, v->getName() + "__cast", at);
+    }
+    return v;
+}
+
 /** This is a small utility structure that records information related to one
     level of nested control flow.  It's mostly used in correctly restoring
     the mask and other state as we exit control flow nesting levels.
@@ -297,6 +337,8 @@ FunctionEmitContext::FunctionEmitContext(const Function *func, Symbol *funSym, l
             SetCurrentBasicBlock(returnPoint);
             llvm::Value *retVal = LoadInst(returnValueAddressInfo, returnType, "return_value");
             SetCurrentBasicBlock(bb);
+            // On Xe, functions return varying pointers as integers.
+            retVal = lConvertPointersForABI(retVal, llvmFunction->getReturnType(), returnPoint);
             llvm::ReturnInst::Create(*g->ctx, retVal, returnPoint);
         } else {
             llvm::ReturnInst::Create(*g->ctx, returnPoint);
@@ -2041,13 +2083,12 @@ llvm::Value *FunctionEmitContext::IntToPtrInst(llvm::Value *value, llvm::Type *t
     if (fromType->isPtrOrPtrVectorTy() && toType->isPtrOrPtrVectorTy() &&
         fromType->isVectorTy() == toType->isVectorTy()) {
         // Between pointers, or vectors of pointers, of different address
-        // spaces. SPIR-V casts only to and from the generic space, so on Xe
-        // a varying pointer keeps its integer between two other spaces, as
-        // it did as a vector of integers.
-        unsigned generic = static_cast<unsigned>(AddressSpace::ispc_generic);
-        if (g->target->isXeTarget() && fromType->isVectorTy() &&
-            fromType->getScalarType()->getPointerAddressSpace() != generic &&
-            toType->getScalarType()->getPointerAddressSpace() != generic) {
+        // spaces. Where SPIR-V can't convert between them, a pointer keeps
+        // its integer, as a varying pointer did as a vector of integers, also
+        // a uniform one that is then broadcast, like NULL compared with a
+        // varying pointer.
+        if (!LLVMCanAddrSpaceCast(fromType->getScalarType()->getPointerAddressSpace(),
+                                  toType->getScalarType()->getPointerAddressSpace())) {
             llvm::Type *intType = g->target->getDataLayout()->getIntPtrType(fromType);
             llvm::Value *address =
                 CastInst(llvm::Instruction::PtrToInt, value, intType, llvm::Twine(value->getName()) + "_ptr2int");
@@ -3917,6 +3958,14 @@ llvm::Value *FunctionEmitContext::CallInst(llvm::Value *func, const FunctionType
         }
 
         AddDebugPos(ci);
+        // On Xe, functions return varying pointers as integers
+        // (FunctionType::LLVMFunctionType()).
+        if (funcType != nullptr && g->target->isXeTarget() && !funcType->GetReturnType()->IsVoidType()) {
+            llvm::Type *returnType = funcType->GetReturnType()->LLVMType(g->ctx);
+            if (returnType != nullptr) {
+                return lConvertPointersForABI(ci, returnType, bblock);
+            }
+        }
         return ci;
     } else {
         // Emit the code for a varying function call, where we have an
@@ -4125,6 +4174,8 @@ llvm::Instruction *FunctionEmitContext::ReturnInst() {
         // We have value(s) to return; load them from their storage
         // location
         llvm::Value *retVal = LoadInst(returnValueAddressInfo, function->GetReturnType(), "return_value");
+        // On Xe, functions return varying pointers as integers.
+        retVal = lConvertPointersForABI(retVal, llvmFunction->getReturnType(), bblock);
         rinst = llvm::ReturnInst::Create(*g->ctx, retVal, bblock);
     } else {
         if (!function->GetReturnType()->IsVoidType()) {
@@ -4443,6 +4494,26 @@ llvm::Value *FunctionEmitContext::XeUpdateAddrSpaceForParam(llvm::Value *val, co
     if (fType->getFunctionNumParams() >= paramIndex) {
         // We need to check addrspace for arguments with pointer type only
         llvm::Type *paramType = fType->getFunctionParamType(paramIndex);
+        // A varying slice pointer, { <N x ptr>, <N x i32> }, whose pointers
+        // the external ABI passes as integers: the pointers are converted,
+        // the offsets stay.
+        if (val->getType()->isStructTy() && paramType->isStructTy() && val->getType() != paramType) {
+            return lConvertPointersForABI(val, paramType,
+                                          atEntryBlock ? ISPC_INSERTION_POINT_INSTRUCTION(allocaBlock->getTerminator())
+                                                       : llvm::InsertPosition(bblock));
+        }
+        // A varying pointer that the external ABI passes as integers.
+        if (val->getType()->isVectorTy() && paramType->isVectorTy() &&
+            val->getType()->isPtrOrPtrVectorTy() != paramType->isPtrOrPtrVectorTy()) {
+            llvm::Instruction::CastOps op =
+                val->getType()->isPtrOrPtrVectorTy() ? llvm::Instruction::PtrToInt : llvm::Instruction::IntToPtr;
+            llvm::Instruction *pos = atEntryBlock ? allocaBlock->getTerminator() : nullptr;
+            if (pos != nullptr) {
+                return llvm::CastInst::Create(op, val, paramType, val->getName() + "__cast",
+                                              ISPC_INSERTION_POINT_INSTRUCTION(pos));
+            }
+            return CastInst(op, val, paramType, val->getName() + "__cast");
+        }
         if (val->getType()->isVectorTy() && val->getType()->getScalarType()->isPointerTy() && paramType->isVectorTy() &&
             paramType->getScalarType()->isPointerTy()) {
             // A varying pointer: cast the vector of pointers.
@@ -4534,11 +4605,21 @@ llvm::Value *FunctionEmitContext::InvokeSyclInst(llvm::Value *func, const Functi
                 argCast = BroadcastValue(argCast, typecast, argCast->getName() + "_broadcast");
             }
         }
+        // The SYCL backend takes a vector of pointers as integers.
+        if (g->target->isXeTarget() && funcType->IsExternSYCL() && argCast->getType()->isVectorTy() &&
+            argCast->getType()->isPtrOrPtrVectorTy()) {
+            argCast = PtrToIntInst(argCast, g->target->getDataLayout()->getIntPtrType(argCast->getType()));
+        }
         argsFinal.push_back(argCast);
     }
 
     llvm::Value *callResult = CallInst(func, funcType, argsFinal, returnType->IsVoidType() ? "" : "calltmp");
     if (returnType->IsVoidType() == false) {
+        // A vector of pointers, also those of a slice, comes back as integers.
+        llvm::Type *llvmReturnType = returnType->LLVMType(g->ctx);
+        if (callResult != nullptr && llvmReturnType != nullptr) {
+            callResult = lConvertPointersForABI(callResult, llvmReturnType, bblock);
+        }
         StoreInst(callResult, resultPtrInfo);
     }
 #if 0

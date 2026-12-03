@@ -1,5 +1,5 @@
 /*
-  Copyright (c) 2022-2025, Intel Corporation
+  Copyright (c) 2022-2026, Intel Corporation
 
   SPDX-License-Identifier: BSD-3-Clause
 */
@@ -19,6 +19,21 @@ bool CheckIRForXeTarget::checkAndFixIRForXe(llvm::BasicBlock &bb) {
         llvm::Instruction *inst = &*I;
         SourcePos pos;
         LLVMGetSourcePosFromMetadata(inst, &pos);
+        // SPIR-V compares integers, not vectors of pointers, so compare the
+        // addresses. InstCombine folds such a comparison of ptrtoint casts
+        // back to one of the pointers, so it is done here, after it.
+        if (llvm::ICmpInst *cmp = llvm::dyn_cast<llvm::ICmpInst>(inst);
+            cmp != nullptr && cmp->getOperand(0)->getType()->isVectorTy() &&
+            cmp->getOperand(0)->getType()->isPtrOrPtrVectorTy()) {
+            llvm::Type *intType = bb.getModule()->getDataLayout().getIntPtrType(cmp->getOperand(0)->getType());
+            for (unsigned i = 0; i < 2; ++i) {
+                cmp->setOperand(i,
+                                llvm::CastInst::Create(llvm::Instruction::PtrToInt, cmp->getOperand(i), intType,
+                                                       cmp->getOperand(i)->getName() + "_ptr2int", cmp->getIterator()));
+            }
+            modifiedAny = true;
+            continue;
+        }
         if (llvm::CallInst *ci = llvm::dyn_cast<llvm::CallInst>(inst)) {
             if (llvm::GenXIntrinsic::getGenXIntrinsicID(ci) == llvm::GenXIntrinsic::genx_lsc_prefetch_stateless) {
                 // If prefetch is supported, fix data size parameter
@@ -84,10 +99,16 @@ bool CheckIRForXeTarget::checkAndFixIRForXe(llvm::BasicBlock &bb) {
 llvm::PreservedAnalyses CheckIRForXeTarget::run(llvm::Function &F, llvm::FunctionAnalysisManager &FAM) {
     llvm::TimeTraceScope FuncScope("CheckIRForXeTarget::run", F.getName());
 
+    bool modifiedAny = false;
     for (llvm::BasicBlock &BB : F) {
-        checkAndFixIRForXe(BB);
+        modifiedAny |= checkAndFixIRForXe(BB);
     }
-    return llvm::PreservedAnalyses::all();
+    if (!modifiedAny) {
+        return llvm::PreservedAnalyses::all();
+    }
+    llvm::PreservedAnalyses PA;
+    PA.preserveSet<llvm::CFGAnalyses>();
+    return PA;
 }
 
 } // namespace ispc
