@@ -62,10 +62,13 @@ endif()
 
 set(ISPC_CCACHE "OFF" CACHE BOOL "Use ccache")
 if (ISPC_CCACHE)
-    find_program(CCACHE_PROGRAM ccache REQUIRED)
-    message(STATUS "CCACHE_EXECUTABLE: ${CCACHE_PROGRAM}")
-    # TODO CMake 3.4 introduces per-launguage launch variables
-    set_property(GLOBAL PROPERTY RULE_LAUNCH_COMPILE "${CCACHE_PROGRAM}")
+    find_program(CCACHE_EXECUTABLE ccache REQUIRED)
+    if (NOT CCACHE_EXECUTABLE)
+        message(FATAL_ERROR "ccache not found!")
+    endif()
+    message(STATUS "CCACHE_EXECUTABLE: ${CCACHE_EXECUTABLE}")
+    set(CMAKE_C_COMPILER_LAUNCHER "${CCACHE_EXECUTABLE}")
+    set(CMAKE_CXX_COMPILER_LAUNCHER "${CCACHE_EXECUTABLE}")
 endif()
 
 set(PROJECT_NAME ispc)
@@ -355,6 +358,9 @@ endif()
 
 if (WASM_ENABLED)
     find_program(EMCC_EXECUTABLE emcc REQUIRED)
+    if (NOT EMCC_EXECUTABLE)
+        message(FATAL_ERROR "emcc not found!")
+    endif()
     message(STATUS "EMCC_EXECUTABLE: ${EMCC_EXECUTABLE}")
 endif()
 
