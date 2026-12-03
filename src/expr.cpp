@@ -8740,6 +8740,12 @@ static llvm::Constant *lInAddressSpaceOf(llvm::Constant *c, llvm::Type *vectorTy
         c->getType() == elementType) {
         return c;
     }
+    // Where SPIR-V can't convert between the spaces, the pointer keeps its
+    // integer, as in IntToPtrInst().
+    if (!LLVMCanAddrSpaceCast(c->getType()->getPointerAddressSpace(), elementType->getPointerAddressSpace())) {
+        llvm::Type *intType = g->target->getDataLayout()->getIntPtrType(c->getType());
+        return llvm::ConstantExpr::getIntToPtr(llvm::ConstantExpr::getPtrToInt(c, intType), elementType);
+    }
     return llvm::ConstantExpr::getAddrSpaceCast(c, elementType);
 }
 

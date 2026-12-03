@@ -433,4 +433,10 @@ extern void FixFunctionAttribute(llvm::Function &Fn, llvm::Attribute::AttrKind a
     optimization, once the IR is generated and the standard library is
     linked. */
 extern void LLVMStorePointerVectorGlobalsAsIntegers(llvm::Module *M);
+
+/** Whether a pointer can be converted from address space fromAS to toAS
+    with an addrspacecast. SPIR-V converts only between the generic space and
+    the private, global or local one, so on Xe the other conversions keep the
+    integer of the address. */
+extern bool LLVMCanAddrSpaceCast(unsigned fromAS, unsigned toAS);
 } // namespace ispc

@@ -3210,6 +3210,26 @@ FunctionType::FunctionMangledName FunctionType::GetFunctionMangledName(bool appF
     return mangle;
 }
 
+/** The type in which Xe function signatures pass a value of the given type:
+    a varying pointer as a vector of pointer-sized integers
+    (xe_regcall-1.ispc), and the pointers of a varying slice pointer,
+    { <N x ptr>, <N x i32> }, likewise. */
+static llvm::Type *lPointersAsIntegers(const Type *type, llvm::Type *llvmType, llvm::LLVMContext *ctx) {
+    const PointerType *pt = CastType<PointerType>(type);
+    if (llvmType == nullptr || pt == nullptr || !pt->IsVaryingType()) {
+        return llvmType;
+    }
+    const llvm::DataLayout *DL = g->target->getDataLayout();
+    if (llvmType->isVectorTy() && llvmType->isPtrOrPtrVectorTy()) {
+        return DL->getIntPtrType(llvmType);
+    }
+    if (llvm::StructType *slice = llvm::dyn_cast<llvm::StructType>(llvmType);
+        slice != nullptr && pt->IsSlice() && slice->getElementType(0)->isPtrOrPtrVectorTy()) {
+        return llvm::StructType::get(*ctx, {DL->getIntPtrType(slice->getElementType(0)), slice->getElementType(1)});
+    }
+    return llvmType;
+}
+
 std::vector<llvm::Type *> FunctionType::LLVMFunctionArgTypes(llvm::LLVMContext *ctx, bool removeMask) const {
     // Get the LLVM Type *s for the function arguments
     std::vector<llvm::Type *> llvmArgTypes;
@@ -3232,7 +3252,7 @@ std::vector<llvm::Type *> FunctionType::LLVMFunctionArgTypes(llvm::LLVMContext *
                 if (argPtr->GetAddressSpace() == AddressSpace::ispc_default) {
                     argPtr = argPtr->GetWithAddrSpace(AddressSpace::ispc_generic);
                 }
-                castedArgType = argPtr->LLVMType(ctx);
+                castedArgType = lPointersAsIntegers(argPtr, argPtr->LLVMType(ctx), ctx);
             } else if (argType->IsReferenceType()) {
                 const ReferenceType *refPtr = CastType<ReferenceType>(argType);
                 if (refPtr->GetAddressSpace() == AddressSpace::ispc_default) {
@@ -3242,11 +3262,26 @@ std::vector<llvm::Type *> FunctionType::LLVMFunctionArgTypes(llvm::LLVMContext *
             }
         }
 
+        // On Xe, every function takes a varying pointer, also the pointers of
+        // a varying slice pointer, as integers, as it returns them: the
+        // device compiler doesn't take a vector of pointers as a parameter.
+        // Calls convert the pointers to integers
+        // (FunctionEmitContext::XeUpdateAddrSpaceForParam()); the function
+        // entry stores the integers to the memory of the parameter, which
+        // has the layout of the pointers.
+        if (g->target->isXeTarget() && argType->IsPointerType()) {
+            castedArgType = lPointersAsIntegers(argType, castedArgType, ctx);
+        }
+
         // For extern "SYCL" functions on Xe targets broadcast uniform parameters
         // to varying to match IGC signature by vISA level.
         if (g->target->isXeTarget() && IsExternSYCL()) {
             if (argType->IsUniformType()) {
                 castedArgType = argType->GetAsVaryingType()->LLVMType(ctx);
+            }
+            // The SYCL backend vectorizes a pointer as a vector of integers.
+            if (castedArgType != nullptr && castedArgType->isVectorTy() && castedArgType->isPtrOrPtrVectorTy()) {
+                castedArgType = g->target->getDataLayout()->getIntPtrType(castedArgType);
             }
         }
 
@@ -3302,12 +3337,18 @@ llvm::FunctionType *FunctionType::LLVMFunctionType(llvm::LLVMContext *ctx, bool 
     const Type *retType = returnType;
 
     llvm::Type *llvmReturnType = retType->LLVMType(g->ctx);
-    // For extern "SYCL" functions on XE targets broadcast uniform return value
-    // to varying to match IGC signature by vISA level.
-    if (g->target->isXeTarget() && IsExternSYCL()) {
-        if (!retType->IsVoidType() && retType->IsUniformType()) {
-            llvmReturnType = retType->GetAsVaryingType()->LLVMType(ctx);
+    if (g->target->isXeTarget()) {
+        // For extern "SYCL" functions on XE targets broadcast uniform return
+        // value to varying to match IGC signature by vISA level.
+        if (IsExternSYCL() && !retType->IsVoidType() && retType->IsUniformType()) {
+            retType = retType->GetAsVaryingType();
+            llvmReturnType = retType->LLVMType(ctx);
         }
+        // A function returns a varying pointer, also the pointers of a
+        // varying slice pointer, as integers: the device compiler doesn't
+        // take a vector of pointers as a return value, and the SYCL backend
+        // and the external ABI return them so.
+        llvmReturnType = lPointersAsIntegers(retType, llvmReturnType, ctx);
     }
     if (llvmReturnType == nullptr) {
         return nullptr;

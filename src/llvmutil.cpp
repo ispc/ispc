@@ -2239,6 +2239,19 @@ static llvm::Constant *lPointerVectorConstantAsIntegersOnce(
     return at != nullptr ? llvm::ConstantArray::get(at, elts) : llvm::ConstantStruct::get(st, elts);
 }
 
+bool LLVMCanAddrSpaceCast(unsigned fromAS, unsigned toAS) {
+    if (fromAS == toAS || !g->target->isXeTarget()) {
+        return true;
+    }
+    auto castsToGeneric = [](unsigned as) {
+        return as == static_cast<unsigned>(AddressSpace::ispc_default) ||
+               as == static_cast<unsigned>(AddressSpace::ispc_global) ||
+               as == static_cast<unsigned>(AddressSpace::ispc_local);
+    };
+    unsigned generic = static_cast<unsigned>(AddressSpace::ispc_generic);
+    return (fromAS == generic && castsToGeneric(toAS)) || (toAS == generic && castsToGeneric(fromAS));
+}
+
 void LLVMStorePointerVectorGlobalsAsIntegers(llvm::Module *M) {
     // Without a data layout the width of the pointers isn't known; the
     // globals are kept as they are.
