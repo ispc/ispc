@@ -20,7 +20,7 @@ struct A4 { float a[4]; };
 // CHECK: @gcast = global { <8 x i64>, <8 x i32> } zeroinitializer
 // CHECK: @gunif = global { ptr, i32 } zeroinitializer
 // CHECK: @garr = global [2 x { <8 x i64>, <8 x i32> }] zeroinitializer
-// CHECK: @ghold = global %{{.*}} { { <8 x i64>, <8 x i32> } zeroinitializer, <8 x i32> {{.*}} }
+// CHECK: @ghold = global {{.*}} { { <8 x i64>, <8 x i32> } zeroinitializer, <8 x i32> {{.*}} }
 soa<8> P3 * varying gnull = NULL;
 soa<8> P3 * varying gzero = 0;
 soa<8> P3 * varying gcast = (soa<8> P3 * varying)0;
@@ -68,8 +68,8 @@ void gv(soa<8> P3 * varying a) {}
 export void h(uniform int64 v) { g((soa<8> P3 * uniform)v); }
 
 // CHECK-LABEL: define void @hv(
-// CHECK: insertvalue { <8 x i64>, <8 x i32> } poison, <8 x i64> %{{.*}}, 0
-// CHECK: insertvalue { <8 x i64>, <8 x i32> } %{{.*}}, <8 x i32> zeroinitializer, 1
+// CHECK: insertvalue { <8 x ptr>, <8 x i32> } poison, <8 x ptr> %{{.*}}, 0
+// CHECK: insertvalue { <8 x ptr>, <8 x i32> } %{{.*}}, <8 x i32> zeroinitializer, 1
 export void hv(uniform int64 v) { gv((soa<8> P3 * varying)(v + programIndex)); }
 
 // CHECK-LABEL: define void @h32(
@@ -78,21 +78,21 @@ export void h32(uniform int32 v) { g((soa<8> P3 * uniform)v); }
 
 // A null pointer passed as a varying SOA pointer is smeared as a slice pointer.
 // CHECK-LABEL: define void @hnull(
-// CHECK: insertvalue { <8 x i64>, <8 x i32> }
+// CHECK: insertvalue { <8 x ptr>, <8 x i32> }
 export void hnull() {
     gv(0);
     gv(NULL);
 }
 
 // CHECK-LABEL: define void @hinit(
-// CHECK: store { <8 x i64>, <8 x i32> } zeroinitializer
+// CHECK: store { <8 x ptr>, <8 x i32> } zeroinitializer
 export void hinit() {
     soa<8> P3 *varying q = (soa<8> P3 * uniform)0;
     gv(q);
 }
 
 // CHECK-LABEL: define void @hstatic(
-// CHECK: load { <8 x i64>, <8 x i32> }, ptr @static.{{.*}}.s
+// CHECK: load { <8 x ptr>, <8 x i32> }, ptr @static.{{.*}}.s
 export void hstatic() {
     static soa<8> P3 *varying s = NULL;
     gv(s);
@@ -101,6 +101,6 @@ export void hstatic() {
 // A non-SOA uniform pointer cast to a varying SOA pointer gets a zero offset.
 // CHECK-LABEL: define void @hptr(
 // CHECK: insertvalue { ptr, i32 } %{{.*}}, i32 0, 1
-// CHECK: insertvalue { <8 x i64>, <8 x i32> } poison, <8 x i64> %{{.*}}, 0
-// CHECK: insertvalue { <8 x i64>, <8 x i32> } %{{.*}}, <8 x i32> %{{.*}}, 1
+// CHECK: insertvalue { <8 x ptr>, <8 x i32> } poison, <8 x ptr> %{{.*}}, 0
+// CHECK: insertvalue { <8 x ptr>, <8 x i32> } %{{.*}}, <8 x i32> %{{.*}}, 1
 export void hptr(uniform float *uniform p) { gv((soa<8> P3 * varying)p); }

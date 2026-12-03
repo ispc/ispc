@@ -1128,7 +1128,7 @@ static llvm::Constant *lLLVMConstantValue(const Type *type, llvm::LLVMContext *c
         if (pointerType->IsUniformType()) {
             return llvm::Constant::getNullValue(LLVMTypes::VoidPointerType);
         } else {
-            return llvm::Constant::getNullValue(LLVMTypes::VoidPointerVectorType);
+            return llvm::Constant::getNullValue(pointerType->LLVMType(ctx));
         }
     } else {
         // For vector types, first get the LLVM constant for the basetype with
@@ -1818,10 +1818,8 @@ static llvm::Value *lEmitBinaryPointerArith(BinaryExpr::Op op, llvm::Value *valu
             }
 
             // ptr - ptr
-            if (ptrType->IsUniformType()) {
-                value0 = ctx->PtrToIntInst(value0);
-                value1 = ctx->PtrToIntInst(value1);
-            }
+            value0 = ctx->PtrToIntInst(value0);
+            value1 = ctx->PtrToIntInst(value1);
 
             // Compute the difference in bytes
             llvm::Value *delta =
@@ -3743,6 +3741,14 @@ SelectExpr::SelectExpr(Expr *t, Expr *e1, Expr *e2, SourcePos p) : Expr(p, Selec
  */
 static llvm::Value *lEmitVaryingSelect(FunctionEmitContext *ctx, llvm::Value *test, llvm::Value *expr1,
                                        llvm::Value *expr2, const Type *type) {
+    // A vector of pointers is selected directly: a masked store through
+    // memory would reload the pointers as integers.
+    if (test != nullptr && expr1 != nullptr && expr2 != nullptr && expr1->getType()->isVectorTy() &&
+        expr1->getType()->getScalarType()->isPointerTy()) {
+        llvm::Value *on = ctx->CmpInst(llvm::Instruction::ICmp, llvm::CmpInst::ICMP_NE, test,
+                                       llvm::Constant::getNullValue(test->getType()), "select_test");
+        return ctx->SelectInst(on, expr1, expr2, "selectexpr_ptrs");
+    }
 
     AddressInfo *resultPtrInfo = ctx->AllocaInst(type, "selectexpr_tmp");
     Assert(resultPtrInfo != nullptr);
@@ -7931,9 +7937,12 @@ llvm::Value *TypeCastExpr::GetValue(FunctionEmitContext *ctx) const {
                 // bitcast to the actual pointer type
                 return ctx->BitCastInst(value, toType->LLVMType(g->ctx));
             } else if (fromType->IsVaryingType() && toType->IsVaryingType()) {
-                // both are vectors of ints already, nothing to do at the IR
-                // level
-                return value;
+                // Both are vectors of pointers; only the address space may
+                // differ.
+                if (toPointerType->IsSlice() || value->getType() == toType->LLVMType(g->ctx)) {
+                    return value;
+                }
+                return ctx->IntToPtrInst(value, toType->LLVMType(g->ctx));
             } else {
                 // Uniform -> varying pointer conversion
                 AssertPos(pos, fromType->IsUniformType() && toType->IsVaryingType());
@@ -7943,15 +7952,13 @@ llvm::Value *TypeCastExpr::GetValue(FunctionEmitContext *ctx) const {
                     // already been converted to a uniform slice pointer above.
                     llvm::Value *ptr = ctx->ExtractInst(value, 0);
                     llvm::Value *offset = ctx->ExtractInst(value, 1);
-                    ptr = ctx->PtrToIntInst(ptr);
                     ptr = ctx->SmearUniform(ptr);
                     offset = ctx->SmearUniform(offset);
                     return ctx->MakeSlicePointer(ptr, offset);
                 } else {
-                    // Otherwise we just bitcast it to an int and smear it
-                    // out to a vector
+                    // Otherwise we smear the pointer out to a vector of
+                    // pointers.
                     AssertPos(pos, !fromPointerType->IsSlice());
-                    value = ctx->PtrToIntInst(value);
                     return ctx->SmearUniform(value);
                 }
             }
@@ -8534,10 +8541,6 @@ static llvm::Constant *lSmearConstant(llvm::Constant *c, const Type *constType) 
     }
 }
 
-static llvm::Constant *lPtrToIntConstant(llvm::Constant *c) {
-    return c->getType()->isPointerTy() ? llvm::ConstantExpr::getPtrToInt(c, LLVMTypes::PointerIntType) : c;
-}
-
 static llvm::Constant *lConvertPointerConstant(llvm::Constant *c, const Type *constType) {
     if (c == nullptr || constType->IsUniformType()) {
         return c;
@@ -8556,13 +8559,13 @@ static llvm::Constant *lConvertPointerConstant(llvm::Constant *c, const Type *co
             Assert(m->errorCount > 0);
             return nullptr;
         }
-        llvm::Constant *ptr = lSmearConstant(lPtrToIntConstant(c->getAggregateElement(0u)), constType);
+        llvm::Constant *ptr = lSmearConstant(c->getAggregateElement(0u), constType);
         llvm::Constant *offset = lSmearConstant(c->getAggregateElement(1u), constType);
         return llvm::ConstantStruct::get(st, {ptr, offset});
     }
 
-    // Convert the pointer to an int and then smear it to a vector or array
-    return lSmearConstant(lPtrToIntConstant(c), constType);
+    // Smear the pointer to a vector or array of pointers
+    return lSmearConstant(c, constType);
 }
 
 std::pair<llvm::Constant *, bool> TypeCastExpr::GetConstant(const Type *constType) const {
@@ -10543,7 +10546,7 @@ llvm::Value *NewExpr::GetValue(FunctionEmitContext *ctx) const {
         if (g->target->is32Bit()) {
             // Convert i64 vector values to i32 if we are compiling to a
             // 32-bit target.
-            ptrValue = ctx->TruncInst(ptrValue, LLVMTypes::VoidPointerVectorType, "ptr_to_32bit");
+            ptrValue = ctx->TruncInst(ptrValue, LLVMTypes::Int32VectorType, "ptr_to_32bit");
         }
 
         if (initExpr != nullptr) {
@@ -10576,7 +10579,8 @@ llvm::Value *NewExpr::GetValue(FunctionEmitContext *ctx) const {
             }
         }
 
-        return ptrValue;
+        // __new_varying*() returns the pointers as integers.
+        return ctx->IntToPtrInst(ptrValue, retType->LLVMType(g->ctx), "new_ptrs");
     } else {
         // For uniform news, we just need to cast the void * to be a
         // pointer of the return type and to run the code for initializers,

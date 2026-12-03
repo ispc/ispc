@@ -17,6 +17,7 @@
 #include "ispc_version.h"
 #include "llvmutil.h"
 #include "opt.h"
+#include "opt/LowerVaryingGEPs.h"
 #include "stmt.h"
 #include "sym.h"
 #include "type.h"
@@ -437,6 +438,9 @@ int Module::CompileFile() {
     }
 
     debugDumpModule(module, "GenerateIR", pre_stage++);
+    // The optimizer expects varying addresses as integers for now. After the
+    // dump, which shows the vectors of pointers that the frontend emits.
+    LowerVaryingGEPs(*module);
 
     if (!g->genStdlib) {
         llvm::TimeTraceScope TimeScope("DefineStdlib");
@@ -466,6 +470,9 @@ int Module::CompileFile() {
         llvm::TimeTraceScope TimeScope("Optimize");
         if (errorCount == 0) {
             Optimize(module, g->opt.level);
+            // Before the outputs are written; in a multi-target compilation
+            // also before the initializers are moved to the dispatch module.
+            LLVMStorePointerVectorGlobalsAsIntegers(module);
         }
     }
 
@@ -3230,6 +3237,8 @@ int Module::LinkAndOutput(std::vector<std::string> linkFiles, OutputType outputT
         inputStream.close();
     }
     if (!outFileName.empty()) {
+        // The linked modules may come from another compiler.
+        LLVMStorePointerVectorGlobalsAsIntegers(llvmLink.get());
         if ((outputType == Bitcode) || (outputType == BitcodeText)) {
             writeBitcode(llvmLink.get(), outFileName, outputType);
         }
