@@ -332,12 +332,6 @@ bool lLower(llvm::Instruction *inst, const llvm::DataLayout &DL, MaybeDead &mayb
 
 llvm::PreservedAnalyses LowerPointerVectorsPass::run(llvm::Function &F, llvm::FunctionAnalysisManager &FAM) {
     llvm::TimeTraceScope FuncScope("LowerPointerVectorsPass::run", F.getName());
-    // The integers are of the pointer width, which a module without a data
-    // layout doesn't give. ISPC always sets the layout; an input to ispc-opt
-    // may not, and is left as it is.
-    if (F.getParent()->getDataLayoutStr().empty()) {
-        return llvm::PreservedAnalyses::all();
-    }
     const llvm::DataLayout &DL = F.getParent()->getDataLayout();
     // In program order, so that a value is lowered before the instructions
     // that use it in the same block, and its inttoptr is looked through. A

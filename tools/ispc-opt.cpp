@@ -157,9 +157,14 @@ int main(int argc, char **argv) {
 
     ispc::ISPCTarget target = ispc::ParseISPCTarget(TargetTarget.getValue());
 
-    // TODO: here, we rely on arch and cpu autodetection in ispc::Target constructor.
-    ispc::g->target =
-        new ispc::Target(ispc::Arch::none, nullptr, target, ispc::PICLevel::NotPIC, ispc::MCModel::Default, false);
+    // Without --arch and --cpu, the ispc::Target constructor detects them.
+    ispc::Arch arch = TargetArch.empty() ? ispc::Arch::none : ispc::ParseArch(TargetArch.getValue());
+    if (arch == ispc::Arch::error) {
+        ispc::Error(ispc::SourcePos(), "Unsupported architecture: %s", TargetArch.getValue().c_str());
+        return 1;
+    }
+    const char *cpu = TargetCPU.empty() ? nullptr : TargetCPU.getValue().c_str();
+    ispc::g->target = new ispc::Target(arch, cpu, target, ispc::PICLevel::NotPIC, ispc::MCModel::Default, false);
     if (!ispc::g->target->isValid()) {
         ispc::Error(ispc::SourcePos(), "Unsupported target\n");
         return 1;
@@ -182,6 +187,12 @@ int main(int argc, char **argv) {
     if (!M.get()) {
         err.print(argv[0], errs());
         return 1;
+    }
+    // As opt does, a module without a data layout gets the one of its target,
+    // here the ISPC target, as the modules of ispc do. LLVM's default layout
+    // has 64-bit pointers, which a pass would use on a 32-bit target.
+    if (M->getDataLayoutStr().empty()) {
+        M->setDataLayout(*ispc::g->target->getDataLayout());
     }
 
     ToolOutputFile Out(OutputFilename, EC, sys::fs::OF_None);
