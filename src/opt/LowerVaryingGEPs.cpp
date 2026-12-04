@@ -9,6 +9,9 @@
 #include <llvm/ADT/DenseMap.h>
 #include <llvm/IR/IRBuilder.h>
 #include <llvm/Transforms/Utils/Local.h>
+#if ISPC_LLVM_VERSION >= ISPC_LLVM_24_0
+#include <llvm/Transforms/Utils/MetadataUtils.h>
+#endif
 
 namespace ispc {
 
@@ -252,7 +255,7 @@ bool lLower(llvm::Instruction *inst, const llvm::DataLayout &DL, MaybeDead &mayb
             }
             intPhi->addIncoming(value, block);
         }
-        builder.SetInsertPoint(phi->getParent(), phi->getParent()->getFirstInsertionPt());
+        builder.SetInsertPoint(phi->getParent()->getFirstInsertionPt());
         lReplace(builder, phi, intPhi, maybeDead);
         return true;
     }
