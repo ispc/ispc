@@ -754,6 +754,12 @@ static void lExtractConstOffsets(const std::vector<llvm::CallInst *> &coalesceGr
         int nElts = 0;
         bool ok = LLVMExtractVectorInts(offsets, endPtr, &nElts);
         Assert(ok && nElts == width);
+        // The offsets are signed, as the lowering extends them: an offset
+        // of -8 in 32 bits isn't 2^32 - 8 bytes.
+        const unsigned bits = offsets->getType()->getScalarSizeInBits();
+        for (int j = 0; j < width; ++j) {
+            endPtr[j] = llvm::SignExtend64(endPtr[j], bits);
+        }
     }
 
     for (int i = 0; i < (int)constOffsets->size(); ++i) {
