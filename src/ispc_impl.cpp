@@ -39,10 +39,16 @@
 // LLVM JIT headers
 #include <llvm/ExecutionEngine/ExecutionEngine.h>
 #include <llvm/ExecutionEngine/JITSymbol.h>
+#include <llvm/ExecutionEngine/Orc/CompileUtils.h>
+#include <llvm/ExecutionEngine/Orc/JITTargetMachineBuilder.h>
 #include <llvm/ExecutionEngine/Orc/LLJIT.h>
 #include <llvm/ExecutionEngine/Orc/RTDyldObjectLinkingLayer.h>
 #include <llvm/ExecutionEngine/Orc/Shared/ExecutorAddress.h>
 #include <llvm/ExecutionEngine/Orc/ThreadSafeModule.h>
+#if ISPC_LLVM_VERSION >= ISPC_LLVM_24_0
+#include <llvm/Support/LibraryOptionsContext.h>
+#endif
+#include <llvm/Target/TargetMachine.h>
 #endif
 
 // Standard C++ headers
@@ -133,6 +139,27 @@ class GlobalStateGuard {
     Target *savedTarget;
 };
 
+// Makes an engine's Globals the current ones (g) for the duration of an
+// engine call, so that the options and target of one engine are not changed by
+// creating or using another one. Engines without their own Globals (outside
+// the library build) use the current ones.
+class EngineGlobalsScope {
+  public:
+    explicit EngineGlobalsScope(Globals *engineGlobals) : savedGlobals(g) {
+        if (engineGlobals != nullptr) {
+            g = engineGlobals;
+        }
+    }
+
+    ~EngineGlobalsScope() { g = savedGlobals; }
+
+    EngineGlobalsScope(const EngineGlobalsScope &) = delete;
+    EngineGlobalsScope &operator=(const EngineGlobalsScope &) = delete;
+
+  private:
+    Globals *savedGlobals;
+};
+
 /**
  * @brief Implementation class for ISPCEngine
  *
@@ -151,6 +178,10 @@ class ISPCEngine::Impl {
         m_output.type = Module::OutputType::Object; // Default output type
     }
 
+    // The engine's own options, target and LLVM context in the library build.
+    // Declared first, so that it outlives everything that refers to it.
+    std::unique_ptr<Globals> m_globals;
+
     // Fields populated by ParseCommandLineArgs
     std::string m_file;
     Arch m_arch{Arch::none};
@@ -164,7 +195,15 @@ class ISPCEngine::Impl {
 #ifdef ISPC_JIT_ON
     // JIT-related fields
     bool m_isJitMode{false};
+#if ISPC_LLVM_VERSION >= ISPC_LLVM_24_0
+    // The library options (e.g. -x86-asm-syntax) of m_jit's TargetMachine,
+    // which reads them during code generation. Declared before m_jit so that
+    // they outlive it.
+    std::unique_ptr<llvm::cl::LibraryOptionsContext> m_jitLibraryOptions;
+#endif
     std::unique_ptr<llvm::orc::LLJIT> m_jit;
+    // How m_jit runs code in this process, which the target for it takes.
+    JitHost m_jitHost;
 
     // User-provided runtime functions storage
     // Maps function name to function pointer for runtime functions
@@ -232,17 +271,25 @@ class ISPCEngine::Impl {
             return 1;
         }
 
-        // Initialize JIT if needed
-        if (!InitializeJit()) {
+        // Prepare the JIT if needed: ORC chooses how it runs code in this
+        // process, which the target needs before it is created.
+        llvm::orc::LLJITBuilder jitBuilder;
+        if (!m_isJitMode && !PrepareJit(jitBuilder)) {
             return 1;
         }
 
-        // Compile ISPC file to LLVM module
-        auto llvmModule =
-            Module::CompileToLLVMModule(filename.c_str(), m_arch, m_cpu.empty() ? nullptr : m_cpu.c_str(), m_targets);
+        // Compile ISPC file to LLVM module. This also creates the target.
+        auto llvmModule = Module::CompileToLLVMModule(filename.c_str(), m_arch, m_cpu.empty() ? nullptr : m_cpu.c_str(),
+                                                      m_targets, m_jitHost);
         if (!llvmModule) {
             return 1;
         }
+
+        // Initialize JIT if needed
+        if (!m_isJitMode && !InitializeJit(jitBuilder)) {
+            return 1;
+        }
+        Module::PrepareForCodegen(llvmModule.get());
 
         // Create a fresh context for this module
         auto context = std::make_unique<llvm::LLVMContext>();
@@ -385,6 +432,10 @@ class ISPCEngine::Impl {
             // Store the released pointer to acknowledge we're intentionally leaking it
             // during shutdown to avoid LLVM destruction order issues
             [[maybe_unused]] auto *leaked_jit = m_jit.release();
+#if ISPC_LLVM_VERSION >= ISPC_LLVM_24_0
+            // The leaked JIT keeps pointing to its library options.
+            [[maybe_unused]] auto *leaked_options = m_jitLibraryOptions.release();
+#endif
         }
     }
 #else
@@ -394,13 +445,60 @@ class ISPCEngine::Impl {
 #endif
 
 #ifdef ISPC_JIT_ON
-    bool InitializeJit() {
-        if (m_isJitMode) {
-            return true;
+    // Prepares the builder of the JIT, which configures the triple,
+    // TargetOptions and relocation and code models of the code it runs (e.g.
+    // PIC and the small code model with JITLink), and keeps them in m_jitHost.
+    bool PrepareJit(llvm::orc::LLJITBuilder &jitBuilder) {
+        auto jtmbOrError = llvm::orc::JITTargetMachineBuilder::detectHost();
+        if (!jtmbOrError) {
+            Error(SourcePos(), "Failed to detect the JIT host: %s", llvm::toString(jtmbOrError.takeError()).c_str());
+            return false;
+        }
+        jitBuilder.setJITTargetMachineBuilder(std::move(*jtmbOrError));
+        if (auto err = jitBuilder.prepareForConstruction()) {
+            Error(SourcePos(), "Failed to prepare JIT engine: %s", llvm::toString(std::move(err)).c_str());
+            return false;
+        }
+        const llvm::orc::JITTargetMachineBuilder &jtmb = *jitBuilder.getJITTargetMachineBuilder();
+        m_jitHost = {jtmb.getTargetTriple(),    jtmb.getCPU(),      jtmb.getFeatures().getString(), jtmb.getOptions(),
+                     jtmb.getRelocationModel(), jtmb.getCodeModel()};
+        return true;
+    }
+
+    // Creates the JIT from the builder that PrepareJit() prepared.
+    bool InitializeJit(llvm::orc::LLJITBuilder &jitBuilder) {
+        Target *target = g->target;
+        if (!target || !target->IsForJit() || !target->GetTargetMachine()) {
+            Error(SourcePos(), "No target machine for JIT compilation.");
+            return false;
         }
 
-        // Create LLJIT instance - it will manage its own context
-        auto jitBuilder = llvm::orc::LLJITBuilder();
+#if ISPC_LLVM_VERSION >= ISPC_LLVM_24_0
+        // The target's TargetOptions point to the library options in g->ctx,
+        // which is deleted when another engine is created. Give the JIT its own
+        // copy.
+        auto libraryOptions = std::make_unique<llvm::cl::LibraryOptionsContext>();
+        libraryOptions->assign(g->ctx->getLibraryOptions());
+        const llvm::cl::LibraryOptionsContext *jitLibraryOptions = libraryOptions.get();
+#endif
+
+        // Compile with a TargetMachine that the target creates like its own,
+        // which it made from m_jitHost: the module was optimized for it and
+        // has its triple and data layout.
+        jitBuilder.setDataLayout(*target->getDataLayout());
+        jitBuilder.setCompileFunctionCreator(
+            [=](llvm::orc::JITTargetMachineBuilder)
+                -> llvm::Expected<std::unique_ptr<llvm::orc::IRCompileLayer::IRCompiler>> {
+                std::unique_ptr<llvm::TargetMachine> tm = target->CreateTargetMachine();
+                if (!tm) {
+                    return llvm::make_error<llvm::StringError>("Failed to create the target machine",
+                                                               llvm::inconvertibleErrorCode());
+                }
+#if ISPC_LLVM_VERSION >= ISPC_LLVM_24_0
+                tm->Options.MCOptions.LibraryOptions = jitLibraryOptions;
+#endif
+                return std::make_unique<llvm::orc::TMOwningSimpleCompiler>(std::move(tm));
+            });
         auto jitOrError = jitBuilder.create();
 
         if (!jitOrError) {
@@ -409,6 +507,11 @@ class ISPCEngine::Impl {
         }
 
         m_jit = std::move(*jitOrError);
+#if ISPC_LLVM_VERSION >= ISPC_LLVM_24_0
+        // Replaced after m_jit, as a JIT left by a failed initialization may
+        // still use the previous options.
+        m_jitLibraryOptions = std::move(libraryOptions);
+#endif
 
         // Add process symbols generator to find runtime functions from the current process
         auto processSymbolsGenerator =
@@ -546,11 +649,12 @@ std::unique_ptr<ISPCEngine> ISPCEngine::CreateFromCArgs(int argc, char *argv[]) 
     auto instance = std::unique_ptr<ISPCEngine>(new ISPCEngine());
 
 #ifdef ISPC_IS_LIBRARY
-    // When used as a library, create a fresh Globals instance for each engine
-    // to ensure complete state isolation.
-    delete g;
-    g = new Globals();
-
+    // When used as a library, each engine has its own Globals instance to
+    // ensure complete state isolation. It is made current for each call.
+    instance->pImpl->m_globals = std::make_unique<Globals>();
+#endif
+    EngineGlobalsScope scope(instance->pImpl->m_globals.get());
+#ifdef ISPC_IS_LIBRARY
     // Initialize library-specific paths for the fresh globals instance
     initializePaths(g_libPath.c_str());
 #endif
@@ -610,25 +714,42 @@ void Shutdown() {
     }
 }
 
-int ISPCEngine::Execute() { return pImpl->Execute(); }
+int ISPCEngine::Execute() {
+    EngineGlobalsScope scope(pImpl->m_globals.get());
+    return pImpl->Execute();
+}
 
-int ISPCEngine::CompileFromFileToJit(const std::string &filename) { return pImpl->CompileFromFileToJit(filename); }
+int ISPCEngine::CompileFromFileToJit(const std::string &filename) {
+    EngineGlobalsScope scope(pImpl->m_globals.get());
+    return pImpl->CompileFromFileToJit(filename);
+}
 
-void *ISPCEngine::GetJitFunction(const std::string &functionName) { return pImpl->GetJitFunction(functionName); }
+void *ISPCEngine::GetJitFunction(const std::string &functionName) {
+    EngineGlobalsScope scope(pImpl->m_globals.get());
+    return pImpl->GetJitFunction(functionName);
+}
 
 bool ISPCEngine::IsJitMode() const { return pImpl->IsJitMode(); }
 
-void ISPCEngine::ClearJitCode() { pImpl->ClearJitCode(); }
+void ISPCEngine::ClearJitCode() {
+    EngineGlobalsScope scope(pImpl->m_globals.get());
+    pImpl->ClearJitCode();
+}
 
 bool ISPCEngine::SetJitRuntimeFunction(const std::string &functionName, void *functionPtr) {
+    EngineGlobalsScope scope(pImpl->m_globals.get());
     return pImpl->SetJitRuntimeFunction(functionName, functionPtr);
 }
 
 void ISPCEngine::ClearJitRuntimeFunction(const std::string &functionName) {
+    EngineGlobalsScope scope(pImpl->m_globals.get());
     pImpl->ClearJitRuntimeFunction(functionName);
 }
 
-void ISPCEngine::ClearJitRuntimeFunctions() { pImpl->ClearJitRuntimeFunctions(); }
+void ISPCEngine::ClearJitRuntimeFunctions() {
+    EngineGlobalsScope scope(pImpl->m_globals.get());
+    pImpl->ClearJitRuntimeFunctions();
+}
 
 // Function that uses C-style argc/argv interface
 int CompileFromCArgs(int argc, char *argv[]) {
