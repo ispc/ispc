@@ -26,6 +26,7 @@
 #include <sstream>
 #include <stdio.h>
 
+#include <llvm/Analysis/ValueTracking.h>
 #include <llvm/IR/CallingConv.h>
 #include <llvm/IR/DerivedTypes.h>
 #include <llvm/IR/Function.h>
@@ -3262,6 +3263,191 @@ UnmaskedStmt *UnmaskedStmt::Instantiate(TemplateInstantiation &templInst) const 
 // ReturnStmt
 
 ReturnStmt::ReturnStmt(Expr *e, SourcePos p) : Stmt(p, ReturnStmtID), expr(e), hasExpr(e != nullptr) {}
+
+/** Storage that a returned pointer or reference may point into: a variable,
+    or memory from alloca() when sym is nullptr.  pos is the position of the
+    returned value that it was found in. */
+struct ReturnedStorage {
+    const Symbol *sym;
+    SourcePos pos;
+};
+
+static void lGetPointeeStorage(Expr *expr, SourcePos pos, std::vector<ReturnedStorage> &storage);
+
+/** Given an lvalue expression, collects the storage that it is part of.
+    Element and member accesses are looked through; when they go through a
+    pointer, as a dereference does, the storage is the one the pointer
+    points into.  Anything reached through a reference lives somewhere else
+    and is not collected.  pos is the position of the returned value that
+    the expression is part of. */
+static void lGetLValueStorage(Expr *expr, SourcePos pos, std::vector<ReturnedStorage> &storage) {
+    if (expr == nullptr) {
+        return;
+    }
+    const Type *type = expr->GetType();
+    if (type == nullptr || IsReferenceType(type)) {
+        // This includes reference members of a struct: the storage they
+        // refer to doesn't belong to the struct.
+        return;
+    }
+
+    if (llvm::isa<SymbolExpr>(expr) || llvm::isa<ConstSymbolExpr>(expr)) {
+        storage.push_back({expr->GetBaseSymbol(), pos});
+    } else if (IndexExpr *ie = llvm::dyn_cast<IndexExpr>(expr)) {
+        if (ie->baseExpr == nullptr) {
+            return;
+        }
+        const Type *baseType = ie->baseExpr->GetType();
+        if (CastType<SequentialType>(baseType) != nullptr) {
+            lGetLValueStorage(ie->baseExpr, pos, storage);
+        } else if (CastType<PointerType>(baseType) != nullptr) {
+            lGetPointeeStorage(ie->baseExpr, pos, storage);
+        }
+    } else if (MemberExpr *me = llvm::dyn_cast<MemberExpr>(expr)) {
+        if (me->expr == nullptr) {
+            return;
+        }
+        if (CastType<PointerType>(me->expr->GetType()) != nullptr) {
+            lGetPointeeStorage(me->expr, pos, storage);
+        } else {
+            lGetLValueStorage(me->expr, pos, storage);
+        }
+    } else if (PtrDerefExpr *pde = llvm::dyn_cast<PtrDerefExpr>(expr)) {
+        lGetPointeeStorage(pde->expr, pos, storage);
+    }
+}
+
+/** Returns true if a value of the given type can hold an address: a pointer,
+    a reference, or an integer type that a pointer can be cast to without
+    losing information. */
+static bool lCanHoldAddress(const Type *type) {
+    if (type == nullptr) {
+        return false;
+    }
+    if (CastType<PointerType>(type) != nullptr || IsReferenceType(type)) {
+        return true;
+    }
+    const AtomicType *atomicType = CastType<AtomicType>(type);
+    if (atomicType == nullptr) {
+        return false;
+    }
+    switch (atomicType->basicType) {
+    case AtomicType::TYPE_INT64:
+    case AtomicType::TYPE_UINT64:
+        return true;
+    case AtomicType::TYPE_INT32:
+    case AtomicType::TYPE_UINT32:
+        return g->target->is32Bit();
+    default:
+        return false;
+    }
+}
+
+/** Given an expression that evaluates to a pointer or to a reference,
+    collects the storage that the result may point into.  Type casts that
+    keep the address, pointer arithmetic, plain assignment, the comma
+    operator and both values of a conditional are looked through.  Loads,
+    such as the one that turns a reference into a value, are not.  pos is
+    the position of the returned value that the expression is part of; the
+    value that an assignment, the comma operator or a conditional evaluates
+    to has its own position, so that a warning points to the line it is on. */
+static void lGetPointeeStorage(Expr *expr, SourcePos pos, std::vector<ReturnedStorage> &storage) {
+    if (expr == nullptr) {
+        return;
+    }
+
+    if (TypeCastExpr *tce = llvm::dyn_cast<TypeCastExpr>(expr)) {
+        // A cast to a type that can't hold an address, such as bool, leaves
+        // nothing that points to the original storage.
+        if (lCanHoldAddress(tce->GetType())) {
+            lGetPointeeStorage(tce->expr, pos, storage);
+        }
+    } else if (AddressOfExpr *aoe = llvm::dyn_cast<AddressOfExpr>(expr)) {
+        lGetLValueStorage(aoe->expr, pos, storage);
+    } else if (ReferenceExpr *re = llvm::dyn_cast<ReferenceExpr>(expr)) {
+        // A reference that is formed here refers to the given lvalue;
+        // references that come from elsewhere are not looked through.
+        lGetLValueStorage(re->expr, pos, storage);
+    } else if (llvm::isa<AllocaExpr>(expr)) {
+        storage.push_back({nullptr, pos});
+    } else if (SelectExpr *se = llvm::dyn_cast<SelectExpr>(expr)) {
+        if (se->expr1 != nullptr) {
+            lGetPointeeStorage(se->expr1, se->expr1->pos, storage);
+        }
+        if (se->expr2 != nullptr) {
+            lGetPointeeStorage(se->expr2, se->expr2->pos, storage);
+        }
+    } else if (AssignExpr *ae = llvm::dyn_cast<AssignExpr>(expr)) {
+        // A plain assignment evaluates to the assigned value.
+        if (ae->op == AssignExpr::Assign && ae->rvalue != nullptr) {
+            lGetPointeeStorage(ae->rvalue, ae->rvalue->pos, storage);
+        }
+    } else if (BinaryExpr *be = llvm::dyn_cast<BinaryExpr>(expr)) {
+        if (be->op == BinaryExpr::Comma) {
+            if (be->arg1 != nullptr) {
+                lGetPointeeStorage(be->arg1, be->arg1->pos, storage);
+            }
+        } else if ((be->op == BinaryExpr::Add || be->op == BinaryExpr::Sub) && be->arg0 != nullptr &&
+                   be->arg1 != nullptr && CastType<PointerType>(be->GetType()) != nullptr) {
+            // Only one of the operands of pointer arithmetic is a pointer.
+            lGetPointeeStorage((CastType<PointerType>(be->arg0->GetType()) != nullptr) ? be->arg0 : be->arg1, pos,
+                               storage);
+        }
+    } else if (CastType<ArrayType>(expr->GetType()) != nullptr) {
+        // The array is implicitly converted to a pointer to its first element.
+        lGetLValueStorage(expr, pos, storage);
+    }
+}
+
+/** Returns true if the storage is allocated on the stack of the function that
+    is being emitted.  For a variable, this tells apart locals and
+    parameters from globals and static locals.  Symbol::parentFunction can't
+    be used for this, as it is also set for the copies of global symbols
+    that are made when a function template is instantiated. */
+static bool lIsOnStack(const ReturnedStorage &storage) {
+    if (storage.sym == nullptr) {
+        // Memory from alloca().
+        return true;
+    }
+    const Symbol *sym = storage.sym;
+    return IsReferenceType(sym->type) == false && sym->storageInfo != nullptr &&
+           llvm::isa<llvm::AllocaInst>(sym->storageInfo->getPointer());
+}
+
+void ispc::CheckReturnOfStackAddress(Expr *expr, llvm::Value *value, const Function *func) {
+    const Type *returnType = func->GetReturnType();
+    const bool returnsReference = IsReferenceType(returnType);
+    if (returnsReference == false && CastType<PointerType>(returnType) == nullptr) {
+        return;
+    }
+    const char *what = returnsReference ? "Reference to" : "Address of";
+
+    // Look for the storage in the expression first, so that the warning can
+    // name the variable and point to the value that it is returned in.
+    std::vector<ReturnedStorage> storage;
+    lGetPointeeStorage(expr, expr->pos, storage);
+    auto it = std::find_if(storage.begin(), storage.end(), lIsOnStack);
+    if (it != storage.end()) {
+        if (it->sym == nullptr) {
+            Warning(it->pos, "%s stack memory returned.", what);
+        } else {
+            Warning(it->pos, "%s stack memory associated with %s \"%s\" returned.", what,
+                    func->IsParameter(it->sym) ? "parameter" : "local variable", it->sym->name.c_str());
+        }
+        return;
+    }
+
+    // A temporary that a reference is bound to is found in the generated
+    // code instead, as that is where it is decided whether the reference
+    // needs one: a returned pointer that is based on an alloca of the
+    // function no longer points to valid memory.  The values of a
+    // conditional aren't followed here, as the warning couldn't point to
+    // the one that holds the temporary.
+    if (value != nullptr && value->getType()->isPointerTy() &&
+        llvm::isa<llvm::AllocaInst>(llvm::getUnderlyingObject(value))) {
+        Warning(expr->pos, "%s stack memory returned.", what);
+    }
+}
 
 void ReturnStmt::EmitCode(FunctionEmitContext *ctx) const {
     if (!ctx->GetCurrentBasicBlock()) {
