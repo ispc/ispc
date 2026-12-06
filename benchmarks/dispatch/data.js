@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1795918150943,
+  "lastUpdate": 1796522692169,
   "repoUrl": "https://github.com/ispc/ispc",
   "entries": {
     "dispatch (sse4-i32x4,avx2-i32x8,avx512gnr-x8)": [
@@ -374,6 +374,40 @@ window.BENCHMARK_DATA = {
             "value": 1435756117.105484,
             "unit": "ns/iter",
             "extra": "iterations: 5\ncpu: 212990690.9999999 ns\nthreads: 1"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "Arina Neshlyaeva",
+            "username": "aneshlya",
+            "email": "arina.neshlyaeva@intel.com"
+          },
+          "committer": {
+            "name": "aneshlya",
+            "username": "aneshlya",
+            "email": "arina.neshlyaeva@intel.com"
+          },
+          "id": "3faea6a883ac773ca7d420c81320c99009c9e60e",
+          "message": "Fix #3984: Sign extend the 32-bit constant offsets of coalesced gathers\n\nThe coalescer read the constant offsets of a factored gather zero extended,\nso a negative 32-bit offset like the -8 of p[-2 * programIndex] became\n2^32 - 8 and the coalesced loads read 4 GiB past the array. The offsets are\nnow sign extended from their width, as the lowering extends them.\n\nCo-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-04T17:17:02Z",
+          "url": "https://github.com/ispc/ispc/commit/3faea6a883ac773ca7d420c81320c99009c9e60e"
+        },
+        "date": 1796522690569,
+        "tool": "googlecpp",
+        "benches": [
+          {
+            "name": "16_dispatcher_overhead/dispatcher_overhead_test/4096",
+            "value": 224461266.3052976,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 222411421.9999999 ns\nthreads: 1"
+          },
+          {
+            "name": "16_dispatcher_overhead/dispatcher_overhead_test_multithread/10000",
+            "value": 1435033312.998712,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 210380198.00000018 ns\nthreads: 1"
           }
         ]
       }
