@@ -503,6 +503,9 @@ saturation_arithmetic_novec()
 
 declare <WIDTH x i32> @llvm.ctpop.TYPE_SUFFIX(i32)(<WIDTH x i32>) nounwind readnone
 declare <WIDTH x i64> @llvm.ctpop.TYPE_SUFFIX(i64)(<WIDTH x i64>) nounwind readnone
+declare <8 x i64> @llvm.ctpop.v8i64(<8 x i64>) nounwind readnone
+declare <8 x i64> @llvm.x86.avx512.vpermi2var.q.512(<8 x i64>, <8 x i64>, <8 x i64>) nounwind readnone
+declare i1 @llvm.is.constant.i1(i1) nounwind readnone
 
 define <WIDTH x i32> @__popcnt_int32_varying(<WIDTH x i32> %0, <WIDTH x MASK> %mask) nounwind readnone alwaysinline {
   %call = call <WIDTH x i32> @llvm.ctpop.TYPE_SUFFIX(i32)(<WIDTH x i32> %0)
@@ -510,7 +513,99 @@ define <WIDTH x i32> @__popcnt_int32_varying(<WIDTH x i32> %0, <WIDTH x MASK> %m
   ret <WIDTH x i32> %masked
 }
 
+;; Count the bits in each i64 lane, keep the low 32 bits, and zero inactive lanes.
+;; If LLVM can prove the odd lanes are inactive, gather the even lanes with
+;; VPERMI2Q before counting. Each count fits in 32 bits, so its upper half
+;; supplies the zero for the next odd lane.
+;; VPERMI2D and VPERMI2Q instruction reference.
+;; https://www.felixcloutier.com/x86/vpermi2w:vpermi2d:vpermi2q:vpermi2ps:vpermi2pd
 define <WIDTH x i32> @__popcnt_int64_varying(<WIDTH x i64> %0, <WIDTH x MASK> %mask) nounwind readnone alwaysinline {
+  %mask_i64 = bitcast <WIDTH x i1> %mask to i64
+  %odd_bits = and i64 %mask_i64, -6148914691236517206
+  %odd_zero = icmp eq i64 %odd_bits, 0
+  %is_const = call i1 @llvm.is.constant.i1(i1 %odd_zero)
+  %use_even = and i1 %is_const, %odd_zero
+  br i1 %use_even, label %even_only, label %full_vec
+
+even_only:
+  %ev_lo_0 = shufflevector <64 x i64> %0, <64 x i64> poison,
+      <8 x i32> <i32 0, i32 1, i32 2, i32 3, i32 4, i32 5, i32 6, i32 7>
+  %ev_hi_0 = shufflevector <64 x i64> %0, <64 x i64> poison,
+      <8 x i32> <i32 8, i32 9, i32 10, i32 11, i32 12, i32 13, i32 14, i32 15>
+  %ev_in_0 = call <8 x i64> @llvm.x86.avx512.vpermi2var.q.512(
+      <8 x i64> %ev_lo_0,
+      <8 x i64> <i64 0, i64 2, i64 4, i64 6, i64 8, i64 10, i64 12, i64 14>,
+      <8 x i64> %ev_hi_0)
+  %ev_pop_0 = call <8 x i64> @llvm.ctpop.v8i64(<8 x i64> %ev_in_0)
+  %ev_i32_0 = bitcast <8 x i64> %ev_pop_0 to <16 x i32>
+  %ev_m_0 = shufflevector <64 x i1> %mask, <64 x i1> poison,
+      <16 x i32> <i32 0, i32 1, i32 2, i32 3, i32 4, i32 5, i32 6, i32 7,
+                  i32 8, i32 9, i32 10, i32 11, i32 12, i32 13, i32 14, i32 15>
+  %ev_sc_0 = select <16 x i1> %ev_m_0, <16 x i32> %ev_i32_0, <16 x i32> zeroinitializer
+  %ev_lo_1 = shufflevector <64 x i64> %0, <64 x i64> poison,
+      <8 x i32> <i32 16, i32 17, i32 18, i32 19, i32 20, i32 21, i32 22, i32 23>
+  %ev_hi_1 = shufflevector <64 x i64> %0, <64 x i64> poison,
+      <8 x i32> <i32 24, i32 25, i32 26, i32 27, i32 28, i32 29, i32 30, i32 31>
+  %ev_in_1 = call <8 x i64> @llvm.x86.avx512.vpermi2var.q.512(
+      <8 x i64> %ev_lo_1,
+      <8 x i64> <i64 0, i64 2, i64 4, i64 6, i64 8, i64 10, i64 12, i64 14>,
+      <8 x i64> %ev_hi_1)
+  %ev_pop_1 = call <8 x i64> @llvm.ctpop.v8i64(<8 x i64> %ev_in_1)
+  %ev_i32_1 = bitcast <8 x i64> %ev_pop_1 to <16 x i32>
+  %ev_m_1 = shufflevector <64 x i1> %mask, <64 x i1> poison,
+      <16 x i32> <i32 16, i32 17, i32 18, i32 19, i32 20, i32 21, i32 22, i32 23,
+                  i32 24, i32 25, i32 26, i32 27, i32 28, i32 29, i32 30, i32 31>
+  %ev_sc_1 = select <16 x i1> %ev_m_1, <16 x i32> %ev_i32_1, <16 x i32> zeroinitializer
+  %ev_lo_2 = shufflevector <64 x i64> %0, <64 x i64> poison,
+      <8 x i32> <i32 32, i32 33, i32 34, i32 35, i32 36, i32 37, i32 38, i32 39>
+  %ev_hi_2 = shufflevector <64 x i64> %0, <64 x i64> poison,
+      <8 x i32> <i32 40, i32 41, i32 42, i32 43, i32 44, i32 45, i32 46, i32 47>
+  %ev_in_2 = call <8 x i64> @llvm.x86.avx512.vpermi2var.q.512(
+      <8 x i64> %ev_lo_2,
+      <8 x i64> <i64 0, i64 2, i64 4, i64 6, i64 8, i64 10, i64 12, i64 14>,
+      <8 x i64> %ev_hi_2)
+  %ev_pop_2 = call <8 x i64> @llvm.ctpop.v8i64(<8 x i64> %ev_in_2)
+  %ev_i32_2 = bitcast <8 x i64> %ev_pop_2 to <16 x i32>
+  %ev_m_2 = shufflevector <64 x i1> %mask, <64 x i1> poison,
+      <16 x i32> <i32 32, i32 33, i32 34, i32 35, i32 36, i32 37, i32 38, i32 39,
+                  i32 40, i32 41, i32 42, i32 43, i32 44, i32 45, i32 46, i32 47>
+  %ev_sc_2 = select <16 x i1> %ev_m_2, <16 x i32> %ev_i32_2, <16 x i32> zeroinitializer
+  %ev_lo_3 = shufflevector <64 x i64> %0, <64 x i64> poison,
+      <8 x i32> <i32 48, i32 49, i32 50, i32 51, i32 52, i32 53, i32 54, i32 55>
+  %ev_hi_3 = shufflevector <64 x i64> %0, <64 x i64> poison,
+      <8 x i32> <i32 56, i32 57, i32 58, i32 59, i32 60, i32 61, i32 62, i32 63>
+  %ev_in_3 = call <8 x i64> @llvm.x86.avx512.vpermi2var.q.512(
+      <8 x i64> %ev_lo_3,
+      <8 x i64> <i64 0, i64 2, i64 4, i64 6, i64 8, i64 10, i64 12, i64 14>,
+      <8 x i64> %ev_hi_3)
+  %ev_pop_3 = call <8 x i64> @llvm.ctpop.v8i64(<8 x i64> %ev_in_3)
+  %ev_i32_3 = bitcast <8 x i64> %ev_pop_3 to <16 x i32>
+  %ev_m_3 = shufflevector <64 x i1> %mask, <64 x i1> poison,
+      <16 x i32> <i32 48, i32 49, i32 50, i32 51, i32 52, i32 53, i32 54, i32 55,
+                  i32 56, i32 57, i32 58, i32 59, i32 60, i32 61, i32 62, i32 63>
+  %ev_sc_3 = select <16 x i1> %ev_m_3, <16 x i32> %ev_i32_3, <16 x i32> zeroinitializer
+  %ev_01 = shufflevector <16 x i32> %ev_sc_0, <16 x i32> %ev_sc_1,
+      <32 x i32> <i32 0, i32 1, i32 2, i32 3, i32 4, i32 5, i32 6, i32 7,
+                  i32 8, i32 9, i32 10, i32 11, i32 12, i32 13, i32 14, i32 15,
+                  i32 16, i32 17, i32 18, i32 19, i32 20, i32 21, i32 22, i32 23,
+                  i32 24, i32 25, i32 26, i32 27, i32 28, i32 29, i32 30, i32 31>
+  %ev_23 = shufflevector <16 x i32> %ev_sc_2, <16 x i32> %ev_sc_3,
+      <32 x i32> <i32 0, i32 1, i32 2, i32 3, i32 4, i32 5, i32 6, i32 7,
+                  i32 8, i32 9, i32 10, i32 11, i32 12, i32 13, i32 14, i32 15,
+                  i32 16, i32 17, i32 18, i32 19, i32 20, i32 21, i32 22, i32 23,
+                  i32 24, i32 25, i32 26, i32 27, i32 28, i32 29, i32 30, i32 31>
+  %res_even = shufflevector <32 x i32> %ev_01, <32 x i32> %ev_23,
+      <64 x i32> <i32 0, i32 1, i32 2, i32 3, i32 4, i32 5, i32 6, i32 7,
+                  i32 8, i32 9, i32 10, i32 11, i32 12, i32 13, i32 14, i32 15,
+                  i32 16, i32 17, i32 18, i32 19, i32 20, i32 21, i32 22, i32 23,
+                  i32 24, i32 25, i32 26, i32 27, i32 28, i32 29, i32 30, i32 31,
+                  i32 32, i32 33, i32 34, i32 35, i32 36, i32 37, i32 38, i32 39,
+                  i32 40, i32 41, i32 42, i32 43, i32 44, i32 45, i32 46, i32 47,
+                  i32 48, i32 49, i32 50, i32 51, i32 52, i32 53, i32 54, i32 55,
+                  i32 56, i32 57, i32 58, i32 59, i32 60, i32 61, i32 62, i32 63>
+  ret <WIDTH x i32> %res_even
+
+full_vec:
   %call = call <WIDTH x i64> @llvm.ctpop.TYPE_SUFFIX(i64)(<WIDTH x i64> %0)
   %trunc = trunc <WIDTH x i64> %call to <WIDTH x i32>
   %masked = select <WIDTH x i1> %mask, <WIDTH x i32> %trunc, <WIDTH x i32> zeroinitializer

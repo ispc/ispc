@@ -532,9 +532,52 @@ define <WIDTH x i32> @__popcnt_int32_varying(<WIDTH x i32> %0, <WIDTH x MASK> %m
   ret <WIDTH x i32> %masked
 }
 
+;; Count the bits in each i64 lane with LLVM's vector popcount.
+;; With a known full mask, keep the low 32 bits of each count. Otherwise,
+;; use VPERMI2D to gather the low halves, then zero inactive lanes.
+;; VPERMI2D and VPERMI2Q instruction reference.
+;; https://www.felixcloutier.com/x86/vpermi2w:vpermi2d:vpermi2q:vpermi2ps:vpermi2pd
 define <WIDTH x i32> @__popcnt_int64_varying(<WIDTH x i64> %0, <WIDTH x MASK> %mask) nounwind readnone alwaysinline {
+  %mask_const = call i1 @__is_compile_time_constant_mask(<WIDTH x MASK> %mask)
+  %mask_i32 = bitcast <32 x i1> %mask to i32
+  %is_all = icmp eq i32 %mask_i32, -1
+  %const_all = and i1 %mask_const, %is_all
+  br i1 %const_all, label %all_on, label %vperm_pack
+
+all_on:
+  %call_all = call <WIDTH x i64> @llvm.ctpop.TYPE_SUFFIX(i64)(<WIDTH x i64> %0)
+  %trunc_all = trunc <WIDTH x i64> %call_all to <WIDTH x i32>
+  ret <WIDTH x i32> %trunc_all
+
+vperm_pack:
   %call = call <WIDTH x i64> @llvm.ctpop.TYPE_SUFFIX(i64)(<WIDTH x i64> %0)
-  %trunc = trunc <WIDTH x i64> %call to <WIDTH x i32>
+  %a0 = shufflevector <32 x i64> %call, <32 x i64> poison,
+      <8 x i32> <i32 0, i32 1, i32 2, i32 3, i32 4, i32 5, i32 6, i32 7>
+  %a1 = shufflevector <32 x i64> %call, <32 x i64> poison,
+      <8 x i32> <i32 8, i32 9, i32 10, i32 11, i32 12, i32 13, i32 14, i32 15>
+  %a2 = shufflevector <32 x i64> %call, <32 x i64> poison,
+      <8 x i32> <i32 16, i32 17, i32 18, i32 19, i32 20, i32 21, i32 22, i32 23>
+  %a3 = shufflevector <32 x i64> %call, <32 x i64> poison,
+      <8 x i32> <i32 24, i32 25, i32 26, i32 27, i32 28, i32 29, i32 30, i32 31>
+  %b0 = bitcast <8 x i64> %a0 to <16 x i32>
+  %b1 = bitcast <8 x i64> %a1 to <16 x i32>
+  %b2 = bitcast <8 x i64> %a2 to <16 x i32>
+  %b3 = bitcast <8 x i64> %a3 to <16 x i32>
+  %p0 = call <16 x i32> @llvm.x86.avx512.vpermi2var.d.512(
+      <16 x i32> %b0,
+      <16 x i32> <i32 0, i32 2, i32 4, i32 6, i32 8, i32 10, i32 12, i32 14,
+                  i32 16, i32 18, i32 20, i32 22, i32 24, i32 26, i32 28, i32 30>,
+      <16 x i32> %b1)
+  %p1 = call <16 x i32> @llvm.x86.avx512.vpermi2var.d.512(
+      <16 x i32> %b2,
+      <16 x i32> <i32 0, i32 2, i32 4, i32 6, i32 8, i32 10, i32 12, i32 14,
+                  i32 16, i32 18, i32 20, i32 22, i32 24, i32 26, i32 28, i32 30>,
+      <16 x i32> %b3)
+  %trunc = shufflevector <16 x i32> %p0, <16 x i32> %p1,
+      <32 x i32> <i32 0, i32 1, i32 2, i32 3, i32 4, i32 5, i32 6, i32 7,
+                  i32 8, i32 9, i32 10, i32 11, i32 12, i32 13, i32 14, i32 15,
+                  i32 16, i32 17, i32 18, i32 19, i32 20, i32 21, i32 22, i32 23,
+                  i32 24, i32 25, i32 26, i32 27, i32 28, i32 29, i32 30, i32 31>
   %masked = select <WIDTH x i1> %mask, <WIDTH x i32> %trunc, <WIDTH x i32> zeroinitializer
   ret <WIDTH x i32> %masked
 }

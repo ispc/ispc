@@ -1015,6 +1015,114 @@ done:                                             ; preds = %loop
 ;; dot product
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
+;; popcnt
+
+;; Look up 4 + popcount(low) and 4 - popcount(high) for each byte.
+;; VPSADBW takes the absolute difference and sums eight bytes per i64.
+;; The offsets cancel, so no separate byte addition is needed.
+;; Lemire et al., Fig. 2 (https://arxiv.org/html/1709.07821v6#S4.F2).
+declare <32 x i8> @llvm.x86.avx2.pshuf.b(<32 x i8>, <32 x i8>) nounwind readnone
+declare <4 x i64> @llvm.x86.avx2.psad.bw(<32 x i8>, <32 x i8>) nounwind readnone
+
+define <4 x i64> @__popcnt_int64_x4_lookup(<4 x i64> %v) nounwind readnone alwaysinline {
+  %bytes = bitcast <4 x i64> %v to <32 x i8>
+  %low = and <32 x i8> %bytes, splat (i8 15)
+  %high = lshr <32 x i8> %bytes, splat (i8 4)
+  %pos = call <32 x i8> @llvm.x86.avx2.pshuf.b(
+      <32 x i8> <i8 4, i8 5, i8 5, i8 6, i8 5, i8 6, i8 6, i8 7,
+                 i8 5, i8 6, i8 6, i8 7, i8 6, i8 7, i8 7, i8 8,
+                 i8 4, i8 5, i8 5, i8 6, i8 5, i8 6, i8 6, i8 7,
+                 i8 5, i8 6, i8 6, i8 7, i8 6, i8 7, i8 7, i8 8>,
+      <32 x i8> %low)
+  %neg = call <32 x i8> @llvm.x86.avx2.pshuf.b(
+      <32 x i8> <i8 4, i8 3, i8 3, i8 2, i8 3, i8 2, i8 2, i8 1,
+                 i8 3, i8 2, i8 2, i8 1, i8 2, i8 1, i8 1, i8 0,
+                 i8 4, i8 3, i8 3, i8 2, i8 3, i8 2, i8 2, i8 1,
+                 i8 3, i8 2, i8 2, i8 1, i8 2, i8 1, i8 1, i8 0>,
+      <32 x i8> %high)
+  %sum = call <4 x i64> @llvm.x86.avx2.psad.bw(<32 x i8> %pos, <32 x i8> %neg)
+  ret <4 x i64> %sum
+}
+
+;; Count four i64 lanes at a time with the VPSADBW helper above. If the compiler
+;; knows the mask is partial, use scalar popcount so it can skip inactive lanes.
+declare i64 @llvm.ctpop.i64(i64) nounwind readnone
+
+define <8 x i32> @__popcnt_int64_varying(<8 x i64> %v, <8 x i32> %mask) nounwind readnone alwaysinline {
+entry:
+  %active = icmp ne <8 x i32> %mask, zeroinitializer
+  %kc = call i1 @llvm.is.constant.v8i32(<8 x i32> %mask)
+  %mb = bitcast <8 x i1> %active to i8
+  %partial = icmp ne i8 %mb, -1
+  %usescalar = and i1 %kc, %partial
+  br i1 %usescalar, label %scalar, label %lookup
+
+scalar:
+  %x0 = extractelement <8 x i64> %v, i32 0
+  %p0 = call i64 @llvm.ctpop.i64(i64 %x0)
+  %t0 = trunc i64 %p0 to i32
+  %s0 = insertelement <8 x i32> poison, i32 %t0, i32 0
+  forloop(lane, 1, 7, `
+  %x`'lane = extractelement <8 x i64> %v, i32 lane
+  %p`'lane = call i64 @llvm.ctpop.i64(i64 %x`'lane)
+  %t`'lane = trunc i64 %p`'lane to i32
+  %s`'lane = insertelement <8 x i32> %s`'eval(lane-1), i32 %t`'lane, i32 lane
+')
+  %smasked = select <8 x i1> %active, <8 x i32> %s7, <8 x i32> zeroinitializer
+  ret <8 x i32> %smasked
+
+lookup:
+  %v_low = shufflevector <8 x i64> %v, <8 x i64> poison, <4 x i32> <i32 0, i32 1, i32 2, i32 3>
+  %v_high = shufflevector <8 x i64> %v, <8 x i64> poison, <4 x i32> <i32 4, i32 5, i32 6, i32 7>
+  %count_low = call <4 x i64> @__popcnt_int64_x4_lookup(<4 x i64> %v_low)
+  %count_high = call <4 x i64> @__popcnt_int64_x4_lookup(<4 x i64> %v_high)
+  %count = shufflevector <4 x i64> %count_low, <4 x i64> %count_high,
+                         <8 x i32> <i32 0, i32 1, i32 2, i32 3, i32 4, i32 5, i32 6, i32 7>
+  %trunc = trunc <8 x i64> %count to <8 x i32>
+  %masked = select <8 x i1> %active, <8 x i32> %trunc, <8 x i32> zeroinitializer
+  ret <8 x i32> %masked
+}
+
+;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
+declare i1 @llvm.is.constant.v8i32(<8 x i32>)
+declare <32 x i8> @llvm.ctpop.v32i8(<32 x i8>)
+declare <16 x i16> @llvm.x86.avx2.pmadd.ub.sw(<32 x i8>, <32 x i8>)
+declare <8 x i32> @llvm.x86.avx2.pmadd.wd(<16 x i16>, <16 x i16>)
+
+;; Count the bits in each byte. Two multiply-adds with weights of one
+;; sum the four byte counts per i32. A constant partial mask uses scalar
+;; popcount so LLVM can drop the counts for inactive lanes.
+define <8 x i32> @__popcnt_int32_varying(<8 x i32> %value, <8 x i32> %mask) nounwind readnone alwaysinline {
+entry:
+  %known = call i1 @llvm.is.constant.v8i32(<8 x i32> %mask)
+  %active = icmp ne <8 x i32> %mask, zeroinitializer
+  %bits = bitcast <8 x i1> %active to i8
+  %partial = icmp ne i8 %bits, -1
+  %scalar_mask = select i1 %known, i1 %partial, i1 false
+  br i1 %scalar_mask, label %scalar, label %vector
+
+scalar:
+  %x0 = extractelement <8 x i32> %value, i32 0
+  %c0 = call i32 @llvm.ctpop.i32(i32 %x0)
+  %r0 = insertelement <8 x i32> poison, i32 %c0, i32 0
+  forloop(lane, 1, 7, `
+  %x`'lane = extractelement <8 x i32> %value, i32 lane
+  %c`'lane = call i32 @llvm.ctpop.i32(i32 %x`'lane)
+  %r`'lane = insertelement <8 x i32> %r`'eval(lane-1), i32 %c`'lane, i32 lane
+')
+  %r = select <8 x i1> %active, <8 x i32> %r7, <8 x i32> zeroinitializer
+  ret <8 x i32> %r
+
+vector:
+  %bytes = bitcast <8 x i32> %value to <32 x i8>
+  %counts = call <32 x i8> @llvm.ctpop.v32i8(<32 x i8> %bytes)
+  %pairs = call <16 x i16> @llvm.x86.avx2.pmadd.ub.sw(<32 x i8> %counts, <32 x i8> splat (i8 1))
+  %total = call <8 x i32> @llvm.x86.avx2.pmadd.wd(<16 x i16> %pairs, <16 x i16> splat (i16 1))
+  %ret = select <8 x i1> %active, <8 x i32> %total, <8 x i32> zeroinitializer
+  ret <8 x i32> %ret
+}
+
+;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;; parallel bit deposit/extract
 
 bmi2_pdep_pext()

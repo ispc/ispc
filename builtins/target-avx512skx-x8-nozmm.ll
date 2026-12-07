@@ -1165,6 +1165,54 @@ define <8 x double> @__rsqrt_varying_double(<8 x double> %v) nounwind readonly a
 ;; dot product
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
+;; population count
+
+declare i1 @llvm.is.constant.i8(i8) nounwind readnone
+declare i32 @llvm.ctpop.i32(i32) nounwind readnone
+declare <WIDTH x i32> @llvm.ctpop.TYPE_SUFFIX(i32)(<WIDTH x i32>) nounwind readnone
+
+;; Use vector popcount unless the compiler knows the mask is partial.
+;; In that case, scalar popcount lets LLVM drop the counts for inactive lanes.
+define <WIDTH x i32> @__popcnt_int32_varying(<WIDTH x i32> %0, <WIDTH x MASK> %mask) nounwind readnone alwaysinline {
+entry:
+  %m8 = bitcast <WIDTH x MASK> %mask to i8
+  %is_const = call i1 @llvm.is.constant.i8(i8 %m8)
+  %not_all = icmp ne i8 %m8, -1
+  %use_scalar = and i1 %is_const, %not_all
+  br i1 %use_scalar, label %scalar, label %vec
+
+scalar:
+  %e0 = extractelement <8 x i32> %0, i32 0
+  %p0 = call i32 @llvm.ctpop.i32(i32 %e0)
+  %r0 = insertelement <8 x i32> poison, i32 %p0, i32 0
+  forloop(lane, 1, 7, `
+  %e`'lane = extractelement <8 x i32> %0, i32 lane
+  %p`'lane = call i32 @llvm.ctpop.i32(i32 %e`'lane)
+  %r`'lane = insertelement <8 x i32> %r`'eval(lane-1), i32 %p`'lane, i32 lane
+')
+  %ms = select <WIDTH x i1> %mask, <WIDTH x i32> %r7, <WIDTH x i32> zeroinitializer
+  ret <WIDTH x i32> %ms
+
+vec:
+  %call = call <WIDTH x i32> @llvm.ctpop.TYPE_SUFFIX(i32)(<WIDTH x i32> %0)
+  %masked = select <WIDTH x i1> %mask, <WIDTH x i32> %call, <WIDTH x i32> zeroinitializer
+  ret <WIDTH x i32> %masked
+}
+
+;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
+;; popcnt
+
+declare <WIDTH x i64> @llvm.ctpop.TYPE_SUFFIX(i64)(<WIDTH x i64>) nounwind readnone
+
+;; Count the bits in each 64-bit lane, keep the low 32 bits, and zero inactive lanes.
+define <WIDTH x i32> @__popcnt_int64_varying(<WIDTH x i64> %0, <WIDTH x MASK> %mask) nounwind readnone alwaysinline {
+  %call = call <WIDTH x i64> @llvm.ctpop.TYPE_SUFFIX(i64)(<WIDTH x i64> %0)
+  %trunc = trunc <WIDTH x i64> %call to <WIDTH x i32>
+  %masked = select <WIDTH x i1> %mask, <WIDTH x i32> %trunc, <WIDTH x i32> zeroinitializer
+  ret <WIDTH x i32> %masked
+}
+
+;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;; parallel bit deposit/extract
 
 bmi2_pdep_pext()

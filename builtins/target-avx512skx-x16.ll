@@ -1236,6 +1236,73 @@ define <16 x double> @__rsqrt_varying_double(<16 x double> %v) nounwind readonly
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;; dot product
 
+declare i32 @llvm.ctpop.i32(i32) nounwind readnone
+declare <64 x i8> @llvm.x86.avx512.pshuf.b.512(<64 x i8>, <64 x i8>) nounwind readnone
+
+;; VPSHUFB looks up the bit count of each four-bit half of a byte. Add the
+;; two counts per byte, then sum four byte counts per i32 with shifts and adds.
+;; Mula, Kurz, and Lemire, Fig. 10 (https://arxiv.org/html/1611.07612v9#S3.F10).
+;; Use scalar popcount if the compiler knows the mask is partial.
+define <WIDTH x i32> @__popcnt_int32_varying(<WIDTH x i32> %v, <WIDTH x MASK> %mask) nounwind readnone alwaysinline {
+entry:
+  %known = call i1 @__is_compile_time_constant_mask(<WIDTH x MASK> %mask)
+  %maskbits = bitcast <16 x i1> %mask to i16
+  %partial = icmp ne i16 %maskbits, -1
+  %usescalar = and i1 %known, %partial
+  br i1 %usescalar, label %scalar, label %vector
+
+scalar:
+  %x0 = extractelement <16 x i32> %v, i32 0
+  %c0 = call i32 @llvm.ctpop.i32(i32 %x0)
+  %s0 = insertelement <16 x i32> poison, i32 %c0, i32 0
+  forloop(lane, 1, 15, `
+  %x`'lane = extractelement <16 x i32> %v, i32 lane
+  %c`'lane = call i32 @llvm.ctpop.i32(i32 %x`'lane)
+  %s`'lane = insertelement <16 x i32> %s`'eval(lane-1), i32 %c`'lane, i32 lane
+')
+  %s = select <16 x i1> %mask, <16 x i32> %s15, <16 x i32> zeroinitializer
+  ret <16 x i32> %s
+
+vector:
+  %lo_mask = bitcast <16 x i32> splat (i32 252645135) to <64 x i8>
+  %vb = bitcast <16 x i32> %v to <64 x i8>
+  %lo = and <64 x i8> %vb, %lo_mask
+  %v_shr = lshr <16 x i32> %v, splat (i32 4)
+  %v_shr_b = bitcast <16 x i32> %v_shr to <64 x i8>
+  %hi = and <64 x i8> %v_shr_b, %lo_mask
+  ; Each 128-bit block has one lookup entry for each possible nibble.
+  %lut = bitcast <16 x i32>
+      <i32 33620224, i32 50463233, i32 50463233, i32 67306242,
+       i32 33620224, i32 50463233, i32 50463233, i32 67306242,
+       i32 33620224, i32 50463233, i32 50463233, i32 67306242,
+       i32 33620224, i32 50463233, i32 50463233, i32 67306242> to <64 x i8>
+  %c_lo = call <64 x i8> @llvm.x86.avx512.pshuf.b.512(<64 x i8> %lut, <64 x i8> %lo)
+  %c_hi = call <64 x i8> @llvm.x86.avx512.pshuf.b.512(<64 x i8> %lut, <64 x i8> %hi)
+  %sum_b = add <64 x i8> %c_lo, %c_hi
+  %sum_w = bitcast <64 x i8> %sum_b to <32 x i16>
+  %shr8 = lshr <32 x i16> %sum_w, splat (i16 8)
+  %shr8_b = bitcast <32 x i16> %shr8 to <64 x i8>
+  %sum2_b = add <64 x i8> %sum_b, %shr8_b
+  %sum2_d = bitcast <64 x i8> %sum2_b to <16 x i32>
+  %shr16 = lshr <16 x i32> %sum2_d, splat (i32 16)
+  %shr16_b = bitcast <16 x i32> %shr16 to <64 x i8>
+  %sum4_b = add <64 x i8> %sum2_b, %shr16_b
+  %sum4_d = bitcast <64 x i8> %sum4_b to <16 x i32>
+  %counts = and <16 x i32> %sum4_d, splat (i32 63)
+  %masked = select <16 x i1> %mask, <16 x i32> %counts, <16 x i32> zeroinitializer
+  ret <16 x i32> %masked
+}
+
+declare <WIDTH x i64> @llvm.ctpop.TYPE_SUFFIX(i64)(<WIDTH x i64>) nounwind readnone
+
+;; Count the bits in each 64-bit lane, keep the low 32 bits, and zero inactive lanes.
+define <WIDTH x i32> @__popcnt_int64_varying(<WIDTH x i64> %0, <WIDTH x MASK> %mask) nounwind readnone alwaysinline {
+  %call = call <WIDTH x i64> @llvm.ctpop.TYPE_SUFFIX(i64)(<WIDTH x i64> %0)
+  %trunc = trunc <WIDTH x i64> %call to <WIDTH x i32>
+  %masked = select <WIDTH x i1> %mask, <WIDTH x i32> %trunc, <WIDTH x i32> zeroinitializer
+  ret <WIDTH x i32> %masked
+}
+
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;; parallel bit deposit/extract
 
