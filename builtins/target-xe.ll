@@ -168,6 +168,9 @@ define float @__rcp_fast_uniform_float(float) nounwind readonly alwaysinline {
 ;; rsqrt
 
 declare float @__spirv_ocl_native_rsqrt_DvWIDTH1f(float)
+; For 0 and Inf inputs the Newton-Raphson factor is NaN (0 * Inf), which turns an exact estimate into NaN. The
+; factor is clamped from below, so a NaN factor takes the constant instead and the result is the estimate
+; (scaled by the constant, which is harmless for 0 and Inf). For normal inputs the factor is about 2.
 define float @__rsqrt_uniform_float(float %v) nounwind readonly alwaysinline {
   %r = call float @__spirv_ocl_native_rsqrt_DvWIDTH1f(float %v)
   ;; Newton-Raphson iteration to improve precision
@@ -175,7 +178,9 @@ define float @__rsqrt_uniform_float(float %v) nounwind readonly alwaysinline {
   %mult = fmul float %v, %r
   %mult2 = fmul float %mult, %r
   %three_sub = fsub float 3., %mult2
-  %mult3 = fmul float %r, %three_sub
+  %keep = fcmp ogt float %three_sub, 1.
+  %factor = select i1 %keep, float %three_sub, float 1.
+  %mult3 = fmul float %r, %factor
   %res = fmul float 0.5, %mult3
   ret float %res
 }
@@ -611,6 +616,7 @@ define <WIDTH x half> @__rcp_fast_varying_half(<WIDTH x half>) nounwind readonly
 ; rsqrt
 
 declare <WIDTH x float> @__spirv_ocl_native_rsqrt_DvWIDTHf(<WIDTH x float>)
+; The factor is clamped as in __rsqrt_uniform_float.
 define <WIDTH x float> @__rsqrt_varying_float(<WIDTH x float> %v) nounwind readonly alwaysinline {
   %r = call <WIDTH x float> @__spirv_ocl_native_rsqrt_DvWIDTHf(<WIDTH x float> %v)
   ;; Newton-Raphson iteration to improve precision
@@ -618,7 +624,9 @@ define <WIDTH x float> @__rsqrt_varying_float(<WIDTH x float> %v) nounwind reado
   %mult = fmul <WIDTH x float> %v, %r
   %mult2 = fmul <WIDTH x float> %mult, %r
   %three_sub = fsub <WIDTH x float> const_vector(float, 3.), %mult2
-  %mult3 = fmul <WIDTH x float> %r, %three_sub
+  %keep = fcmp ogt <WIDTH x float> %three_sub, const_vector(float, 1.)
+  %factor = select <WIDTH x i1> %keep, <WIDTH x float> %three_sub, <WIDTH x float> const_vector(float, 1.)
+  %mult3 = fmul <WIDTH x float> %r, %factor
   %res = fmul <WIDTH x float> const_vector(float, 0.5), %mult3
   ret <WIDTH x float> %res
 }
