@@ -430,8 +430,8 @@ static ConstExpr *lEvalBitcast(const ConstExpr *value, const Type *type, SourceP
     return new ConstExpr(toVector, elements, pos);
 }
 
-static ConstExpr *lEvalSaturatingArithmetic(ConstexprIntrinsic op, const ConstExpr *lhs, const ConstExpr *rhs,
-                                            const Type *type, SourcePos pos) {
+static ConstExpr *lEvalBinaryIntegerIntrinsic(ConstexprIntrinsic op, const ConstExpr *lhs, const ConstExpr *rhs,
+                                              const Type *type, SourcePos pos) {
     if (const auto *vector = CastType<VectorType>(type)) {
         const auto &lhsElements = lhs->GetAggregateValues();
         const auto &rhsElements = rhs->GetAggregateValues();
@@ -440,7 +440,7 @@ static ConstExpr *lEvalSaturatingArithmetic(ConstexprIntrinsic op, const ConstEx
         results.reserve(lhsElements.size());
         for (size_t i = 0; i < lhsElements.size(); ++i) {
             results.push_back(
-                lEvalSaturatingArithmetic(op, lhsElements[i], rhsElements[i], vector->GetElementType(), pos));
+                lEvalBinaryIntegerIntrinsic(op, lhsElements[i], rhsElements[i], vector->GetElementType(), pos));
         }
         return new ConstExpr(vector, results, pos);
     }
@@ -465,6 +465,18 @@ static ConstExpr *lEvalSaturatingArithmetic(ConstexprIntrinsic op, const ConstEx
         case ConstexprIntrinsic::UnsignedSaturatingSub:
             lhsBits[i] = lhsBits[i].usub_sat(rhsBits[i]);
             break;
+        case ConstexprIntrinsic::SignedMin:
+            lhsBits[i] = llvm::APIntOps::smin(lhsBits[i], rhsBits[i]);
+            break;
+        case ConstexprIntrinsic::SignedMax:
+            lhsBits[i] = llvm::APIntOps::smax(lhsBits[i], rhsBits[i]);
+            break;
+        case ConstexprIntrinsic::UnsignedMin:
+            lhsBits[i] = llvm::APIntOps::umin(lhsBits[i], rhsBits[i]);
+            break;
+        case ConstexprIntrinsic::UnsignedMax:
+            lhsBits[i] = llvm::APIntOps::umax(lhsBits[i], rhsBits[i]);
+            break;
         default:
             UNREACHABLE();
         }
@@ -474,7 +486,7 @@ static ConstExpr *lEvalSaturatingArithmetic(ConstexprIntrinsic op, const ConstEx
 
 static ConstExpr *lEvalPackMask(const ConstExpr *value, const Type *type, SourcePos pos) {
     uint64_t lanes[64];
-    unsigned count;
+    unsigned count = 0;
     if (value->IsAggregate()) {
         const auto &elements = value->GetAggregateValues();
         Assert(elements.size() <= 64);
@@ -1411,8 +1423,12 @@ ConstExpr *ConstexprEvaluator::EvalExpr(const Expr *expr) {
         case ConstexprIntrinsic::SignedSaturatingSub:
         case ConstexprIntrinsic::UnsignedSaturatingAdd:
         case ConstexprIntrinsic::UnsignedSaturatingSub:
-            return lEvalSaturatingArithmetic(intrinsic, argValues[0], argValues[1], calleeType->GetReturnType(),
-                                             fce->pos);
+        case ConstexprIntrinsic::SignedMin:
+        case ConstexprIntrinsic::SignedMax:
+        case ConstexprIntrinsic::UnsignedMin:
+        case ConstexprIntrinsic::UnsignedMax:
+            return lEvalBinaryIntegerIntrinsic(intrinsic, argValues[0], argValues[1], calleeType->GetReturnType(),
+                                               fce->pos);
         }
 
         ConstexprEvaluator nested(depth + 1, allowDeferred);

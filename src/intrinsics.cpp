@@ -314,7 +314,7 @@ static bool lIsNumericBitcastType(const Type *type) {
     return CastType<AtomicType>(type) && (type->IsUniformType() || type->IsVaryingType()) && type->IsNumericType();
 }
 
-static ConstexprIntrinsic lGetConstexprSaturatingIntrinsic(llvm::Intrinsic::ID id) {
+static ConstexprIntrinsic lGetConstexprIntegerIntrinsic(llvm::Intrinsic::ID id) {
     switch (id) {
     case llvm::Intrinsic::sadd_sat:
         return ConstexprIntrinsic::SignedSaturatingAdd;
@@ -324,6 +324,14 @@ static ConstexprIntrinsic lGetConstexprSaturatingIntrinsic(llvm::Intrinsic::ID i
         return ConstexprIntrinsic::UnsignedSaturatingAdd;
     case llvm::Intrinsic::usub_sat:
         return ConstexprIntrinsic::UnsignedSaturatingSub;
+    case llvm::Intrinsic::smin:
+        return ConstexprIntrinsic::SignedMin;
+    case llvm::Intrinsic::smax:
+        return ConstexprIntrinsic::SignedMax;
+    case llvm::Intrinsic::umin:
+        return ConstexprIntrinsic::UnsignedMin;
+    case llvm::Intrinsic::umax:
+        return ConstexprIntrinsic::UnsignedMax;
     default:
         return ConstexprIntrinsic::None;
     }
@@ -361,10 +369,10 @@ static Symbol *lCreateISPCSymbolForLLVMIntrinsic(llvm::Function *func, SymbolTab
     const auto id = lLookupISPCInstrinsic(name);
     const bool isBitcast = id == ISPCIntrinsics::bitcast;
     const bool isPackMask = id == ISPCIntrinsics::packmask;
-    const auto saturation = lGetConstexprSaturatingIntrinsic(func->getIntrinsicID());
+    const auto integerIntrinsic = lGetConstexprIntegerIntrinsic(func->getIntrinsicID());
     const bool isTypedSaturation = lLookupTypedSaturatingIntrinsic(name) != llvm::Intrinsic::not_intrinsic;
     // Raw saturation calls can share a declaration with a typed alias.
-    const bool lookupBySignature = isBitcast || isPackMask || saturation != ConstexprIntrinsic::None;
+    const bool lookupBySignature = isBitcast || isPackMask || integerIntrinsic != ConstexprIntrinsic::None;
     bool typedBitcast = false;
     if (isBitcast) {
         Assert(args != nullptr && args->exprs.size() == 2);
@@ -382,12 +390,9 @@ static Symbol *lCreateISPCSymbolForLLVMIntrinsic(llvm::Function *func, SymbolTab
     // The same LLVM vector can encode a uniform short vector or a varying
     // scalar. LLVM types also omit integer signedness. Numeric bitcasts take
     // their result type from the second argument, without those conversions.
-    const Type *returnType;
-    if (typedBitcast || isTypedSaturation) {
-        returnType = args->exprs[typedBitcast ? 1 : 0]->GetType()->GetAsNonConstType();
-    } else {
-        returnType = lLLVMTypeToISPCType(ftype->getReturnType(), false);
-    }
+    const Type *returnType = typedBitcast || isTypedSaturation
+                                 ? args->exprs[typedBitcast ? 1 : 0]->GetType()->GetAsNonConstType()
+                                 : lLLVMTypeToISPCType(ftype->getReturnType(), false);
     if (returnType == nullptr || !lIsConvertibleIntrinsicType(returnType, ftype->getReturnType())) {
         // return type not representable in ispc -> not callable from ispc
         Error(pos, "Return type \"%s\" of LLVM intrinsic \"%s\" is not representable as an ISPC type.",
@@ -430,7 +435,7 @@ static Symbol *lCreateISPCSymbolForLLVMIntrinsic(llvm::Function *func, SymbolTab
     } else if (isPackMask) {
         sym->constexprIntrinsic = ConstexprIntrinsic::PackMask;
     } else if (returnType->IsIntType()) {
-        sym->constexprIntrinsic = saturation;
+        sym->constexprIntrinsic = integerIntrinsic;
     }
     symbolTable->AddIntrinsics(sym);
     return sym;
@@ -1141,7 +1146,7 @@ static llvm::Function *lGetIntrinsicDeclaration(llvm::Module *module, const std:
     const auto ID = llvm::Intrinsic::lookupIntrinsicID(name);
 #ifdef ISPC_XE_ENABLED
     if (g->target->isXeTarget() && lLookupISPCInstrinsic(name) != ISPCIntrinsics::bitcast &&
-        lGetConstexprSaturatingIntrinsic(ID) == ConstexprIntrinsic::None) {
+        lGetConstexprIntegerIntrinsic(ID) == ConstexprIntrinsic::None) {
         return lGetGenXIntrinsicDeclaration(module, name, args, pos);
     }
 #endif // ISPC_XE_ENABLED

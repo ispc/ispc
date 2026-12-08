@@ -4195,7 +4195,8 @@ Requirements (v1):
   ``@llvm.ispc.bitcast`` overloads for equal-width integer/floating-point
   reinterpretation, including uniform short vectors with equal logical
   payload sizes. Storage padding does not participate in the bitcast. Integer
-  saturating add/subtract intrinsics and CPU ``@llvm.ispc.packmask`` can also be
+  saturating add/subtract intrinsics, ``@llvm.smin``, ``@llvm.smax``,
+  ``@llvm.umin``, ``@llvm.umax``, and CPU ``@llvm.ispc.packmask`` can also be
   evaluated.
 - ``constexpr`` is not allowed on function parameters.
 - Control flow conditions must be uniform.
@@ -4203,10 +4204,9 @@ Requirements (v1):
   (not locals/parameters).
 - ``task``, ``export``, and ``extern "C"/"SYCL"`` are not allowed on
   ``constexpr`` functions in v1.
-- Linkage follows C++ constexpr function behavior.
-- Non-``static`` constexpr functions are emitted with ODR linkage
-  (``linkonce_odr``).
-- ``static`` constexpr functions have internal linkage.
+- A constexpr function has ODR linkage (``linkonce_odr``) by default.
+- ``static`` and explicitly ``inline`` constexpr functions have internal
+  linkage, following the existing ISPC rules for those qualifiers.
 
 Example:
 

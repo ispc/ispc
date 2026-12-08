@@ -31,6 +31,10 @@ enum class ConstexprIntrinsic {
     SignedSaturatingSub,
     UnsignedSaturatingAdd,
     UnsignedSaturatingSub,
+    SignedMin,
+    SignedMax,
+    UnsignedMin,
+    UnsignedMax,
     PackMask
 };
 

@@ -836,16 +836,16 @@ __declspec(safe, cost1) ISPC_STDLIB_CONSTEXPR uniform int8 max(uniform int8 a, u
 }
 
 __declspec(safe, cost1) ISPC_STDLIB_CONSTEXPR unsigned int8 min(unsigned int8 a, unsigned int8 b) {
-    return __stdlib_int_min(a, b);
+    return @llvm.umin(a, b);
 }
 
 __declspec(safe, cost1) ISPC_STDLIB_CONSTEXPR unsigned int8 max(unsigned int8 a, unsigned int8 b) {
-    return __stdlib_int_max(a, b);
+    return @llvm.umax(a, b);
 }
 
-__declspec(safe, cost1) ISPC_STDLIB_CONSTEXPR int8 min(int8 a, int8 b) { return __stdlib_int_min(a, b); }
+__declspec(safe, cost1) ISPC_STDLIB_CONSTEXPR int8 min(int8 a, int8 b) { return @llvm.smin(a, b); }
 
-__declspec(safe, cost1) ISPC_STDLIB_CONSTEXPR int8 max(int8 a, int8 b) { return __stdlib_int_max(a, b); }
+__declspec(safe, cost1) ISPC_STDLIB_CONSTEXPR int8 max(int8 a, int8 b) { return @llvm.smax(a, b); }
 
 // int16
 __declspec(safe, cost1) ISPC_STDLIB_CONSTEXPR uniform unsigned int16 min(uniform unsigned int16 a,
@@ -867,21 +867,21 @@ __declspec(safe, cost1) ISPC_STDLIB_CONSTEXPR uniform int16 max(uniform int16 a,
 }
 
 __declspec(safe, cost1) ISPC_STDLIB_CONSTEXPR unsigned int16 min(unsigned int16 a, unsigned int16 b) {
-    return __stdlib_int_min(a, b);
+    return @llvm.umin(a, b);
 }
 
 __declspec(safe, cost1) ISPC_STDLIB_CONSTEXPR unsigned int16 max(unsigned int16 a, unsigned int16 b) {
-    return __stdlib_int_max(a, b);
+    return @llvm.umax(a, b);
 }
 
-__declspec(safe, cost1) ISPC_STDLIB_CONSTEXPR int16 min(int16 a, int16 b) { return __stdlib_int_min(a, b); }
+__declspec(safe, cost1) ISPC_STDLIB_CONSTEXPR int16 min(int16 a, int16 b) { return @llvm.smin(a, b); }
 
-__declspec(safe, cost1) ISPC_STDLIB_CONSTEXPR int16 max(int16 a, int16 b) { return __stdlib_int_max(a, b); }
+__declspec(safe, cost1) ISPC_STDLIB_CONSTEXPR int16 max(int16 a, int16 b) { return @llvm.smax(a, b); }
 
 // int32
 
 __declspec(safe, cost1) ISPC_STDLIB_CONSTEXPR unsigned int min(unsigned int a, unsigned int b) {
-    return __stdlib_int_min(a, b);
+    return @llvm.umin(a, b);
 }
 
 __declspec(safe, cost1) ISPC_STDLIB_CONSTEXPR uniform unsigned int min(uniform unsigned int a, uniform unsigned int b) {
@@ -889,20 +889,20 @@ __declspec(safe, cost1) ISPC_STDLIB_CONSTEXPR uniform unsigned int min(uniform u
 }
 
 __declspec(safe, cost1) ISPC_STDLIB_CONSTEXPR unsigned int max(unsigned int a, unsigned int b) {
-    return __stdlib_int_max(a, b);
+    return @llvm.umax(a, b);
 }
 
 __declspec(safe, cost1) ISPC_STDLIB_CONSTEXPR uniform unsigned int max(uniform unsigned int a, uniform unsigned int b) {
     return __stdlib_int_max(a, b);
 }
 
-__declspec(safe, cost1) ISPC_STDLIB_CONSTEXPR int min(int a, int b) { return __stdlib_int_min(a, b); }
+__declspec(safe, cost1) ISPC_STDLIB_CONSTEXPR int min(int a, int b) { return @llvm.smin(a, b); }
 
 __declspec(safe, cost1) ISPC_STDLIB_CONSTEXPR uniform int min(uniform int a, uniform int b) {
     return __stdlib_int_min(a, b);
 }
 
-__declspec(safe, cost1) ISPC_STDLIB_CONSTEXPR int max(int a, int b) { return __stdlib_int_max(a, b); }
+__declspec(safe, cost1) ISPC_STDLIB_CONSTEXPR int max(int a, int b) { return @llvm.smax(a, b); }
 
 __declspec(safe, cost1) ISPC_STDLIB_CONSTEXPR uniform int max(uniform int a, uniform int b) {
     return __stdlib_int_max(a, b);
@@ -910,7 +910,7 @@ __declspec(safe, cost1) ISPC_STDLIB_CONSTEXPR uniform int max(uniform int a, uni
 
 // int64
 __declspec(safe, cost1) ISPC_STDLIB_CONSTEXPR unsigned int64 min(unsigned int64 a, unsigned int64 b) {
-    return __stdlib_int_min(a, b);
+    return @llvm.umin(a, b);
 }
 
 __declspec(safe, cost1) ISPC_STDLIB_CONSTEXPR uniform unsigned int64 min(uniform unsigned int64 a,
@@ -919,7 +919,7 @@ __declspec(safe, cost1) ISPC_STDLIB_CONSTEXPR uniform unsigned int64 min(uniform
 }
 
 __declspec(safe, cost1) ISPC_STDLIB_CONSTEXPR unsigned int64 max(unsigned int64 a, unsigned int64 b) {
-    return __stdlib_int_max(a, b);
+    return @llvm.umax(a, b);
 }
 
 __declspec(safe, cost1) ISPC_STDLIB_CONSTEXPR uniform unsigned int64 max(uniform unsigned int64 a,
@@ -927,13 +927,13 @@ __declspec(safe, cost1) ISPC_STDLIB_CONSTEXPR uniform unsigned int64 max(uniform
     return __stdlib_int_max(a, b);
 }
 
-__declspec(safe, cost1) ISPC_STDLIB_CONSTEXPR int64 min(int64 a, int64 b) { return __stdlib_int_min(a, b); }
+__declspec(safe, cost1) ISPC_STDLIB_CONSTEXPR int64 min(int64 a, int64 b) { return @llvm.smin(a, b); }
 
 __declspec(safe, cost1) ISPC_STDLIB_CONSTEXPR uniform int64 min(uniform int64 a, uniform int64 b) {
     return __stdlib_int_min(a, b);
 }
 
-__declspec(safe, cost1) ISPC_STDLIB_CONSTEXPR int64 max(int64 a, int64 b) { return __stdlib_int_max(a, b); }
+__declspec(safe, cost1) ISPC_STDLIB_CONSTEXPR int64 max(int64 a, int64 b) { return @llvm.smax(a, b); }
 
 __declspec(safe, cost1) ISPC_STDLIB_CONSTEXPR uniform int64 max(uniform int64 a, uniform int64 b) {
     return __stdlib_int_max(a, b);
@@ -957,7 +957,7 @@ __declspec(safe, cost2) inline uniform double clamp(uniform double v, uniform do
 // int8
 __declspec(safe, cost2) ISPC_STDLIB_CONSTEXPR unsigned int8 clamp(unsigned int8 v, unsigned int8 low,
                                                                   unsigned int8 high) {
-    return __stdlib_int_min(__stdlib_int_max(v, low), high);
+    return @llvm.umin(@llvm.umax(v, low), high);
 }
 
 __declspec(safe, cost2) ISPC_STDLIB_CONSTEXPR uniform unsigned int8 clamp(uniform unsigned int8 v,
@@ -967,7 +967,7 @@ __declspec(safe, cost2) ISPC_STDLIB_CONSTEXPR uniform unsigned int8 clamp(unifor
 }
 
 __declspec(safe, cost2) ISPC_STDLIB_CONSTEXPR int8 clamp(int8 v, int8 low, int8 high) {
-    return __stdlib_int_min(__stdlib_int_max(v, low), high);
+    return @llvm.smin(@llvm.smax(v, low), high);
 }
 
 __declspec(safe, cost2) ISPC_STDLIB_CONSTEXPR uniform int8 clamp(uniform int8 v, uniform int8 low, uniform int8 high) {
@@ -977,7 +977,7 @@ __declspec(safe, cost2) ISPC_STDLIB_CONSTEXPR uniform int8 clamp(uniform int8 v,
 // int16
 __declspec(safe, cost2) ISPC_STDLIB_CONSTEXPR unsigned int16 clamp(unsigned int16 v, unsigned int16 low,
                                                                    unsigned int16 high) {
-    return __stdlib_int_min(__stdlib_int_max(v, low), high);
+    return @llvm.umin(@llvm.umax(v, low), high);
 }
 
 __declspec(safe, cost2) ISPC_STDLIB_CONSTEXPR uniform unsigned int16 clamp(uniform unsigned int16 v,
@@ -987,7 +987,7 @@ __declspec(safe, cost2) ISPC_STDLIB_CONSTEXPR uniform unsigned int16 clamp(unifo
 }
 
 __declspec(safe, cost2) ISPC_STDLIB_CONSTEXPR int16 clamp(int16 v, int16 low, int16 high) {
-    return __stdlib_int_min(__stdlib_int_max(v, low), high);
+    return @llvm.smin(@llvm.smax(v, low), high);
 }
 
 __declspec(safe, cost2) ISPC_STDLIB_CONSTEXPR uniform int16 clamp(uniform int16 v, uniform int16 low,
@@ -997,7 +997,7 @@ __declspec(safe, cost2) ISPC_STDLIB_CONSTEXPR uniform int16 clamp(uniform int16 
 
 // int32
 __declspec(safe, cost2) ISPC_STDLIB_CONSTEXPR unsigned int clamp(unsigned int v, unsigned int low, unsigned int high) {
-    return __stdlib_int_min(__stdlib_int_max(v, low), high);
+    return @llvm.umin(@llvm.umax(v, low), high);
 }
 
 __declspec(safe, cost2) ISPC_STDLIB_CONSTEXPR uniform unsigned int
@@ -1006,7 +1006,7 @@ clamp(uniform unsigned int v, uniform unsigned int low, uniform unsigned int hig
 }
 
 __declspec(safe, cost2) ISPC_STDLIB_CONSTEXPR int clamp(int v, int low, int high) {
-    return __stdlib_int_min(__stdlib_int_max(v, low), high);
+    return @llvm.smin(@llvm.smax(v, low), high);
 }
 
 __declspec(safe, cost2) ISPC_STDLIB_CONSTEXPR uniform int clamp(uniform int v, uniform int low, uniform int high) {
@@ -1016,7 +1016,7 @@ __declspec(safe, cost2) ISPC_STDLIB_CONSTEXPR uniform int clamp(uniform int v, u
 // int64
 __declspec(safe, cost2) ISPC_STDLIB_CONSTEXPR unsigned int64 clamp(unsigned int64 v, unsigned int64 low,
                                                                    unsigned int64 high) {
-    return __stdlib_int_min(__stdlib_int_max(v, low), high);
+    return @llvm.umin(@llvm.umax(v, low), high);
 }
 
 __declspec(safe, cost2) ISPC_STDLIB_CONSTEXPR uniform unsigned int64 clamp(uniform unsigned int64 v,
@@ -1026,7 +1026,7 @@ __declspec(safe, cost2) ISPC_STDLIB_CONSTEXPR uniform unsigned int64 clamp(unifo
 }
 
 __declspec(safe, cost2) ISPC_STDLIB_CONSTEXPR int64 clamp(int64 v, int64 low, int64 high) {
-    return __stdlib_int_min(__stdlib_int_max(v, low), high);
+    return @llvm.smin(@llvm.smax(v, low), high);
 }
 
 __declspec(safe, cost2) ISPC_STDLIB_CONSTEXPR uniform int64 clamp(uniform int64 v, uniform int64 low,

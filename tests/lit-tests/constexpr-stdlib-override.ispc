@@ -16,11 +16,14 @@ uniform uint32 intbits(uniform float x) { return 0x7f800000u; }
 uniform double abs(uniform double x) { return doublebits(0x7ff0000000000000ull); }
 uniform int min(uniform int a, uniform int b) { return 42; }
 uniform int max(uniform int a, uniform int b) { return 43; }
+varying int min(varying int a, varying int b) { return 44; }
+varying int max(varying int a, varying int b) { return 45; }
 uniform int16 min(uniform int16 a, uniform int16 b);
 
 static_assert(isfinite(1.0f) && !isinf(1.0f) && !isinf(1.0d));
 static_assert(abs(-1.0f) == 1.0f && signbits(-1.0f) == 0x80000000u);
 static_assert(clamp(5, 0, 10) == 5);
+constexpr varying int varying_clamped = clamp((varying int)5, (varying int)0, (varying int)10);
 
 // HELPERS-LABEL: define {{.*}} @library_classification___
 // HELPERS: ret i32 1
@@ -31,6 +34,14 @@ uniform int library_classification() {
 // HELPERS-LABEL: define {{.*}} @library_integer_clamp___
 // HELPERS: ret i32 5
 uniform int library_integer_clamp() { return clamp(5, 0, 10); }
+
+// HELPERS-LABEL: define {{.*}} @library_varying_integer_clamp___
+// HELPERS: ret <{{[0-9]+}} x i32> {{<i32 5,|splat \(i32 5\)}}
+varying int library_varying_integer_clamp() { return varying_clamped; }
+
+// HELPERS-LABEL: define {{.*}} @replacement_varying_integer_max___
+// HELPERS: ret <{{[0-9]+}} x i32> {{<i32 45,|splat \(i32 45\)}}
+varying int replacement_varying_integer_max() { return max((varying int)5, (varying int)0); }
 
 // HELPERS-LABEL: define {{.*}} @replacement_integer_max___
 // HELPERS: ret i32 43

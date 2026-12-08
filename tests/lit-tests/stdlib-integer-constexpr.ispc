@@ -34,6 +34,12 @@ static_assert(unsigned_operations<uint32>(UINT32_MAX));
 static_assert(unsigned_operations<uint64>(UINT64_MAX));
 
 constexpr varying int32 clamped = clamp(programIndex, (varying int32)1, (varying int32)2);
+constexpr varying int32 signed_lanes = programIndex + INT32_MIN;
+constexpr varying int32 signed_min = min(signed_lanes, (varying int32)(INT32_MIN + 2));
+constexpr varying int32 signed_max = max(signed_lanes, (varying int32)(INT32_MIN + 2));
+constexpr varying uint32 unsigned_lanes = (varying uint32)programIndex + 0x7ffffffeu;
+constexpr varying uint32 unsigned_min = min(unsigned_lanes, (varying uint32)0x80000000u);
+constexpr varying uint32 unsigned_max = max(unsigned_lanes, (varying uint32)0x80000000u);
 constexpr varying int8 sat_add = saturating_add((varying int8)126, (varying int8)programIndex);
 constexpr varying uint16 sat_sub = saturating_sub((varying uint16)programIndex, (varying uint16)2);
 constexpr varying uint64 quotient = saturating_div((varying uint64)programIndex, (varying uint64)2);
@@ -43,6 +49,10 @@ constexpr varying uint8 unsigned_average_up = avg_up((varying uint8)programIndex
 constexpr varying uint16 unsigned_average_down = avg_down((varying uint16)programIndex, (varying uint16)65535);
 
 // CHECK-DAG: @clamped = {{.*}}constant <4 x i32> <i32 1, i32 1, i32 2, i32 2>
+// CHECK-DAG: @signed_min = {{.*}}constant <4 x i32> <i32 -2147483648, i32 -2147483647, i32 -2147483646, i32 -2147483646>
+// CHECK-DAG: @signed_max = {{.*}}constant <4 x i32> <i32 -2147483646, i32 -2147483646, i32 -2147483646, i32 -2147483645>
+// CHECK-DAG: @unsigned_min = {{.*}}constant <4 x i32> <i32 2147483646, i32 2147483647, i32 -2147483648, i32 -2147483648>
+// CHECK-DAG: @unsigned_max = {{.*}}constant <4 x i32> <i32 -2147483648, i32 -2147483648, i32 -2147483648, i32 -2147483647>
 // CHECK-DAG: @sat_add = {{.*}}constant <4 x i8> <i8 126, i8 127, i8 127, i8 127>
 // CHECK-DAG: @sat_sub = {{.*}}constant <4 x i16> <i16 0, i16 0, i16 0, i16 1>
 // CHECK-DAG: @quotient = {{.*}}constant <4 x i64> <i64 0, i64 0, i64 1, i64 1>
