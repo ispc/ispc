@@ -7276,8 +7276,6 @@ int ConstExpr::Count() const {
     return GetType()->IsVaryingType() ? g->target->getVectorWidth() : 1;
 }
 
-static llvm::Constant *lConvertPointerConstant(llvm::Constant *c, const Type *constType);
-
 static std::pair<llvm::Constant *, bool> lGetAggregateConstExprConstant(const Type *constType, const ConstExpr *cExpr,
                                                                         bool isStorageType) {
     if (constType == nullptr || cExpr == nullptr) {
@@ -7476,21 +7474,7 @@ static std::pair<llvm::Constant *, bool> lGetConstExprConstant(const Type *const
         }
     } else if (CastType<PointerType>(constType) != nullptr) {
         if (cExpr->IsPointerConst()) {
-            llvm::Constant *c = cExpr->GetPointerConstant();
-            if (c == nullptr) {
-                return std::pair<llvm::Constant *, bool>(nullptr, false);
-            }
-            llvm::Type *llvmType = constType->LLVMType(g->ctx);
-            if (llvmType == nullptr) {
-                return std::pair<llvm::Constant *, bool>(nullptr, false);
-            }
-            if (c->getType() != llvmType) {
-                if (llvmType->isPointerTy() && c->getType()->isPointerTy()) {
-                    c = llvm::ConstantExpr::getBitCast(c, llvmType);
-                } else {
-                    c = lConvertPointerConstant(c, constType);
-                }
-            }
+            llvm::Constant *c = ConvertPointerConstant(cExpr->GetPointerConstant(), constType);
             return std::pair<llvm::Constant *, bool>(c, isNotValidForMultiTargetGlobal);
         }
         // The only time we should get here is if we have an integer '0'
@@ -9092,68 +9076,49 @@ void TypeCastExpr::Print(Indent &indent) const {
 
 Symbol *TypeCastExpr::GetBaseSymbol() const { return expr ? expr->GetBaseSymbol() : nullptr; }
 
-// Smear a uniform constant to a vector or array (for varying and soa types,
-// respectively).
-static llvm::Constant *lSmearConstant(llvm::Constant *c, const Type *constType) {
-    Assert(constType->IsVaryingType() || constType->IsSOAType());
-    int count = constType->IsVaryingType() ? g->target->getVectorWidth() : constType->GetSOAWidth();
-
-    std::vector<llvm::Constant *> smear;
-    for (int i = 0; i < count; ++i) {
-        smear.push_back(c);
+static llvm::Constant *lConvertPointerConstant(llvm::Constant *c, llvm::Type *toType) {
+    if (c == nullptr || toType == nullptr) {
+        return nullptr;
     }
-
-    if (constType->IsVaryingType()) {
-        return llvm::ConstantVector::get(smear);
-    } else {
-        llvm::ArrayType *at = llvm::ArrayType::get(c->getType(), count);
-        return llvm::ConstantArray::get(at, smear);
-    }
-}
-
-/** The pointer constant c in the address space of the elements of the vector
-    type, before it is smeared to it. */
-static llvm::Constant *lInAddressSpaceOf(llvm::Constant *c, llvm::Type *vectorType) {
-    llvm::Type *elementType = vectorType != nullptr && vectorType->isVectorTy() ? vectorType->getScalarType() : nullptr;
-    if (c == nullptr || elementType == nullptr || !c->getType()->isPointerTy() || !elementType->isPointerTy() ||
-        c->getType() == elementType) {
+    llvm::Type *fromType = c->getType();
+    if (fromType == toType) {
         return c;
     }
-    // Where SPIR-V can't convert between the spaces, the pointer keeps its
-    // integer, as in IntToPtrInst().
-    if (!LLVMCanAddrSpaceCast(c->getType()->getPointerAddressSpace(), elementType->getPointerAddressSpace())) {
-        llvm::Type *intType = g->target->getDataLayout()->getIntPtrType(c->getType());
-        return llvm::ConstantExpr::getIntToPtr(llvm::ConstantExpr::getPtrToInt(c, intType), elementType);
+    if (auto *structType = llvm::dyn_cast<llvm::StructType>(toType); structType && fromType->isStructTy()) {
+        // A slice pointer stores its pointer and offset separately.
+        Assert(structType->getNumElements() == 2 && fromType->getStructNumElements() == 2);
+        llvm::Constant *pointer = lConvertPointerConstant(c->getAggregateElement(0u), structType->getElementType(0));
+        llvm::Constant *offset = lConvertPointerConstant(c->getAggregateElement(1u), structType->getElementType(1));
+        return pointer && offset ? llvm::ConstantStruct::get(structType, {pointer, offset}) : nullptr;
     }
-    return llvm::ConstantExpr::getAddrSpaceCast(c, elementType);
+    bool scalar = fromType->isPointerTy() || fromType->isIntegerTy();
+    if (auto *vectorType = llvm::dyn_cast<llvm::FixedVectorType>(toType); vectorType && scalar) {
+        llvm::Constant *element = lConvertPointerConstant(c, vectorType->getElementType());
+        return element ? llvm::ConstantVector::getSplat(vectorType->getElementCount(), element) : nullptr;
+    }
+    if (auto *arrayType = llvm::dyn_cast<llvm::ArrayType>(toType); arrayType && scalar) {
+        llvm::Constant *element = lConvertPointerConstant(c, arrayType->getElementType());
+        if (element == nullptr) {
+            return nullptr;
+        }
+        std::vector<llvm::Constant *> elements(arrayType->getNumElements(), element);
+        return llvm::ConstantArray::get(arrayType, elements);
+    }
+    if (!fromType->isPtrOrPtrVectorTy() || !toType->isPtrOrPtrVectorTy() ||
+        fromType->isVectorTy() != toType->isVectorTy()) {
+        return nullptr;
+    }
+    if (LLVMCanAddrSpaceCast(fromType->getScalarType()->getPointerAddressSpace(),
+                             toType->getScalarType()->getPointerAddressSpace())) {
+        return llvm::ConstantExpr::getAddrSpaceCast(c, toType);
+    }
+    // Match runtime pointer conversion when SPIR-V cannot cast between the address spaces.
+    llvm::Type *intType = g->target->getDataLayout()->getIntPtrType(fromType);
+    return llvm::ConstantExpr::getIntToPtr(llvm::ConstantExpr::getPtrToInt(c, intType), toType);
 }
 
-static llvm::Constant *lConvertPointerConstant(llvm::Constant *c, const Type *constType) {
-    if (c == nullptr || constType->IsUniformType()) {
-        return c;
-    }
-
-    const PointerType *pt = CastType<PointerType>(constType);
-    if (pt != nullptr && pt->IsSlice()) {
-        // A uniform slice pointer is a { pointer, offset } struct: bring the
-        // pointer to the address space of the varying one and smear the
-        // pointer and the offset separately.
-        if (!c->getType()->isStructTy()) {
-            return nullptr;
-        }
-        llvm::StructType *st = llvm::dyn_cast_or_null<llvm::StructType>(constType->LLVMType(g->ctx));
-        if (st == nullptr) {
-            Assert(m->errorCount > 0);
-            return nullptr;
-        }
-        llvm::Constant *ptr =
-            lSmearConstant(lInAddressSpaceOf(c->getAggregateElement(0u), st->getElementType(0)), constType);
-        llvm::Constant *offset = lSmearConstant(c->getAggregateElement(1u), constType);
-        return llvm::ConstantStruct::get(st, {ptr, offset});
-    }
-
-    // Smear the pointer to a vector or array of pointers
-    return lSmearConstant(lInAddressSpaceOf(c, constType->LLVMType(g->ctx)), constType);
+llvm::Constant *ispc::ConvertPointerConstant(llvm::Constant *c, const Type *toType) {
+    return lConvertPointerConstant(c, toType->LLVMType(g->ctx));
 }
 
 std::pair<llvm::Constant *, bool> TypeCastExpr::GetConstant(const Type *constType) const {
@@ -9192,9 +9157,15 @@ std::pair<llvm::Constant *, bool> TypeCastExpr::GetConstant(const Type *constTyp
         }
     }
 
-    std::pair<llvm::Constant *, bool> cPair = expr->GetConstant(constType->GetAsUniformType());
+    // A varying symbolic pointer already has one address per lane. Preserve
+    // its frontend type while obtaining the operand, then convert its addresses.
+    const Type *exprType = expr->GetType();
+    const Type *operandType = CastType<PointerType>(exprType) != nullptr && exprType->IsVaryingType()
+                                  ? exprType
+                                  : constType->GetAsUniformType();
+    std::pair<llvm::Constant *, bool> cPair = expr->GetConstant(operandType);
     llvm::Constant *c = cPair.first;
-    return std::pair<llvm::Constant *, bool>(lConvertPointerConstant(c, constType), cPair.second);
+    return std::pair<llvm::Constant *, bool>(ConvertPointerConstant(c, constType), cPair.second);
 }
 
 ///////////////////////////////////////////////////////////////////////////
@@ -9664,7 +9635,7 @@ std::pair<llvm::Constant *, bool> AddressOfExpr::GetConstant(const Type *type) c
     if (ft != nullptr) {
         std::pair<llvm::Constant *, bool> cPair = expr->GetConstant(ft);
         llvm::Constant *c = cPair.first;
-        return std::pair<llvm::Constant *, bool>(lConvertPointerConstant(c, type), cPair.second);
+        return std::pair<llvm::Constant *, bool>(ConvertPointerConstant(c, type), cPair.second);
     }
     // The address of SOA data is a slice pointer, a { pointer, offset } pair
     // that the GEP below doesn't compute.

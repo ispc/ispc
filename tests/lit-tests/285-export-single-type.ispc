@@ -61,7 +61,7 @@ struct T {
 export S T;
 // ERR: :[[@LINE+1]]:{{[0-9]+}}: Error: Only a type name is allowed after "export" in a type export declaration.
 export int<3>;
-// ERR: :[[@LINE+2]]:{{[0-9]+}}: Error: Unknown identifier "N" is used to specify the size of a vector type.
+// ERR: :[[@LINE+2]]:{{[0-9]+}}: Error: Undeclared symbol "N".
 // ERR: :[[@LINE+1]]:{{[0-9]+}}: Error: Only a type name is allowed after "export" in a type export declaration.
 export int<N>;
 // ERR: :[[@LINE+1]]:{{[0-9]+}}: Error: Only a type name is allowed after "export" in a type export declaration.

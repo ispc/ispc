@@ -1007,6 +1007,9 @@ bool CanConvertTypes(const Type *fromType, const Type *toType, const char *error
  */
 Expr *TypeConvertExpr(Expr *expr, const Type *toType, const char *errorMsgBase);
 
+/** Convert an existing symbolic address using the destination frontend type's LLVM representation. */
+llvm::Constant *ConvertPointerConstant(llvm::Constant *c, const Type *toType);
+
 /** Utility routine that emits code to initialize a symbol given an
     initializer expression.
 

@@ -48,7 +48,6 @@ struct EvalResult {
 
 static ConstExpr *lMakeZeroConstExpr(const Type *type, SourcePos pos);
 static bool lIsNullPointerConstexpr(ConstExpr *value);
-static llvm::Constant *lConvertConstexprPointer(llvm::Constant *c, const Type *toType);
 
 static std::optional<bool> lGetAgreedCondition(const ConstExpr *value) {
     if (value->IsAggregate()) {
@@ -157,7 +156,7 @@ static ConstExpr *lConvertConstExpr(ConstExpr *value, const Type *toType, Source
         }
         if (toPointer != nullptr && fromPointer != nullptr) {
             if (value->IsPointerConst()) {
-                llvm::Constant *c = lConvertConstexprPointer(value->GetPointerConstant(), toType);
+                llvm::Constant *c = ConvertPointerConstant(value->GetPointerConstant(), toType);
                 if (c == nullptr) {
                     return nullptr;
                 }
@@ -219,38 +218,6 @@ static bool lIsNullPointerConstexpr(ConstExpr *value) {
         }
     }
     return true;
-}
-
-static llvm::Constant *lConvertConstexprPointer(llvm::Constant *c, const Type *toType) {
-    if (c == nullptr || toType == nullptr) {
-        return nullptr;
-    }
-    llvm::Type *llvmType = toType->LLVMType(g->ctx);
-    if (llvmType == nullptr) {
-        return nullptr;
-    }
-    if (c->getType() == llvmType) {
-        return c;
-    }
-    if (llvmType->isPointerTy()) {
-        if (c->getType()->isPointerTy()) {
-            return llvm::ConstantExpr::getBitCast(c, llvmType);
-        }
-        return llvm::ConstantExpr::getIntToPtr(c, llvmType);
-    }
-    llvm::Constant *intPtr =
-        c->getType()->isPointerTy() ? llvm::ConstantExpr::getPtrToInt(c, LLVMTypes::PointerIntType) : c;
-    int count = toType->IsVaryingType() ? g->target->getVectorWidth() : toType->GetSOAWidth();
-    std::vector<llvm::Constant *> smear;
-    smear.reserve(count);
-    for (int i = 0; i < count; ++i) {
-        smear.push_back(intPtr);
-    }
-    if (toType->IsVaryingType()) {
-        return llvm::ConstantVector::get(smear);
-    }
-    llvm::ArrayType *at = llvm::ArrayType::get(LLVMTypes::PointerIntType, count);
-    return llvm::ConstantArray::get(at, smear);
 }
 
 static ConstExpr *lConstExprFromConstant(const Type *type, llvm::Constant *constant, SourcePos pos) {
