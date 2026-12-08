@@ -448,13 +448,13 @@ define void @__masked_store_blend_i64(<4 x i64>* nocapture %ptr, <4 x i64> %new,
 
 ; define these with the macros from stdlib.m4
 
-gen_gather_factored(i8)
-gen_gather_factored(i16)
-gen_gather_factored(half)
-gen_gather_factored(i32)
-gen_gather_factored(float)
-gen_gather_factored(i64)
-gen_gather_factored(double)
+gen_gather_general(i8)
+gen_gather_general(i16)
+gen_gather_general(half)
+gen_gather_general(i32)
+gen_gather_general(float)
+gen_gather_general(i64)
+gen_gather_general(double)
 
 gen_scatter(i8)
 gen_scatter(i16)

@@ -628,13 +628,13 @@ define double @__ceil_uniform_double(double) nounwind readonly alwaysinline {
   ret double %r
 }
 
-gen_gather_factored(i8)
-gen_gather_factored(i16)
-gen_gather_factored(half)
-gen_gather_factored(i32)
-gen_gather_factored(float)
-gen_gather_factored(i64)
-gen_gather_factored(double)
+gen_gather_general(i8)
+gen_gather_general(i16)
+gen_gather_general(half)
+gen_gather_general(i32)
+gen_gather_general(float)
+gen_gather_general(i64)
+gen_gather_general(double)
 
 masked_load(i8,  1)
 masked_load(i16, 2)

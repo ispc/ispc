@@ -702,10 +702,6 @@ ISPC_BUILTINS_ATTRS inline void __masked_store_blend_i32(ISPC_NOESCAPE varying i
 ISPC_BUILTINS_ATTRS inline void __masked_store_blend_i64(ISPC_NOESCAPE varying int64 *uniform, varying int64,
                                                          UIntMaskType);
 
-ISPC_BUILTINS_ATTRS inline ISPC_READONLY varying int8 __gather_factored_base_offsets32_i8(
-    ISPC_NOESCAPE uniform int8 *uniform, varying int32, uniform int32, varying int32, UIntMaskType);
-ISPC_BUILTINS_ATTRS inline ISPC_READONLY varying int8 __gather_factored_base_offsets64_i8(
-    ISPC_NOESCAPE uniform int8 *uniform, varying int64, uniform int32, varying int64, UIntMaskType);
 ISPC_BUILTINS_ATTRS inline ISPC_READONLY varying int8 __gather32_generic_i8(varying uint32, UIntMaskType);
 ISPC_BUILTINS_ATTRS inline ISPC_READONLY varying int8 __gather64_generic_i8(varying uint64, UIntMaskType);
 ISPC_BUILTINS_ATTRS inline ISPC_READONLY varying int8 __gather32_i8(varying uint32, UIntMaskType);
@@ -716,10 +712,6 @@ ISPC_BUILTINS_ATTRS inline ISPC_READONLY varying int8 __gather_base_offsets32_i8
 ISPC_BUILTINS_ATTRS inline ISPC_READONLY varying int8 __gather_base_offsets64_i8(ISPC_NOESCAPE uniform int8 *uniform,
                                                                                  uniform int32, varying int64,
                                                                                  UIntMaskType);
-ISPC_BUILTINS_ATTRS inline ISPC_READONLY varying int16 __gather_factored_base_offsets32_i16(
-    ISPC_NOESCAPE uniform int8 *uniform, varying int32, uniform int32, varying int32, UIntMaskType);
-ISPC_BUILTINS_ATTRS inline ISPC_READONLY varying int16 __gather_factored_base_offsets64_i16(
-    ISPC_NOESCAPE uniform int8 *uniform, varying int64, uniform int32, varying int64, UIntMaskType);
 ISPC_BUILTINS_ATTRS inline ISPC_READONLY varying int16 __gather32_generic_i16(varying uint32, UIntMaskType);
 ISPC_BUILTINS_ATTRS inline ISPC_READONLY varying int16 __gather64_generic_i16(varying uint64, UIntMaskType);
 ISPC_BUILTINS_ATTRS inline ISPC_READONLY varying int16 __gather32_i16(varying uint32, UIntMaskType);
@@ -730,10 +722,6 @@ ISPC_BUILTINS_ATTRS inline ISPC_READONLY varying int16 __gather_base_offsets32_i
 ISPC_BUILTINS_ATTRS inline ISPC_READONLY varying int16 __gather_base_offsets64_i16(ISPC_NOESCAPE uniform int8 *uniform,
                                                                                    uniform int32, varying int64,
                                                                                    UIntMaskType);
-ISPC_BUILTINS_ATTRS inline ISPC_READONLY varying float16 __gather_factored_base_offsets32_half(
-    ISPC_NOESCAPE uniform int8 *uniform, varying int32, uniform int32, varying int32, UIntMaskType);
-ISPC_BUILTINS_ATTRS inline ISPC_READONLY varying float16 __gather_factored_base_offsets64_half(
-    ISPC_NOESCAPE uniform int8 *uniform, varying int64, uniform int32, varying int64, UIntMaskType);
 ISPC_BUILTINS_ATTRS inline ISPC_READONLY varying float16 __gather32_generic_half(varying uint32, UIntMaskType);
 ISPC_BUILTINS_ATTRS inline ISPC_READONLY varying float16 __gather64_generic_half(varying uint64, UIntMaskType);
 ISPC_BUILTINS_ATTRS inline ISPC_READONLY varying float16 __gather32_half(varying uint32, UIntMaskType);
@@ -742,10 +730,6 @@ ISPC_BUILTINS_ATTRS inline ISPC_READONLY varying float16
 __gather_base_offsets32_half(ISPC_NOESCAPE uniform int8 *uniform, uniform int32, varying int32, UIntMaskType);
 ISPC_BUILTINS_ATTRS inline ISPC_READONLY varying float16
 __gather_base_offsets64_half(ISPC_NOESCAPE uniform int8 *uniform, uniform int32, varying int64, UIntMaskType);
-ISPC_BUILTINS_ATTRS inline ISPC_READONLY varying int32 __gather_factored_base_offsets32_i32(
-    ISPC_NOESCAPE uniform int8 *uniform, varying int32, uniform int32, varying int32, UIntMaskType);
-ISPC_BUILTINS_ATTRS inline ISPC_READONLY varying int32 __gather_factored_base_offsets64_i32(
-    ISPC_NOESCAPE uniform int8 *uniform, varying int64, uniform int32, varying int64, UIntMaskType);
 ISPC_BUILTINS_ATTRS inline ISPC_READONLY varying int32 __gather32_generic_i32(varying uint32, UIntMaskType);
 ISPC_BUILTINS_ATTRS inline ISPC_READONLY varying int32 __gather64_generic_i32(varying uint64, UIntMaskType);
 ISPC_BUILTINS_ATTRS inline ISPC_READONLY varying int32 __gather32_i32(varying uint32, UIntMaskType);
@@ -756,12 +740,6 @@ ISPC_BUILTINS_ATTRS inline ISPC_READONLY varying int32 __gather_base_offsets32_i
 ISPC_BUILTINS_ATTRS inline ISPC_READONLY varying int32 __gather_base_offsets64_i32(ISPC_NOESCAPE uniform int8 *uniform,
                                                                                    uniform int32, varying int64,
                                                                                    UIntMaskType);
-ISPC_BUILTINS_ATTRS inline ISPC_READONLY varying float
-__gather_factored_base_offsets32_float(ISPC_NOESCAPE uniform int8 *uniform, varying int32, uniform int32, varying int32,
-                                       UIntMaskType);
-ISPC_BUILTINS_ATTRS inline ISPC_READONLY varying float
-__gather_factored_base_offsets64_float(ISPC_NOESCAPE uniform int8 *uniform, varying int64, uniform int32, varying int64,
-                                       UIntMaskType);
 ISPC_BUILTINS_ATTRS inline ISPC_READONLY varying float __gather32_generic_float(varying uint32, UIntMaskType);
 ISPC_BUILTINS_ATTRS inline ISPC_READONLY varying float __gather64_generic_float(varying uint64, UIntMaskType);
 ISPC_BUILTINS_ATTRS inline ISPC_READONLY varying float __gather32_float(varying uint32, UIntMaskType);
@@ -770,10 +748,6 @@ ISPC_BUILTINS_ATTRS inline ISPC_READONLY varying float
 __gather_base_offsets32_float(ISPC_NOESCAPE uniform int8 *uniform, uniform int32, varying int32, UIntMaskType);
 ISPC_BUILTINS_ATTRS inline ISPC_READONLY varying float
 __gather_base_offsets64_float(ISPC_NOESCAPE uniform int8 *uniform, uniform int32, varying int64, UIntMaskType);
-ISPC_BUILTINS_ATTRS inline ISPC_READONLY varying int64 __gather_factored_base_offsets32_i64(
-    ISPC_NOESCAPE uniform int8 *uniform, varying int32, uniform int32, varying int32, UIntMaskType);
-ISPC_BUILTINS_ATTRS inline ISPC_READONLY varying int64 __gather_factored_base_offsets64_i64(
-    ISPC_NOESCAPE uniform int8 *uniform, varying int64, uniform int32, varying int64, UIntMaskType);
 ISPC_BUILTINS_ATTRS inline ISPC_READONLY varying int64 __gather32_generic_i64(varying uint32, UIntMaskType);
 ISPC_BUILTINS_ATTRS inline ISPC_READONLY varying int64 __gather64_generic_i64(varying uint64, UIntMaskType);
 ISPC_BUILTINS_ATTRS inline ISPC_READONLY varying int64 __gather32_i64(varying uint32, UIntMaskType);
@@ -784,12 +758,6 @@ ISPC_BUILTINS_ATTRS inline ISPC_READONLY varying int64 __gather_base_offsets32_i
 ISPC_BUILTINS_ATTRS inline ISPC_READONLY varying int64 __gather_base_offsets64_i64(ISPC_NOESCAPE uniform int8 *uniform,
                                                                                    uniform int32, varying int64,
                                                                                    UIntMaskType);
-ISPC_BUILTINS_ATTRS inline ISPC_READONLY varying double
-__gather_factored_base_offsets32_double(ISPC_NOESCAPE uniform int8 *uniform, varying int32, uniform int32,
-                                        varying int32, UIntMaskType);
-ISPC_BUILTINS_ATTRS inline ISPC_READONLY varying double
-__gather_factored_base_offsets64_double(ISPC_NOESCAPE uniform int8 *uniform, varying int64, uniform int32,
-                                        varying int64, UIntMaskType);
 ISPC_BUILTINS_ATTRS inline ISPC_READONLY varying double __gather32_generic_double(varying int32, UIntMaskType);
 ISPC_BUILTINS_ATTRS inline ISPC_READONLY varying double __gather64_generic_double(varying int64, UIntMaskType);
 ISPC_BUILTINS_ATTRS inline ISPC_READONLY varying double __gather32_double(varying int32, UIntMaskType);

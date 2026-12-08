@@ -9,9 +9,10 @@
 // constants are multiplied by `one`, which is 1 at run time, so that the
 // compiler cannot fold the bias and the index back into a small offset.
 //
-// Only scatters run under a partial mask. A gather may read element 0 of its
-// base for the lanes that are off (the generic gathers in builtins/util.m4
-// require it to be readable), and these bases point outside aFOO.
+// The gathers and scatters also run under a partial mask, where the lanes
+// that are on must get the right elements. The bases point outside aFOO, so a
+// lane that is off must not touch them; these tests can't see a read of an
+// address that happens to be mapped, gather-guard-base-1 checks that.
 
 // One lane per element of aFOO, in reverse order.
 static inline int lane_elem(int r) { return programCount - 1 - r; }
@@ -46,6 +47,19 @@ void store_i8(uniform float aFOO[], uniform int one, int r) {
     base[idx + 1] = (int8)(r + 101);
 }
 
+// The gather of check_i8 alone, for a partial mask: 1 if the lane read the
+// wrong byte.
+int load_i8(uniform float aFOO[], uniform int one, int r) {
+    uniform int8 *uniform bytes = (uniform int8 * uniform) aFOO;
+    uniform int8 *uniform base = (uniform int8 * uniform)((uniform int64)bytes - 0x80000000ll * one);
+    unsigned int32 k = 512 + lane_elem(r) * 4;
+    unsigned int32 idx = 0x80000000u * one + k;
+    #pragma ignore warning(perf)
+    int8 g = base[idx];
+    #pragma ignore warning(perf)
+    return g != bytes[k] ? 1 : 0;
+}
+
 // float elements: index in [2^29, 2^30), byte offset 4 * index in
 // [2^31, 2^32), a native gather and scatter.
 int check_f(uniform float aFOO[], uniform int one, int r) {
@@ -75,6 +89,8 @@ task void f_f(uniform float RET[], uniform float aFOO[]) {
         store_i8(aFOO, one, r);
     #pragma ignore warning(perf)
     err += bytes[k + 1] != (int8)(r % 3 != 1 ? r + 101 : r + 1) ? 1 : 0;
+    if (r % 3 == 2)
+        err += load_i8(aFOO, one, r);
     err += check_f(aFOO, one, r);
     RET[programIndex] = err;
 }

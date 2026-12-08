@@ -7,7 +7,9 @@
 // the gather/scatter warnings when these operations are replaced.
 
 // RUN: %{ispc} %s --target=sse4-i32x4 --nostdlib --nowrap --emit-llvm-text -o - | FileCheck %s --check-prefix=IR
-// RUN: %{ispc} %s --target=avx2-i32x8 --nostdlib --nowrap --emit-llvm-text -o - | FileCheck %s --check-prefix=IR
+// RUN: %{ispc} %s --target=avx2-i32x8 --nostdlib --nowrap --emit-llvm-text -o %t.avx2.ll
+// RUN: FileCheck %s --input-file=%t.avx2.ll --check-prefix=TABLE
+// RUN: sed -e '/@__gather_on_lane\.permd8, i64/{N;d;}' %t.avx2.ll | FileCheck %s --check-prefix=IR
 // RUN: %{ispc} %s --target=avx512skx-x16 --nostdlib --nowrap --emit-llvm-text -o - | FileCheck %s --check-prefix=IR
 // RUN: %{ispc} %s --target=sse4-i32x4 --nostdlib --nowrap -o /dev/null 2> %t.sse4
 // RUN: FileCheck %s --input-file=%t.sse4 --check-prefixes=WARN
@@ -26,6 +28,11 @@
 // COUNT12-COUNT-12: Performance Warning
 // COUNT12-NOT: Performance Warning
 
+// The emulated gathers of AVX2 load their vpermd selector from a row of a
+// table, right after the address of the row. The IR checks of AVX2 run on the
+// code without these two lines: no other load reads a vector of bytes.
+// TABLE: [[ROW:%[0-9]+]] = getelementptr {{.*}}, ptr @__gather_on_lane.permd8, i64 %{{[0-9]+}}
+// TABLE-NEXT: load <8 x i8>, ptr [[ROW]], align 8
 // IR-LABEL: @difference_rgba32(
 // IR-NOT: load <{{[0-9]+}} x i8>
 // IR: insertelement <{{[0-9]+}} x i8>

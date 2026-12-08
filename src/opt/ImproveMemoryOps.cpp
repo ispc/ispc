@@ -699,7 +699,7 @@ static std::optional<MemoryPlan> lPlanMoreConst(const MemoryAccess &access) {
 
     llvm::Value *scaleSmear = nullptr;
     if (origVariableOffset->getType() == LLVMTypes::Int64VectorType) {
-        // The factored scale is signed, as in the lowering (__gather_elt64_*).
+        // The factored scale is signed, as in the lowering (lOffsetAddress).
         scaleSmear = LLVMInt64Vector(varScale->getSExtValue());
     } else {
         scaleSmear = LLVMInt32Vector((int32_t)varScale->getZExtValue());
@@ -982,8 +982,8 @@ static llvm::Instruction *lReverseVector(llvm::Value *v, llvm::Instruction *inse
 }
 
 /** The scale of a gather or scatter as a vector of vecType. The factored
-    lowerings sign extend the i32 scale (__gather_elt32_* and __gather_elt64_*
-    in builtins/util.m4), so a factored scale may be negative; the base-offset
+    lowerings sign extend the i32 scale (lOffsetAddress in
+    ReplacePseudoMemoryOps.cpp), so a factored scale may be negative; the base-offset
     lowerings zero extend their hardware scale of 1, 2, 4 or 8. */
 static llvm::Constant *lGetOffsetScaleVec(llvm::Value *offsetScale, llvm::Type *vecType, bool isSigned) {
     llvm::ConstantInt *offsetScaleInt = llvm::dyn_cast<llvm::ConstantInt>(offsetScale);

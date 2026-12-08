@@ -1,6 +1,6 @@
-; The scale of a factored gather is signed, as in the lowering
-; (__gather_elt64_* in builtins/util.m4). With 64-bit offsets, zero extending
-; a scale of -4 gives 2^32 - 4: a gather that becomes a load, a constant moved
+; The scale of a factored gather is signed, as in the lowering (lOffsetAddress
+; in ReplacePseudoMemoryOps.cpp). With 64-bit offsets, zero extending a scale
+; of -4 gives 2^32 - 4: a gather that becomes a load, a constant moved
 ; from the offsets into the delta and the common base of coalesced gathers
 ; must use the sign extended scale.
 ;

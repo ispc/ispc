@@ -27,6 +27,7 @@
 #include <unordered_set>
 #include <vector>
 
+#include <llvm/ADT/STLExtras.h>
 #include <llvm/ADT/SmallVector.h>
 #include <llvm/ADT/StringRef.h>
 #include <llvm/ADT/StringSet.h>
@@ -670,20 +671,32 @@ llvm::Module *lGetTargetBCModule(ISPCTarget target, ISPCTarget *loadedTarget = n
     return lib->getLLVMModule(true);
 }
 
-void lCollectAllDefinedFunctions(ISPCTarget target, llvm::StringSet<> &definedFunctions) {
-    ISPCTarget rootTarget = target;
-    // Traverse the target hierarchy to find the root target.
-    // If the target is not found in the map then rootTarget is the target itself.
-    for (ISPCTarget t = target; t != ISPCTarget::none; t = GetParentTarget(t)) {
-        rootTarget = t;
+/** Return the first target up the hierarchy whose builtins are not those of the target. The alias targets
+    (avx1-i32x4, sse41-*) use the sse4 bitcode, and linking the same bitcode again adds nothing. */
+static ISPCTarget lGetParentWithOtherBuiltins(ISPCTarget target) {
+    const BitcodeLib *lib = g->target_registry->getISPCTargetLib(target, g->target_os, g->target->getArch());
+    ISPCTarget parent = GetParentTarget(target);
+    while (parent != ISPCTarget::none &&
+           g->target_registry->getISPCTargetLib(parent, g->target_os, g->target->getArch()) == lib) {
+        parent = GetParentTarget(parent);
     }
-    // Only the names are needed: free the module, and with it the bitcode buffer of the lazy reader.
-    std::unique_ptr<llvm::Module> m(lGetTargetBCModule(rootTarget));
-    for (llvm::Function &F : m->functions()) {
-        auto name = F.getName();
-        // A local definition can't resolve a declaration of the module, e.g. extern "C" convertmask_i1_i8_16().
-        if (!lStartsWithLLVM(name) && !F.isDeclaration() && !F.hasLocalLinkage()) {
-            definedFunctions.insert(name);
+    return parent;
+}
+
+/** Collect the functions with external linkage that the builtins of the target and of its parents define: a
+    builtin that the module declares must be defined. The most generic target defines most of them, and a parent can
+    define others, e.g. the gathers that avx512icl-x16 takes from avx512skx-x16. */
+void lCollectAllDefinedFunctions(ISPCTarget target, llvm::StringSet<> &definedFunctions) {
+    for (ISPCTarget t = target; t != ISPCTarget::none; t = lGetParentWithOtherBuiltins(t)) {
+        // Only the names are needed: free the module, and with it the bitcode buffer of the lazy reader. t becomes
+        // the target whose builtins are loaded, as in lLinkBuitinsForTarget().
+        std::unique_ptr<llvm::Module> m(lGetTargetBCModule(t, &t));
+        for (llvm::Function &F : m->functions()) {
+            auto name = F.getName();
+            // A local definition can't resolve a declaration of the module, e.g. extern "C" convertmask_i1_i8_16().
+            if (!lStartsWithLLVM(name) && !F.isDeclaration() && !F.hasLocalLinkage()) {
+                definedFunctions.insert(name);
+            }
         }
     }
 }
@@ -701,27 +714,50 @@ void lLinkBuitinsForTarget(llvm::Module *m, ISPCTarget &target, llvm::StringSet<
     lAddBitcodeToModule(bc, m);
 }
 
-/** Return the first target up the hierarchy whose builtins are not those of the target. The alias targets
-    (avx1-i32x4, sse41-*) use the sse4 bitcode, and linking the same bitcode again adds nothing. */
-static ISPCTarget lGetParentWithOtherBuiltins(ISPCTarget target) {
-    const BitcodeLib *lib = g->target_registry->getISPCTargetLib(target, g->target_os, g->target->getArch());
-    ISPCTarget parent = GetParentTarget(target);
-    while (parent != ISPCTarget::none &&
-           g->target_registry->getISPCTargetLib(parent, g->target_os, g->target->getArch()) == lib) {
-        parent = GetParentTarget(parent);
+/** True for a use of a function that is not the callee of a call. */
+static bool lIsNotCallee(llvm::Use &use) {
+    llvm::CallBase *call = llvm::dyn_cast<llvm::CallBase>(use.getUser());
+    return call == nullptr || !call->isCallee(&use);
+}
+
+/** Give the base+offsets and factored gathers that the target defines no builtin for a function to take the address
+    of. ReplacePseudoMemoryOps expands the calls of these gathers in place, so the symbol has no definition. The uses
+    other than calls take an internal function whose body is a call of the gather, which the pass expands like any
+    other call. */
+static void lDefineAddressTakenGathers(llvm::Module *module) {
+    std::vector<llvm::Function *> gathers;
+    for (llvm::Function &F : module->functions()) {
+        const MemoryOp *op = LookupMemoryOp(F.getName());
+        if (F.isDeclaration() && op != nullptr && op->kind() == MemoryOpKind::Gather &&
+            op->flavor() == MemoryOpFlavor::Lowered &&
+            (op->form() == MemoryOpForm::BaseOffsets || op->form() == MemoryOpForm::Factored) &&
+            llvm::any_of(F.uses(), lIsNotCallee)) {
+            gathers.push_back(&F);
+        }
     }
-    return parent;
+    for (llvm::Function *F : gathers) {
+        llvm::Function *body = llvm::Function::Create(F->getFunctionType(), llvm::GlobalValue::InternalLinkage,
+                                                      F->getName() + ".address", module);
+        body->copyAttributesFrom(F);
+        body->setLinkage(llvm::GlobalValue::InternalLinkage);
+        llvm::BasicBlock *entry = llvm::BasicBlock::Create(module->getContext(), "entry", body);
+        llvm::SmallVector<llvm::Value *, 8> args;
+        for (llvm::Argument &arg : body->args()) {
+            args.push_back(&arg);
+        }
+        llvm::CallInst *call = llvm::CallInst::Create(F, args, "", entry);
+        llvm::ReturnInst::Create(module->getContext(), call, entry);
+        F->replaceUsesWithIf(body, lIsNotCallee);
+    }
 }
 
 void lLinkTargetBuiltins(llvm::Module *module, int &debug_num) {
     llvm::StringSet<> targetBuiltins;
     ISPCTarget target = g->target->getISPCTarget();
 
-    // Collect all defined functions in the root target module. We need this
-    // list to check for unresolved symbols. To distuinguish between unresolved
-    // user symbols and unresolved builtin symbols, we traverse the current
-    // target to the most generic one, then we save all defined there functions
-    // as symbols that should be resolved.
+    // Collect the functions that the target and its parents define. We need
+    // this list to check for unresolved symbols: it distinguishes unresolved
+    // builtin symbols from unresolved user symbols.
     // If the target is not found in the targetParentMap then symbolsToResolve
     // is just the list of defined builtins functions, i.e., all of them
     // resolved in the target module, so lHasUnresolvedSymbols() will return
@@ -749,6 +785,7 @@ void lLinkTargetBuiltins(llvm::Module *module, int &debug_num) {
     }
 
     lSetAsInternal(module, targetBuiltins);
+    lDefineAddressTakenGathers(module);
 }
 
 void lLinkStdlib(llvm::Module *module) {
