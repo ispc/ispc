@@ -11,9 +11,10 @@
 // `one`, which is 1 at run time, so that the compiler cannot fold them back
 // into a small offset.
 //
-// Only scatters run under a partial mask. A gather may read element 0 of its
-// base for the lanes that are off (the generic gathers in builtins/util.m4
-// require it to be readable), and these bases point outside aFOO.
+// The gathers and scatters also run under a partial mask, where the lanes
+// that are on must get the right elements. The bases point outside aFOO, so a
+// lane that is off must not touch them; these tests can't see a read of an
+// address that happens to be mapped, gather-guard-base-1 checks that.
 
 // One lane per element of aFOO, in reverse order.
 static inline int lane_elem(int r) { return programCount - 1 - r; }
@@ -58,6 +59,22 @@ int check_disp(uniform float aFOO[], uniform int one, int r) {
     return err;
 }
 
+// The gathers of check_u32 and check_disp alone, for a partial mask: the
+// number of lanes that read a wrong element.
+int load_u32_disp(uniform float aFOO[], uniform int one, int r) {
+    uniform float *uniform base32 = (uniform float * uniform)((uniform int64)aFOO - 0x200000000ll * one);
+    uniform float *uniform base = (uniform float * uniform)((uniform int64)aFOO - 0x80000000ll * one);
+    unsigned int32 k = lane_elem(r);
+    unsigned int32 idx = 0x80000000u * one + k;
+    int32 j = lane_elem(r);
+    int err = 0;
+    #pragma ignore warning(perf)
+    err += base32[idx] != aFOO[k] ? 1 : 0;
+    #pragma ignore warning(perf)
+    err += base[j + 0x20000000] != aFOO[j] ? 1 : 0;
+    return err;
+}
+
 // The scatter of check_disp alone, for a partial mask.
 void store_disp(uniform float aFOO[], uniform int one, int r) {
     uniform float *uniform base = (uniform float * uniform)((uniform int64)aFOO - 0x80000000ll * one);
@@ -82,6 +99,8 @@ task void f_f(uniform float RET[], uniform float aFOO[]) {
     if (r % 3 != 1)
         store_disp(aFOO, one, r);
     err += aFOO[k] != (r % 3 != 1 ? orig + 4000 : orig + 3000) ? 1 : 0;
+    if (r % 3 == 2)
+        err += load_u32_disp(aFOO, one, r);
     RET[programIndex] = err;
 }
 

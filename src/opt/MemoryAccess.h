@@ -22,10 +22,14 @@
 
     A layout is not a complete arithmetic specification. The lowering of a
     32-bit offset form on a 64-bit target decides how its i32 operands are
-    extended: __gather_elt32_* in builtins/util.m4 computes
-    base + sext64(offsets) * scale + sext64(delta), whereas the factored
-    implementations in builtins/generic.ispc compute
-    base + (offsets * scale + delta) at the operand width.
+    extended. The factored forms of builtins/util.m4 and util-xe.m4 compute
+    base + sext64(offsets) * scale + sext64(delta): the factored gathers of
+    x86, NEON, WebAssembly and Xe, which ReplacePseudoMemoryOps emulates as
+    those builtins did (lOffsetAddress), and the factored scatters of x86,
+    WebAssembly and Xe. Those of builtins/generic.ispc compute
+    base + (offsets * scale + delta) at the operand width: the factored
+    gathers of the generic, RISC-V and VSX targets, and the factored scatters
+    of NEON and of those targets.
     These differ at overflow boundaries. The view records the operands and
     their widths; how a form combines them is the contract of that form's
     lowering and is not declared equivalent to another form's here.
@@ -199,10 +203,10 @@ enum class OffsetArithmetic : uint8_t {
         base + offsets * scale (+ delta) in that width. */
     AddressWidth,
     /** The offsets (and delta) are i32 on a 64-bit target: the lowering
-        extends them. The x86 builtins (__gather_elt32_* in builtins/util.m4)
-        sign extend offsets and delta separately before scaling and adding in
-        64 bits; the generic ISPC builtins compute offsets * scale + delta at
-        32 bits first. These differ at overflow boundaries. */
+        extends them. The emulated factored gathers and the x86 scatters
+        (__scatter_elt32_* in builtins/util.m4) sign extend offsets and delta
+        separately before scaling and adding in 64 bits; the generic ISPC
+        scatters compute offsets * scale + delta at 32 bits first. These differ at overflow boundaries. */
     LoweringExtends,
 };
 

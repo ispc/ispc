@@ -8370,20 +8370,12 @@ they don't need to be exported separately:
 Data Alignment and Aliasing
 ---------------------------
 
-There are two important constraints that must be adhered to when
-passing pointers from the application to ``ispc`` programs.
-
-The first is that it is required that it be valid to read memory at the
-first element of any array that is passed to ``ispc``.  In practice, this
-should just happen naturally, but it does mean that it is illegal to pass a
-``NULL`` pointer as a parameter to an ``ispc`` function called from the
-application.
-
-The second constraint is that pointers and references in ``ispc`` programs
-must not alias.  The ``ispc`` compiler assumes that different pointers
-can't end up pointing to the same memory location, either due to having the
-same initial value, or through array indexing in the program as it
-executed.
+There is an important constraint that must be adhered to when passing
+pointers from the application to ``ispc`` programs: pointers and references
+in ``ispc`` programs must not alias.  The ``ispc`` compiler assumes that
+different pointers can't end up pointing to the same memory location, either
+due to having the same initial value, or through array indexing in the
+program as it executed.
 
 This aliasing constraint also applies to ``reference`` parameters to
 functions.  Given a function like:

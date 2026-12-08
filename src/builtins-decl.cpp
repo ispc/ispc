@@ -82,20 +82,6 @@ DECL_BUILTIN_NAME(__gather_base_offsets64_i16);
 DECL_BUILTIN_NAME(__gather_base_offsets64_i32);
 DECL_BUILTIN_NAME(__gather_base_offsets64_i64);
 DECL_BUILTIN_NAME(__gather_base_offsets64_i8);
-DECL_BUILTIN_NAME(__gather_factored_base_offsets32_double);
-DECL_BUILTIN_NAME(__gather_factored_base_offsets32_float);
-DECL_BUILTIN_NAME(__gather_factored_base_offsets32_half);
-DECL_BUILTIN_NAME(__gather_factored_base_offsets32_i16);
-DECL_BUILTIN_NAME(__gather_factored_base_offsets32_i32);
-DECL_BUILTIN_NAME(__gather_factored_base_offsets32_i64);
-DECL_BUILTIN_NAME(__gather_factored_base_offsets32_i8);
-DECL_BUILTIN_NAME(__gather_factored_base_offsets64_double);
-DECL_BUILTIN_NAME(__gather_factored_base_offsets64_float);
-DECL_BUILTIN_NAME(__gather_factored_base_offsets64_half);
-DECL_BUILTIN_NAME(__gather_factored_base_offsets64_i16);
-DECL_BUILTIN_NAME(__gather_factored_base_offsets64_i32);
-DECL_BUILTIN_NAME(__gather_factored_base_offsets64_i64);
-DECL_BUILTIN_NAME(__gather_factored_base_offsets64_i8);
 DECL_BUILTIN_NAME(__get_system_best_isa);
 DECL_BUILTIN_NAME(__is_compile_time_constant_mask);
 DECL_BUILTIN_NAME(__is_compile_time_constant_uniform_int32);
@@ -393,9 +379,7 @@ std::unordered_map<PersistentGroup, std::vector<const char *>> persistentGroups 
             __gather32_generic_double,
             __gather32_double,
             __gather_base_offsets64_double,
-            __gather_factored_base_offsets64_double,
             __gather_base_offsets32_double,
-            __gather_factored_base_offsets32_double,
         },
     },
     {
@@ -414,9 +398,7 @@ std::unordered_map<PersistentGroup, std::vector<const char *>> persistentGroups 
             __gather32_generic_float,
             __gather32_float,
             __gather_base_offsets64_float,
-            __gather_factored_base_offsets64_float,
             __gather_base_offsets32_float,
-            __gather_factored_base_offsets32_float,
         },
     },
     {
@@ -435,9 +417,7 @@ std::unordered_map<PersistentGroup, std::vector<const char *>> persistentGroups 
             __gather32_generic_half,
             __gather32_half,
             __gather_base_offsets64_half,
-            __gather_factored_base_offsets64_half,
             __gather_base_offsets32_half,
-            __gather_factored_base_offsets32_half,
         },
     },
     {
@@ -456,9 +436,7 @@ std::unordered_map<PersistentGroup, std::vector<const char *>> persistentGroups 
             __gather32_generic_i16,
             __gather32_i16,
             __gather_base_offsets64_i16,
-            __gather_factored_base_offsets64_i16,
             __gather_base_offsets32_i16,
-            __gather_factored_base_offsets32_i16,
         },
     },
     {
@@ -477,9 +455,7 @@ std::unordered_map<PersistentGroup, std::vector<const char *>> persistentGroups 
             __gather32_generic_i32,
             __gather32_i32,
             __gather_base_offsets64_i32,
-            __gather_factored_base_offsets64_i32,
             __gather_base_offsets32_i32,
-            __gather_factored_base_offsets32_i32,
         },
     },
     {
@@ -498,9 +474,7 @@ std::unordered_map<PersistentGroup, std::vector<const char *>> persistentGroups 
             __gather32_generic_i64,
             __gather32_i64,
             __gather_base_offsets64_i64,
-            __gather_factored_base_offsets64_i64,
             __gather_base_offsets32_i64,
-            __gather_factored_base_offsets32_i64,
         },
     },
     {
@@ -519,9 +493,7 @@ std::unordered_map<PersistentGroup, std::vector<const char *>> persistentGroups 
             __gather32_generic_i8,
             __gather32_i8,
             __gather_base_offsets64_i8,
-            __gather_factored_base_offsets64_i8,
             __gather_base_offsets32_i8,
-            __gather_factored_base_offsets32_i8,
         },
     },
     {

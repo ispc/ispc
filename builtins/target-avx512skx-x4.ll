@@ -536,23 +536,26 @@ declare void @__masked_store_blend_i64(<4 x i64>* nocapture, <4 x i64>, <WIDTH x
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;; gather/scatter
 
-;; We need factored generic implementations when --opt=disable-gathers is used.
-;; The util functions for gathers already include factored implementations,
-;; so use factored ones here explicitely for remaining types only.
+;; The general gathers of the element types without a gather instruction, and
+;; the generic gathers that --opt=disable-gathers uses. The compiler lowers the
+;; base+offsets and factored forms of the emulated gathers itself.
 
 ;; gather - i8
-gen_gather(i8)
+gen_gather_general(i8)
+gen_gather_generic(i8)
 
 ;; gather - i16
-gen_gather(i16)
+gen_gather_general(i16)
+gen_gather_generic(i16)
 
 ;; gather - half
-gen_gather(half)
+gen_gather_general(half)
+gen_gather_generic(half)
 
-gen_gather_factored_generic(i32)
-gen_gather_factored_generic(float)
-gen_gather_factored_generic(i64)
-gen_gather_factored_generic(double)
+gen_gather_generic(i32)
+gen_gather_generic(float)
+gen_gather_generic(i64)
+gen_gather_generic(double)
 
 ;; gather - i32
 declare <4 x i32> @llvm.x86.avx512.gather3siv4.si(<4 x i32>, i8*, <4 x i32>, i8, i32)

@@ -458,13 +458,20 @@ declare void @__masked_store_blend_i64(<WIDTH x i64>* nocapture, <WIDTH x i64>, 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;; gather/scatter
 
-gen_gather(i8)
-gen_gather(i16)
-gen_gather(half)
-gen_gather(i32)
-gen_gather(float)
-gen_gather(i64)
-gen_gather(double)
+gen_gather_general(i8)
+gen_gather_generic(i8)
+gen_gather_general(i16)
+gen_gather_generic(i16)
+gen_gather_general(half)
+gen_gather_generic(half)
+gen_gather_general(i32)
+gen_gather_generic(i32)
+gen_gather_general(float)
+gen_gather_generic(float)
+gen_gather_general(i64)
+gen_gather_generic(i64)
+gen_gather_general(double)
+gen_gather_generic(double)
 
 define(`scatterbo32_64', `
 define void @__scatter_base_offsets32_$1(i8* %ptr, i32 %scale, <WIDTH x i32> %offsets,

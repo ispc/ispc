@@ -1229,14 +1229,15 @@ xe_gather(float)
 xe_gather(i64)
 xe_gather(double)
 
-; We need factored generic implementations when --opt=disable-gathers is used
-gen_gather_factored_generic(i8)
-gen_gather_factored_generic(i16)
-gen_gather_factored_generic(half)
-gen_gather_factored_generic(i32)
-gen_gather_factored_generic(float)
-gen_gather_factored_generic(i64)
-gen_gather_factored_generic(double)
+; The generic gathers that --opt=disable-gathers uses. The compiler lowers the
+; factored gathers of that mode itself.
+gen_gather_generic(i8)
+gen_gather_generic(i16)
+gen_gather_generic(half)
+gen_gather_generic(i32)
+gen_gather_generic(float)
+gen_gather_generic(i64)
+gen_gather_generic(double)
 
 define(`xe_scatter', `
 ifelse(WIDTH, 32,`

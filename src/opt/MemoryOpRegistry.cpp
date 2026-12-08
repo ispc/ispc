@@ -188,7 +188,10 @@ struct Registry {
               __pseudo_scatter_factored_base_offsets64_float, __pseudo_scatter_factored_base_offsets64_i64,
               __pseudo_scatter_factored_base_offsets64_double}},
 
-            // Their lowerings, selected by ReplacePseudoMemoryOps.
+            // Their lowerings, selected by ReplacePseudoMemoryOps. The
+            // factored gathers have none, and the base+offsets gathers have
+            // one only where the target has a gather instruction: that pass
+            // loads the lanes of the others itself.
             {{MemoryOpKind::Gather, MemoryOpForm::General, MemoryOpFlavor::Lowered, 32},
              {__gather32_i8, __gather32_i16, __gather32_half, __gather32_i32, __gather32_float, __gather32_i64,
               __gather32_double}},
@@ -209,16 +212,6 @@ struct Registry {
              {__gather_base_offsets64_i8, __gather_base_offsets64_i16, __gather_base_offsets64_half,
               __gather_base_offsets64_i32, __gather_base_offsets64_float, __gather_base_offsets64_i64,
               __gather_base_offsets64_double}},
-            {{MemoryOpKind::Gather, MemoryOpForm::Factored, MemoryOpFlavor::Lowered, 32},
-             {__gather_factored_base_offsets32_i8, __gather_factored_base_offsets32_i16,
-              __gather_factored_base_offsets32_half, __gather_factored_base_offsets32_i32,
-              __gather_factored_base_offsets32_float, __gather_factored_base_offsets32_i64,
-              __gather_factored_base_offsets32_double}},
-            {{MemoryOpKind::Gather, MemoryOpForm::Factored, MemoryOpFlavor::Lowered, 64},
-             {__gather_factored_base_offsets64_i8, __gather_factored_base_offsets64_i16,
-              __gather_factored_base_offsets64_half, __gather_factored_base_offsets64_i32,
-              __gather_factored_base_offsets64_float, __gather_factored_base_offsets64_i64,
-              __gather_factored_base_offsets64_double}},
             {{MemoryOpKind::Scatter, MemoryOpForm::General, MemoryOpFlavor::Lowered, 32},
              {__scatter32_i8, __scatter32_i16, __scatter32_half, __scatter32_i32, __scatter32_float, __scatter32_i64,
               __scatter32_double}},

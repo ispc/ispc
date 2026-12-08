@@ -726,7 +726,7 @@ static llvm::Value *lComputeBasePtr(llvm::CallInst *gatherInst, llvm::Type *base
     llvm::Value *variable = LLVMExtractFirstVectorElement(variableOffsets);
     Assert(variable != nullptr);
     if (variable->getType() == LLVMTypes::Int64Type) {
-        // The scale is signed, as in the lowering (__gather_elt64_*).
+        // The scale is signed, as in the lowering (lOffsetAddress).
         offsetScale = new llvm::SExtInst(offsetScale, LLVMTypes::Int64Type, "scale_to64",
                                          ISPC_INSERTION_POINT_INSTRUCTION(insertBefore));
     }

@@ -174,16 +174,19 @@ define(`extract_4s', `
   %$2_2 = shufflevector <8 x $1> %$2, <8 x $1> poison, <4 x i32> <i32 4, i32 5, i32 6, i32 7>
 ')
 
-;; We need factored generic implementations when --opt=disable-gathers is used.
-;; The util functions for gathers already include factored implementations,
-;; so use factored ones here explicitely for remaining types only.
-gen_gather(i8)
-gen_gather(i16)
-gen_gather(half)
-gen_gather_factored_generic(i32)
-gen_gather_factored_generic(float)
-gen_gather_factored_generic(i64)
-gen_gather_factored_generic(double)
+;; The general gathers of the element types without a gather instruction, and
+;; the generic gathers that --opt=disable-gathers uses. The compiler lowers the
+;; base+offsets and factored forms of the emulated gathers itself.
+gen_gather_general(i8)
+gen_gather_generic(i8)
+gen_gather_general(i16)
+gen_gather_generic(i16)
+gen_gather_general(half)
+gen_gather_generic(half)
+gen_gather_generic(i32)
+gen_gather_generic(float)
+gen_gather_generic(i64)
+gen_gather_generic(double)
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;; int32 gathers
