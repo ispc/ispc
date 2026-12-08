@@ -1142,14 +1142,16 @@ void FunctionTemplate::GenerateIR() const {
     for (const auto &inst : instantiations) {
         const Function *func = inst.symbol->parentFunction;
         if (func != nullptr) {
+            // Ask before GenerateIR(): on Xe, it marks every function
+            // AlwaysInline, which IsInternal() would take for an inline one,
+            // and the instantiation would keep its external linkage.
+            const bool isInternal = func->IsInternal();
             func->GenerateIR();
             // Instantiations over local or anonymous types must not be merged
-            // with same-named instantiations from other translation units. Check
-            // this before IsInternal(): on Xe, GenerateIR() marks functions
-            // AlwaysInline but keeps their external linkage.
+            // with same-named instantiations from other translation units.
             if (lHasLocalTypeTemplateArg(*GetTemplateParms(), inst.args)) {
                 func->UpdateLinkage(llvm::GlobalValue::InternalLinkage);
-            } else if (!func->IsInternal()) {
+            } else if (!isInternal) {
                 // Update linkage for not internal functions
                 func->UpdateLinkage(lGetTemplateInstantiationLinkage(inst.kind));
             }
