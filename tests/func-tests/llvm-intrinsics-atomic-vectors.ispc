@@ -1,4 +1,6 @@
 #include "test_static.isph"
+// Xe accepts only GenX intrinsics in @llvm calls.
+// rule: skip on arch=xe64
 
 // Atomic operations of llvm.ispc.atomicrmw on short vectors that fit in a
 // native atomic width of the target, which LowerISPCIntrinsicsPass expands to
