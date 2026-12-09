@@ -83,6 +83,20 @@ Ideally, built-in functions should have target-independent implementation. It ca
 
 The compilation process for ISPC programs, as outlined, necessitates adjustments to accommodate a hierarchical implementation of target built-in functions. This adjustment, particularly impacting Step 4, will require additional effort. To integrate built-in code effectively, the process should initiate with the most specialized ISA compatible with the user's request. Should this ISA resolve all symbols, the process can advance further. If unresolved symbols remain, the process must ascend to a more general ISA, continuing to resolve symbols iteratively until all are addressed by a common implementation.
 
+A symbol is unresolved when the most generic target defines it with external linkage and the module only declares it, whether or not anything calls it yet. `core.isph` declares the builtins, and the passes create calls to them after linking: `ReplacePseudoMemoryOps` turns `__pseudo_masked_store_i32` into `__masked_store_i32`, and `ImproveMemoryOps` turns a gather into `__masked_load_*`. The linker (`Linker::LinkOnlyNeeded`) links every definition whose name the module declares, so the rule gives every declared builtin a definition, and a builtin that a target takes from its parent is there when a pass calls it:
+
+```
+ module: declares __masked_store_i32 (core.isph), calls __pseudo_masked_store_i32
+        |
+ link avx512icl-x16: __masked_store_i32 is only declared
+        |
+ link avx512skx-x16: __masked_store_i32 is defined
+        |
+ ReplacePseudoMemoryOps: call @__masked_store_i32 -> resolves
+```
+
+The target bitcode is loaded lazily (`llvm::getOwningLazyBitcodeModule`), so the linker reads only the bodies of the functions it links, and linking more parents costs little. Only the functions whose definitions come from a bitcode file (the standard library or a target) become internal: a user function with the name of a function that the bitcode only declares (e.g. an exported `cosf`, or `ISPCSync`) or defines as a local helper stays external.
+
 It's important to highlight that ISPC currently employs a similar strategy, utilizing manually written m4-based macro templates. However, this method necessitates that developers fully define all target-specific built-in libraries, which can be time-consuming and prone to errors. This issue is likely pronounced for fragmented, feature-based ISAs like RISC-V.
 
 ## Standard Library Optimization through Width Families
