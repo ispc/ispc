@@ -389,7 +389,7 @@ void ispc::Optimize(llvm::Module *module, int optLevel) {
             // We don't have any LICM or SimplifyCFG passes scheduled after us, that would cleanup
             // the CFG mess SROAPass may created if allowed to modify CFG, so forbid that.
             optPM.addFunctionPass(llvm::SROAPass(llvm::SROAOptions::PreserveCFG));
-            optPM.addFunctionPass(ReplaceLLVMIntrinsics());
+            optPM.addFunctionPass(ReplaceLLVMIntrinsics(), -1, /*required=*/true);
             optPM.addFunctionPass(CheckIRForXeTarget());
             optPM.addFunctionPass(MangleOpenCLBuiltins());
             optPM.commitFunctionToModulePassManager();
@@ -677,7 +677,7 @@ void ispc::Optimize(llvm::Module *module, int optLevel) {
         optPM.addFunctionPass(InstructionSimplifyPass());
 #ifdef ISPC_XE_ENABLED
         if (g->target->isXeTarget()) {
-            optPM.addFunctionPass(ReplaceLLVMIntrinsics());
+            optPM.addFunctionPass(ReplaceLLVMIntrinsics(), -1, /*required=*/true);
         }
 #endif
 

@@ -292,10 +292,10 @@ define $1 @__psubs_u$1($1 %a0, $1 %a1) {
 }
 
 define $1 @__psubus_u$1($1 %a, $1 %b) {
-  ;;TODO: implement this
-  %cmp = icmp ugt $1 %b, %a
-  %sub = sub $1 %a, %b
-  %ret = select i1 %cmp, $1 0, $1 %sub
+  ;; ~uadd_sat(~a, b) avoids the backend unsigned subtract/select miscompile.
+  %not_a = xor $1 %a, -1
+  %sum = call $1 @llvm.genx.uuadd.sat.$1($1 %not_a, $1 %b)
+  %ret = xor $1 %sum, -1
   ret $1 %ret
 }
 ')
@@ -315,10 +315,10 @@ define <$2 x $1> @__psubs_v$1(<$2 x $1> %a0, <$2 x $1> %a1) {
 }
 
 define <$2 x $1> @__psubus_v$1(<$2 x $1> %a, <$2 x $1> %b) {
-  ;;TODO: implement this
-  %cmp = icmp ugt <$2 x $1> %b, %a
-  %sub = sub <$2 x $1> %a, %b
-  %ret = select <$2 x i1> %cmp, <$2 x $1> const_vector_size($1, 0, $2), <$2 x $1> %sub
+  ;; ~uadd_sat(~a, b) avoids the backend unsigned subtract/select miscompile.
+  %not_a = xor <$2 x $1> %a, const_vector_size($1, -1, $2)
+  %sum = call <$2 x $1> @llvm.genx.uuadd.sat.v$2$1(<$2 x $1> %not_a, <$2 x $1> %b)
+  %ret = xor <$2 x $1> %sum, const_vector_size($1, -1, $2)
   ret <$2 x $1> %ret
 }
 ')

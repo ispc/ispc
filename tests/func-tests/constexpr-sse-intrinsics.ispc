@@ -49,7 +49,8 @@ uniform bool integer_shuffles(uniform int offset) {
            equal_m128i(_mm_shuffle_epi32(ints, reverse_lanes), reversed_ints);
 }
 
-uniform bool dynamic_shuffles(uniform unsigned int mask) {
+// Keep a separate call to avoid a Xe backend miscompile when this check is inlined into the kernel.
+static noinline uniform bool dynamic_shuffles(uniform unsigned int mask) {
     uniform __m128 a = _mm_setr_ps(1, 2, 3, 4);
     uniform __m128 b = _mm_setr_ps(5, 6, 7, 8);
     uniform __m128 f = _mm_shuffle_ps(a, b, mask);

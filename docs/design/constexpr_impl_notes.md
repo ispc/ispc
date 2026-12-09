@@ -338,6 +338,11 @@ Library validation and follow-up assessment
   unsigned operation using APInt at the ISPC element width. CPU mask packing
   also has a narrow evaluator; Xe movemask uses a constexpr loop because
   SPIR-V cannot bitcast a boolean vector to an integer.
+- Xe saturation intrinsics use required late target legalization to GenX,
+  including typed SSE short vectors and calls with optimization disabled.
+  Signed subtraction preserves the `INT_MIN` correction used by the target
+  builtins. Unsigned subtraction uses `~uadd_sat(~a, b)` in both paths, avoiding
+  a backend miscompile of the ordinary subtract/select pattern.
 - A late optimization narrows integer comparison masks together with their
   sign extension when upper lanes are proven poison. This avoids AVX-512
   instructions on padding without changing public layout. SSE2 signed 64-bit
