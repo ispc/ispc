@@ -23,8 +23,11 @@
 #include <math.h>
 #include <stdlib.h>
 
+#include <unordered_map>
 #include <unordered_set>
+#include <vector>
 
+#include <llvm/ADT/SmallVector.h>
 #include <llvm/ADT/StringRef.h>
 #include <llvm/ADT/StringSet.h>
 #include <llvm/Bitcode/BitcodeReader.h>
@@ -248,56 +251,6 @@ void lRemoveUnused(llvm::Module *M) {
     PM.run(*M, MAM);
 }
 
-// Extract functions from llvm.compiler.used that are currently used in the module.
-void lExtractUsedFunctions(llvm::GlobalVariable *llvmUsed, std::unordered_set<llvm::Function *> &usedFunctions) {
-    llvm::ConstantArray *initList = llvm::cast<llvm::ConstantArray>(llvmUsed->getInitializer());
-    for (unsigned i = 0; i < initList->getNumOperands(); i++) {
-        auto *C = initList->getOperand(i);
-        llvm::ConstantExpr *CE = llvm::dyn_cast<llvm::ConstantExpr>(C);
-        // Bitcast as ConstExpr when opaque pointer is not used, otherwise C is just an opaque pointer.
-        llvm::Value *val = CE ? CE->getOperand(0) : C;
-        Assert(val);
-        if (val->getNumUses() > 1) {
-            Assert(llvm::isa<llvm::Function>(val));
-            usedFunctions.insert(llvm::cast<llvm::Function>(val));
-        }
-    }
-}
-
-// Find persistent groups that are used in the module.
-void lFindUsedPersistentGroups(llvm::Module *M, std::unordered_set<llvm::Function *> &usedFunctions,
-                               std::unordered_set<const builtin::PersistentGroup *> &usedPersistentGroups) {
-    for (auto const &[group, functions] : builtin::persistentGroups) {
-        for (auto const &name : functions) {
-            llvm::Function *F = M->getFunction(name);
-            if (usedFunctions.find(F) != usedFunctions.end()) {
-                usedPersistentGroups.insert(&group);
-                break;
-            }
-        }
-    }
-}
-
-// Collect functions that should be preserved in the module based on the used persistent groups.
-void lCollectPreservedFunctions(llvm::Module *M, std::vector<llvm::Constant *> &newElements,
-                                std::unordered_set<const builtin::PersistentGroup *> &usedPersistentGroups) {
-    for (auto const &[group, functions] : builtin::persistentGroups) {
-        if (usedPersistentGroups.find(&group) != usedPersistentGroups.end()) {
-            for (auto const &name : functions) {
-                if (llvm::Constant *C = lFuncAsConstInt8Ptr(*M, name)) {
-                    newElements.push_back(C);
-                }
-            }
-        }
-    }
-    // Extend the list of preserved functions with the functions from corresponding persistent groups.
-    for (auto const &[name, val] : builtin::persistentFuncs) {
-        if (llvm::Constant *C = lFuncAsConstInt8Ptr(*M, name.c_str())) {
-            newElements.push_back(C);
-        }
-    }
-}
-
 void lCreateLLVMUsed(llvm::Module &M, std::vector<llvm::Constant *> &ConstPtrs, const std::string &VarName) {
     llvm::LLVMContext &Context = M.getContext();
 
@@ -337,33 +290,6 @@ void lKeepFloat16Conversions(llvm::Module &M) {
     // llvm.used because it should be done in the backend in machine
     // optimization passes but we don't control them currently.
     lCreateLLVMUsed(M, ConstPtrs, "llvm.used");
-}
-
-// Update llvm.compiler.used with the new list of preserved functions.
-void lUpdateLLVMUsed(llvm::Module *M, llvm::GlobalVariable *llvmUsed, std::vector<llvm::Constant *> &newElements) {
-    llvmUsed->eraseFromParent();
-    lCreateLLVMUsed(*M, newElements, "llvm.compiler.used");
-}
-
-void lRemoveUnusedPersistentFunctions(llvm::Module *M) {
-    // The idea here is to preserve only the needed subset of persistent functions.
-    // Inspect llvm.compiler.used and find all functions that are used in the
-    // module and re-create it with only those functions (and corresponding
-    // persistent groups).
-    llvm::GlobalVariable *llvmUsed = M->getNamedGlobal("llvm.compiler.used");
-    if (llvmUsed) {
-        std::unordered_set<llvm::Function *> usedFunctions;
-        lExtractUsedFunctions(llvmUsed, usedFunctions);
-
-        std::unordered_set<const builtin::PersistentGroup *> usedPersistentGroups;
-        lFindUsedPersistentGroups(M, usedFunctions, usedPersistentGroups);
-
-        std::vector<llvm::Constant *> newElements;
-        lCollectPreservedFunctions(M, newElements, usedPersistentGroups);
-
-        lUpdateLLVMUsed(M, llvmUsed, newElements);
-        lRemoveUnused(M);
-    }
 }
 
 void ispc::debugDumpModule(llvm::Module *module, std::string name, int stage) {
@@ -434,31 +360,125 @@ void lLinkCommonBuiltins(llvm::Module *module) {
     lSetAsInternal(module, commonBuiltins);
 }
 
-void lAddPersistentToLLVMUsed(llvm::Module &M) {
-    // Bitcast all function pointer to i8*
-    std::vector<llvm::Constant *> ConstPtrs;
-    for (auto const &[group, functions] : persistentGroups) {
-        bool isGroupUsed = false;
-        for (auto const &name : functions) {
-            llvm::Function *F = M.getFunction(name);
-            if (F && F->getNumUses() > 0) {
-                isGroupUsed = true;
-                break;
-            }
+/** Add the function to the live functions and to the worklist if it is not live yet. */
+static void lMarkLive(llvm::Function *F, std::unordered_set<llvm::Function *> &live,
+                      std::vector<llvm::Function *> &worklist) {
+    if (F != nullptr && live.insert(F).second) {
+        worklist.push_back(F);
+    }
+}
+
+/** Mark the functions that the constant refers to, directly or through constant expressions, aggregates, aliases
+    and initializers of global variables. The walk uses a stack instead of recursion, because a chain of global
+    variables (e.g. a statically initialized linked list) can be long. */
+static void lMarkReferencedFunctions(llvm::Constant *root, std::unordered_set<llvm::Constant *> &visited,
+                                     std::unordered_set<llvm::Function *> &live,
+                                     std::vector<llvm::Function *> &worklist) {
+    llvm::SmallVector<llvm::Constant *, 8> stack = {root};
+    while (!stack.empty()) {
+        llvm::Constant *C = stack.back();
+        stack.pop_back();
+        if (!visited.insert(C).second) {
+            continue;
         }
-        // TODO! comment that we don't need to preserve unused symbols chains
-        if (isGroupUsed) {
-            for (auto const &name : functions) {
-                if (llvm::Constant *C = lFuncAsConstInt8Ptr(M, name)) {
-                    ConstPtrs.push_back(C);
+        if (auto *F = llvm::dyn_cast<llvm::Function>(C)) {
+            lMarkLive(F, live, worklist);
+        } else if (auto *GV = llvm::dyn_cast<llvm::GlobalVariable>(C)) {
+            if (GV->hasInitializer()) {
+                stack.push_back(GV->getInitializer());
+            }
+        } else if (auto *GA = llvm::dyn_cast<llvm::GlobalAlias>(C)) {
+            stack.push_back(GA->getAliasee());
+        } else {
+            for (llvm::Value *op : C->operands()) {
+                if (auto *opC = llvm::dyn_cast<llvm::Constant>(op)) {
+                    stack.push_back(opC);
                 }
             }
         }
     }
+}
 
+/** Collect the functions that the module keeps without llvm.compiler.used: the definitions that GlobalDCE can't
+    remove when unused (not local, linkonce or available_externally), the functions that such global variables and
+    aliases refer to (llvm.used among them), the persistent functions and everything they reach. A live function of a
+    persistent group makes the whole group live, because the passes may replace a call to it with a call to another
+    function of the group. Calls from builtins that nothing live reaches don't count, so the builtins linked for the
+    declarations in core.isph don't keep each other alive. */
+static void lCollectLiveFunctions(llvm::Module &M, std::unordered_set<llvm::Function *> &live) {
+    std::unordered_map<llvm::Function *, const std::vector<const char *> *> groupOf;
+    for (auto const &[group, functions] : persistentGroups) {
+        for (const char *name : functions) {
+            if (llvm::Function *F = M.getFunction(name)) {
+                groupOf[F] = &functions;
+            }
+        }
+    }
+
+    std::vector<llvm::Function *> worklist;
+    std::unordered_set<llvm::Constant *> visited;
+    for (llvm::Function &F : M.functions()) {
+        if (!F.isDeclaration() && !F.isDiscardableIfUnused()) {
+            lMarkLive(&F, live, worklist);
+        }
+    }
+    for (llvm::GlobalVariable &GV : M.globals()) {
+        if (!GV.isDiscardableIfUnused() && GV.getName() != "llvm.compiler.used") {
+            lMarkReferencedFunctions(&GV, visited, live, worklist);
+        }
+    }
+    for (llvm::GlobalAlias &GA : M.aliases()) {
+        if (!GA.isDiscardableIfUnused()) {
+            lMarkReferencedFunctions(&GA, visited, live, worklist);
+        }
+    }
+    for (llvm::GlobalIFunc &GI : M.ifuncs()) {
+        if (!GI.isDiscardableIfUnused()) {
+            lMarkReferencedFunctions(&GI, visited, live, worklist);
+        }
+    }
     for (auto const &[name, val] : persistentFuncs) {
-        if (llvm::Constant *C = lFuncAsConstInt8Ptr(M, name.c_str())) {
-            ConstPtrs.push_back(C);
+        lMarkLive(M.getFunction(name), live, worklist);
+    }
+
+    while (!worklist.empty()) {
+        llvm::Function *F = worklist.back();
+        worklist.pop_back();
+        auto group = groupOf.find(F);
+        if (group != groupOf.end()) {
+            for (const char *name : *group->second) {
+                lMarkLive(M.getFunction(name), live, worklist);
+            }
+        }
+        for (llvm::BasicBlock &BB : *F) {
+            for (llvm::Instruction &I : BB) {
+                for (llvm::Value *op : I.operands()) {
+                    if (auto *C = llvm::dyn_cast<llvm::Constant>(op)) {
+                        lMarkReferencedFunctions(C, visited, live, worklist);
+                    }
+                }
+            }
+        }
+    }
+}
+
+void lAddPersistentToLLVMUsed(llvm::Module &M) {
+    std::unordered_set<llvm::Function *> live;
+    lCollectLiveFunctions(M, live);
+
+    std::vector<llvm::Constant *> ConstPtrs;
+    for (auto const &[group, functions] : persistentGroups) {
+        for (const char *name : functions) {
+            llvm::Function *F = M.getFunction(name);
+            if (live.count(F)) {
+                ConstPtrs.push_back(F);
+            }
+        }
+    }
+    for (auto const &[name, val] : persistentFuncs) {
+        llvm::Function *F = M.getFunction(name);
+        if (live.count(F)) {
+            ConstPtrs.push_back(F);
         }
     }
 
@@ -749,20 +769,16 @@ void ispc::LinkStandardLibraries(llvm::Module *module, int &debug_num) {
     debugDumpModule(module, "LinkCommonBuiltins", debug_num++);
 
     lLinkTargetBuiltins(module, debug_num);
-    // generic target implementation itself uses some of the pseudo functions
-    // and their dependencies that we need to preserve.
-    // Here, more code stay in the module in comparison with when this was
-    // placed under LinkStdlib. Unfortunately, it is not clear how to reduce
-    // having builtin functions implementations in ISPC.
-    lAddPersistentToLLVMUsed(*module);
 
     // Add float16 conversion functions to llvm.used if the command line option is enabled
     if (g->includeFloat16Conversions) {
         lKeepFloat16Conversions(*module);
     }
 
+    // generic target implementation itself uses some of the pseudo functions
+    // and their dependencies that we need to preserve.
+    lAddPersistentToLLVMUsed(*module);
     lRemoveUnused(module);
-    lRemoveUnusedPersistentFunctions(module);
     debugDumpModule(module, "LinkTargetBuiltins", debug_num++);
 
     lSetInternalLinkageGlobals(module);
