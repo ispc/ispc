@@ -30,11 +30,87 @@
 #include <llvm/ADT/APInt.h>
 #include <llvm/ADT/ArrayRef.h>
 #include <llvm/ADT/SmallVector.h>
+#include <llvm/ADT/StringRef.h>
 #include <llvm/IR/Constants.h>
 #include <llvm/IR/DataLayout.h>
 #include <llvm/Support/SaveAndRestore.h>
 
 using namespace ispc;
+
+ConstexprIntrinsic ispc::GetConstexprTargetBuiltin(llvm::StringRef name, const FunctionType *type) {
+    if (!type->IsUnmangled() || !type->IsCdecl() || !type->IsUnmasked() || type->IsTask() || type->IsExported() ||
+        type->IsExternC() || type->IsExternSYCL()) {
+        return ConstexprIntrinsic::None;
+    }
+
+    // Use the declared ISPC types: LLVM erases integer signedness and represents varying values as vectors.
+    static constexpr struct {
+        llvm::StringLiteral name;
+        ConstexprIntrinsic operation;
+        AtomicType::BasicType result;
+        AtomicType::BasicType parameter;
+        bool varying;
+    } builtins[] = {
+// The string-literal prefix must be adjacent to the stringized width.
+// NOLINTBEGIN(bugprone-macro-parentheses)
+#define INTEGER_BUILTIN(prefix, basicType, bits, varying, op)                                                          \
+    {prefix #bits, ConstexprIntrinsic::op, AtomicType::TYPE_##basicType##bits, AtomicType::TYPE_##basicType##bits,     \
+     (varying)}
+#define INTEGER_BUILTINS(prefix, basicType, varying, op)                                                               \
+    INTEGER_BUILTIN(prefix, basicType, 8, varying, op), INTEGER_BUILTIN(prefix, basicType, 16, varying, op),           \
+        INTEGER_BUILTIN(prefix, basicType, 32, varying, op), INTEGER_BUILTIN(prefix, basicType, 64, varying, op)
+        // NOLINTEND(bugprone-macro-parentheses)
+        INTEGER_BUILTINS("__min_uniform_int", INT, false, SignedMin),
+        INTEGER_BUILTINS("__min_varying_int", INT, true, SignedMin),
+        INTEGER_BUILTINS("__min_uniform_uint", UINT, false, UnsignedMin),
+        INTEGER_BUILTINS("__min_varying_uint", UINT, true, UnsignedMin),
+        INTEGER_BUILTINS("__max_uniform_int", INT, false, SignedMax),
+        INTEGER_BUILTINS("__max_varying_int", INT, true, SignedMax),
+        INTEGER_BUILTINS("__max_uniform_uint", UINT, false, UnsignedMax),
+        INTEGER_BUILTINS("__max_varying_uint", UINT, true, UnsignedMax),
+        INTEGER_BUILTINS("__padds_ui", INT, false, SignedSaturatingAdd),
+        INTEGER_BUILTINS("__padds_vi", INT, true, SignedSaturatingAdd),
+        INTEGER_BUILTINS("__paddus_ui", UINT, false, UnsignedSaturatingAdd),
+        INTEGER_BUILTINS("__paddus_vi", UINT, true, UnsignedSaturatingAdd),
+        INTEGER_BUILTINS("__psubs_ui", INT, false, SignedSaturatingSub),
+        INTEGER_BUILTINS("__psubs_vi", INT, true, SignedSaturatingSub),
+        INTEGER_BUILTINS("__psubus_ui", UINT, false, UnsignedSaturatingSub),
+        INTEGER_BUILTINS("__psubus_vi", UINT, true, UnsignedSaturatingSub),
+#undef INTEGER_BUILTINS
+#undef INTEGER_BUILTIN
+#define BITCAST_BUILTINS(prefix, suffix, result, parameter)                                                            \
+    {prefix "uniform_" suffix, ConstexprIntrinsic::Bitcast, AtomicType::TYPE_##result, AtomicType::TYPE_##parameter,   \
+     false},                                                                                                           \
+        {prefix "varying_" suffix, ConstexprIntrinsic::Bitcast, AtomicType::TYPE_##result,                             \
+         AtomicType::TYPE_##parameter, true}
+        BITCAST_BUILTINS("__halfbits_", "int16", FLOAT16, INT16),
+        BITCAST_BUILTINS("__floatbits_", "int32", FLOAT, INT32),
+        BITCAST_BUILTINS("__doublebits_", "int64", DOUBLE, INT64),
+        BITCAST_BUILTINS("__intbits_", "half", INT16, FLOAT16),
+        BITCAST_BUILTINS("__intbits_", "float", INT32, FLOAT),
+        BITCAST_BUILTINS("__intbits_", "double", INT64, DOUBLE),
+#undef BITCAST_BUILTINS
+    };
+
+    for (const auto &builtin : builtins) {
+        if (name != builtin.name) {
+            continue;
+        }
+        const int parameterCount = builtin.operation == ConstexprIntrinsic::Bitcast ? 1 : 2;
+        auto matches = [&](const Type *t, AtomicType::BasicType basicType) {
+            const auto *atomic = CastType<AtomicType>(t);
+            return atomic && atomic->basicType == basicType &&
+                   (builtin.varying ? atomic->IsVaryingType() : atomic->IsUniformType());
+        };
+        if (type->GetNumParameters() == parameterCount && matches(type->GetReturnType(), builtin.result) &&
+            matches(type->GetParameterType(0), builtin.parameter) &&
+            (parameterCount == 1 || matches(type->GetParameterType(1), builtin.parameter))) {
+            return builtin.operation;
+        }
+        break;
+    }
+    return ConstexprIntrinsic::None;
+}
 
 namespace {
 
@@ -1412,7 +1488,7 @@ ConstExpr *ConstexprEvaluator::EvalExpr(const Expr *expr) {
         case ConstexprIntrinsic::None:
             break;
         case ConstexprIntrinsic::Bitcast:
-            // The second argument supplies the destination type.
+            // The return type carries the destination type for both target builtins and @llvm.ispc.bitcast.
             return lEvalBitcast(argValues[0], calleeType->GetReturnType(), fce->pos);
         case ConstexprIntrinsic::PackMask:
             if (argValues[0]->GetType()->IsVaryingType()) {

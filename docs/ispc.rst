@@ -4197,7 +4197,10 @@ Requirements (v1):
   payload sizes. Storage padding does not participate in the bitcast. Integer
   saturating add/subtract intrinsics, ``@llvm.smin``, ``@llvm.smax``,
   ``@llvm.umin``, ``@llvm.umax``, and CPU ``@llvm.ispc.packmask`` can also be
-  evaluated.
+  evaluated. The standard library's integer min/max, saturating add/subtract,
+  and numeric bit-conversion builtins have equivalent compiler-supplied
+  constant-evaluation semantics. Runtime calls retain their target-specific
+  implementations.
 - ``constexpr`` is not allowed on function parameters.
 - Control flow conditions must be uniform.
 - Pointer dereference is not allowed; address-of is limited to globals/functions

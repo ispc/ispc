@@ -194,6 +194,7 @@ static void lInitializePreprocessor(clang::Preprocessor &PP, clang::Preprocessor
     if (!g->genStdlib) {
         lAddImplicitInclude(Builder, fileMgr, srcMgr, "core.isph", getCoreISPHRef);
         if (g->includeStdlib) {
+            lAddImplicitInclude(Builder, fileMgr, srcMgr, "constexpr_builtins.isph", getConstexprBuiltinsISPHRef);
             lAddImplicitInclude(Builder, fileMgr, srcMgr, "stdlib.isph", getStdlibISPHRef);
         }
     }

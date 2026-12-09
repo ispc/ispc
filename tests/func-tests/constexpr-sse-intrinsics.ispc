@@ -16,16 +16,20 @@ uniform bool float_shuffles(uniform int offset) {
     uniform __m128 a = _mm_setr_ps(offset + 1, offset + 2, offset + 3, offset + 4);
     uniform __m128 b = _mm_setr_ps(offset + 5, offset + 6, offset + 7, offset + 8);
     uniform __m128 f = _mm_shuffle_ps<reverse_lanes>(a, b);
+    uniform __m128 ordinary_f = _mm_shuffle_ps(a, b, reverse_lanes);
+    uniform bool ok = f.m128_f32[0] == offset + 4 && f.m128_f32[1] == offset + 3 &&
+                      f.m128_f32[2] == offset + 6 && f.m128_f32[3] == offset + 5 &&
+                      ordinary_f.m128_f32[0] == f.m128_f32[0] && ordinary_f.m128_f32[1] == f.m128_f32[1] &&
+                      ordinary_f.m128_f32[2] == f.m128_f32[2] && ordinary_f.m128_f32[3] == f.m128_f32[3];
+#ifdef ISPC_TARGET_HAS_FP64_SUPPORT
     uniform __m128d da = _mm_setr_pd(offset + 1, offset + 2);
     uniform __m128d db = _mm_setr_pd(offset + 3, offset + 4);
     uniform __m128d d = _mm_shuffle_pd<_MM_SHUFFLE2(0, 1)>(da, db);
-    uniform __m128 ordinary_f = _mm_shuffle_ps(a, b, reverse_lanes);
     uniform __m128d ordinary_d = _mm_shuffle_pd(da, db, _MM_SHUFFLE2(0, 1));
-    return f.m128_f32[0] == offset + 4 && f.m128_f32[1] == offset + 3 && f.m128_f32[2] == offset + 6 &&
-           f.m128_f32[3] == offset + 5 && d.m128d_f64[0] == offset + 2 && d.m128d_f64[1] == offset + 3 &&
-           ordinary_f.m128_f32[0] == f.m128_f32[0] && ordinary_f.m128_f32[1] == f.m128_f32[1] &&
-           ordinary_f.m128_f32[2] == f.m128_f32[2] && ordinary_f.m128_f32[3] == f.m128_f32[3] &&
-           ordinary_d.m128d_f64[0] == d.m128d_f64[0] && ordinary_d.m128d_f64[1] == d.m128d_f64[1];
+    ok = ok && d.m128d_f64[0] == offset + 2 && d.m128d_f64[1] == offset + 3 &&
+         ordinary_d.m128d_f64[0] == d.m128d_f64[0] && ordinary_d.m128d_f64[1] == d.m128d_f64[1];
+#endif
+    return ok;
 }
 
 uniform bool integer_shuffles(uniform int offset) {
@@ -49,9 +53,6 @@ uniform bool dynamic_shuffles(uniform unsigned int mask) {
     uniform __m128 a = _mm_setr_ps(1, 2, 3, 4);
     uniform __m128 b = _mm_setr_ps(5, 6, 7, 8);
     uniform __m128 f = _mm_shuffle_ps(a, b, mask);
-    uniform __m128d da = _mm_setr_pd(1, 2);
-    uniform __m128d db = _mm_setr_pd(3, 4);
-    uniform __m128d d = _mm_shuffle_pd(da, db, mask);
     uniform __m128i ints = _mm_setr_epi32(-1, -2, -3, -4);
     uniform __m128i i = _mm_shuffle_epi32(ints, mask);
     uniform __m128i words = _mm_setr_epi16(1, 2, 3, 4, 5, 6, 7, 8);
@@ -65,7 +66,14 @@ uniform bool dynamic_shuffles(uniform unsigned int mask) {
             return false;
         }
     }
+#ifdef ISPC_TARGET_HAS_FP64_SUPPORT
+    uniform __m128d da = _mm_setr_pd(1, 2);
+    uniform __m128d db = _mm_setr_pd(3, 4);
+    uniform __m128d d = _mm_shuffle_pd(da, db, mask);
     return d.m128d_f64[0] == 1 + (mask & 1) && d.m128d_f64[1] == 3 + ((mask >> 1) & 1);
+#else
+    return true;
+#endif
 }
 
 uniform bool byte_shifts(uniform int64 seed) {
@@ -165,12 +173,15 @@ uniform bool packed_lanes(uniform int seed) {
     uniform __m128i words_expected =
         _mm_setr_epi16(INT16_MIN, -seed, seed, INT16_MAX, INT16_MAX, seed + 3, -seed - 4, INT16_MIN);
     uniform __m128 packed_float = _mm_castsi128_ps(_mm_setr_epi32(INT32_MIN, seed, 0x7f800135, -seed));
+    uniform bool ok = equal_m128i(_mm_packs_epi16(a, b), signed_expected) &&
+                      equal_m128i(_mm_packus_epi16(a, b), unsigned_expected) &&
+                      equal_m128i(_mm_packs_epi32(dwords_a, dwords_b), words_expected) &&
+                      _mm_movemask_epi8(signed_expected) == 0x4207 && _mm_movemask_ps(packed_float) == 9;
+#ifdef ISPC_TARGET_HAS_FP64_SUPPORT
     uniform __m128d packed_double = _mm_castsi128_pd(_mm_set_epi64x(INT64_MIN | seed, seed));
-    return equal_m128i(_mm_packs_epi16(a, b), signed_expected) &&
-           equal_m128i(_mm_packus_epi16(a, b), unsigned_expected) &&
-           equal_m128i(_mm_packs_epi32(dwords_a, dwords_b), words_expected) &&
-           _mm_movemask_epi8(signed_expected) == 0x4207 &&
-           _mm_movemask_ps(packed_float) == 9 && _mm_movemask_pd(packed_double) == 2;
+    ok = ok && _mm_movemask_pd(packed_double) == 2;
+#endif
+    return ok;
 }
 
 static noinline uniform bool compare_loaded_dwords(uniform __m128i input[]) {

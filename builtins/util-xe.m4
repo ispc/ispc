@@ -280,10 +280,15 @@ define <$3 x $1> @__p$2us_v$1(<$3 x $1> %a, <$3 x $1> %b) nounwind alwaysinline 
 define(`sat_arith_sub_u', `
 define $1 @__psubs_u$1($1 %a0, $1 %a1) {
   %neg_a1 = xor $1 %a1, -1
-  ;;may be better change it [if element != 127, then element+=1]
   %fixed_a1 = call $1 @llvm.genx.ssadd.sat.$1($1 %neg_a1, $1 1)
   %res = call $1 @llvm.genx.ssadd.sat.$1($1 %a0, $1 %fixed_a1)
-  ret $1 %res
+  ;; Negating MIN saturates to MAX. If a0 is negative, the sum is one short.
+  %rhs_is_min = icmp eq $1 %a1, $2
+  %lhs_is_negative = icmp slt $1 %a0, 0
+  %needs_correction = and i1 %rhs_is_min, %lhs_is_negative
+  %correction = zext i1 %needs_correction to $1
+  %ret = add $1 %res, %correction
+  ret $1 %ret
 }
 
 define $1 @__psubus_u$1($1 %a, $1 %b) {
@@ -298,10 +303,15 @@ define $1 @__psubus_u$1($1 %a, $1 %b) {
 define(`sat_arith_sub_v', `
 define <$2 x $1> @__psubs_v$1(<$2 x $1> %a0, <$2 x $1> %a1) {
   %neg_a1 = xor <$2 x $1> %a1, const_vector_size($1, -1, $2)
-  ;;may be better change it [if element != 127, then element+=1]
   %fixed_a1 = call <$2 x $1> @llvm.genx.ssadd.sat.v$2$1(<$2 x $1> %neg_a1, <$2 x $1> const_vector_size($1, 1, $2))
   %res = call <$2 x $1> @llvm.genx.ssadd.sat.v$2$1(<$2 x $1> %a0, <$2 x $1> %fixed_a1)
-  ret <$2 x $1> %res
+  ;; Negating MIN saturates to MAX. If a0 is negative, the sum is one short.
+  %rhs_is_min = icmp eq <$2 x $1> %a1, const_vector_size($1, $3, $2)
+  %lhs_is_negative = icmp slt <$2 x $1> %a0, zeroinitializer
+  %needs_correction = and <$2 x i1> %rhs_is_min, %lhs_is_negative
+  %correction = zext <$2 x i1> %needs_correction to <$2 x $1>
+  %ret = add <$2 x $1> %res, %correction
+  ret <$2 x $1> %ret
 }
 
 define <$2 x $1> @__psubus_v$1(<$2 x $1> %a, <$2 x $1> %b) {
@@ -333,14 +343,10 @@ define(`saturation_arithmetic_mul_u', `
   sat_arith_op_u($1, mul)
 ')
 
-;;define for vector(varying) sub
-define(`saturation_arithmetic_sub_v', `
-  sat_arith_sub_v($1, WIDTH)
-')
-
-;;define for uniform sub
-define(`saturation_arithmetic_sub_u', `
-  sat_arith_sub_u($1)
+;; $1 - integer type, $2 - minimum signed value
+define(`saturation_arithmetic_sub', `
+  sat_arith_sub_v($1, WIDTH, $2)
+  sat_arith_sub_u($1, $2)
 ')
 
 saturation_arithmetic_add_v(i8)
@@ -360,14 +366,10 @@ saturation_arithmetic_mul_u(i16)
 saturation_arithmetic_mul_u(i32)
 ;;no intrinsic for i64
 
-saturation_arithmetic_sub_v(i8)
-saturation_arithmetic_sub_v(i16)
-saturation_arithmetic_sub_v(i32)
-saturation_arithmetic_sub_v(i64)
-saturation_arithmetic_sub_u(i8)
-saturation_arithmetic_sub_u(i16)
-saturation_arithmetic_sub_u(i32)
-saturation_arithmetic_sub_u(i64)
+saturation_arithmetic_sub(i8, -128)
+saturation_arithmetic_sub(i16, -32768)
+saturation_arithmetic_sub(i32, -2147483648)
+saturation_arithmetic_sub(i64, -9223372036854775808)
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 

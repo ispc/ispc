@@ -41,13 +41,19 @@
 
 TEST_FLOAT_BITS(half, float16, uint16, float16bits, 0x8000, 0xfc00, 0xfe35, 0xfc35, 0x8000)
 TEST_FLOAT_BITS(single, float, uint32, floatbits, 0x80000000u, 0xff800000u, 0xffc00135u, 0xff800135u, 0x80000000u)
+#ifdef ISPC_TARGET_HAS_FP64_SUPPORT
 TEST_FLOAT_BITS(double, double, uint64, doublebits, 0x8000000000000000ull, 0xfff0000000000000ull,
                 0xfff8000000000135ull, 0xfff0000000000135ull, 0x8000000000000000ull)
+#endif
 #undef TEST_FLOAT_BITS
 
 task void f_f(uniform float RET[], uniform float aFOO[]) {
     uniform int offset = aFOO[0] > 0 ? 0 : 1;
-    RET[programIndex] = test_half(offset) && test_single(offset) && test_double(offset) ? 1.f : 0.f;
+    varying bool ok = test_half(offset) && test_single(offset);
+#ifdef ISPC_TARGET_HAS_FP64_SUPPORT
+    ok = ok && test_double(offset);
+#endif
+    RET[programIndex] = ok ? 1.f : 0.f;
 }
 
 task void result(uniform float RET[]) { RET[programIndex] = 1.f; }

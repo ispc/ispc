@@ -260,8 +260,9 @@ Library validation and follow-up assessment
   helpers are shared header-defined constexpr functions. Production cube-root
   code and constant evaluation use the same arithmetic. Other math routines
   that call runtime builtins are not implicitly constexpr. A constexpr body
-  must be visible to the front end; merely marking a declaration whose body
-  exists only in precompiled stdlib bitcode is insufficient.
+  must be visible to the front end unless the compiler supplies explicit
+  evaluation semantics for the target builtin it calls. Merely marking an
+  arbitrary bitcode-only declaration constexpr is insufficient.
 - Public integer `abs` and floating-point `isnan` overloads now share their
   existing arithmetic bodies with constant evaluation. Their prior overflow
   and floating-point rules are unchanged; no intrinsic interpreter is needed.
@@ -311,11 +312,17 @@ Library validation and follow-up assessment
   runtime omission.
 - Integer min/max/clamp, saturating add/subtract, unsigned saturating division,
   and the existing varying average overloads now have visible constexpr
-  definitions (96 overloads). Private helpers and direct intrinsic calls keep
-  clamp independent of user replacements for public min/max. Varying integer
-  min/max/clamp use LLVM min/max intrinsics with frontend constant evaluation,
-  preserving packed instructions on doubled-width AVX2 targets. The public
-  signatures and linked fallbacks are preserved. Signed averages round negative
+  definitions (96 overloads). Private target builtin calls keep clamp independent
+  of user replacements for public min/max. Integer min/max/clamp, saturating
+  add/subtract, and scalar bit conversions retain their existing target-specific
+  runtime implementations. The compiler registers constant-evaluation semantics
+  for their canonical declarations in a shared internal header, matching ISPC
+  types and ABI attributes. Ordinary user declarations do not acquire these
+  semantics. Definitions replacing these compiler-owned builtin symbols are
+  rejected, including aliases with the same backend linkage; public library
+  wrappers remain replaceable. This preserves packed instructions on
+  doubled-width AVX2 targets and GenX saturation on Xe. The public signatures
+  and linked fallbacks are preserved. Signed averages round negative
   odd sums in the documented direction on every target; the old SSE2 builtin
   divided toward zero.
 - A further 69 SSE/SSE2 value helpers are constexpr: wrapping and saturating
@@ -323,7 +330,8 @@ Library validation and follow-up assessment
   narrow unpacks, bitwise operations, moves, and movemasks. Integer operations
   use unsigned arithmetic where wrapping is required. Narrow-target literal
   bounds use signed limit constants rather than unsigned negation.
-- Saturating arithmetic uses four typed ISPC aliases of native LLVM intrinsics.
+- SSE short-vector saturating arithmetic uses four typed ISPC aliases of native
+  LLVM intrinsics.
   The aliases preserve frontend signedness and uniform short-vector shape,
   including when logical width equals gang width; existing raw LLVM intrinsic
   mapping is unchanged. The evaluator implements their explicit signed or
@@ -352,7 +360,7 @@ The follow-up decisions after library adoption are:
 | Unified aggregate constant folding | Keep deferred: architectural cleanup, not needed for literal scalar intrinsic operands. |
 | Local array/struct element mutation | Included for initialized local aggregates and short vectors, including nested assignment and compound operations. Copies remain independent; pointer/reference writes and partial-mask mutation remain unsupported. |
 | Static assertions | Included: `static_assert` validates uniform compile-time conditions at file/block scope and template instantiation, independently of runtime assertions. AMX tile ranges and generic prefetch controls use it; gather-scale tests verify values 1/2/4/8 before intrinsic narrowing. Executing runtime `assert` in constexpr functions remains separate. |
-| Constexpr evaluation of pure intrinsics | Equal-width numeric bitcasts, integer saturating add/subtract, signed/unsigned integer min/max, and CPU mask packing are included. Typed ISPC aliases preserve frontend shape and native runtime instructions. Further operations remain deferred until a real library consumer establishes their semantics and validation needs; floating arithmetic, rounding and transcendental routines need separate treatment. |
+| Constexpr evaluation of pure intrinsics | Equal-width numeric bitcasts, integer saturating add/subtract, signed/unsigned integer min/max, and CPU mask packing are included. Typed ISPC aliases preserve frontend shape, and registered target builtin semantics let ordinary library calls retain their target-specific runtime implementations. Further operations remain deferred until a real library consumer establishes their semantics and validation needs; floating arithmetic, rounding and transcendental routines need separate treatment. |
 | Varying control flow and masked mutation | Keep deferred: expression folding is supported, but writes requiring a partial lane mask are rejected rather than evaluated with incorrect side effects. |
 | Constexpr `void` functions and executing runtime `assert` | Keep deferred: current builders return aggregate values and immediate contracts use `static_assert`. Neither feature is required by the migrated APIs. |
 | Public constant-scale gather/scatter API | Optional and outside this migration. Existing varying-index memory access remains the public interface; internal constexpr adoption must preserve its behavior without requiring user source changes. |
@@ -363,12 +371,14 @@ min/max, rounding, reciprocal, square root, and transcendental operations.
 SSE floating arithmetic/comparisons/conversions are likewise separate from the
 integer and bit-preserving value-helper migration. Each family needs explicit
 constant-evaluation semantics and runtime parity/code-generation checks;
-marking its existing bitcode declaration constexpr would not provide a body.
+each would need a visible constexpr body or an explicit compiler evaluator
+for its target builtin. A constexpr declaration alone is insufficient.
 Loads, stores, atomics, streaming operations, and processor-state access remain
 runtime APIs. Their immediate controls can still use the new mechanism.
 
 The average peephole pass still recognizes widened arithmetic in ordinary user
 code and uses target-specific average builtins. Integer min/max builtins also
 serve reductions. These optimizations are not obsolete because a library
-wrapper became constexpr. Unused saturation wrappers remain installed builtin
-declarations and are not removed as part of a compatibility-preserving change.
+wrapper became constexpr. Saturation and bit-conversion builtins remain the
+runtime implementation of the migrated public wrappers; their target-specific
+lowering is still required.

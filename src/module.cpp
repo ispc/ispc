@@ -121,15 +121,33 @@ static bool lIsSpirVBitcode(std::ifstream &is) {
 static bool lIsStdlibPseudoFile(const std::string &name) {
     // This needs to correspond to lAddImplicitInclude
 #ifdef ISPC_HOST_IS_WINDOWS
-    if (name == "c:/core.isph" || name == "c:/stdlib.isph") {
+    if (name == "c:/core.isph" || name == "c:/stdlib.isph" || name == "c:/constexpr_builtins.isph") {
         return true;
     }
 #else
-    if (name == "/core.isph" || name == "/stdlib.isph") {
+    if (name == "/core.isph" || name == "/stdlib.isph" || name == "/constexpr_builtins.isph") {
         return true;
     }
 #endif // ISPC_HOST_IS_WINDOWS
     return false;
+}
+
+static bool lIsHeaderInDirectory(const SourcePos &pos, llvm::StringRef fileName, llvm::StringRef directory) {
+    llvm::SmallString<128> header(directory);
+    llvm::sys::path::append(header, fileName);
+    // Clang escapes file names in line markers, and the lexer preserves that spelling.
+    llvm::SmallString<128> escapedHeader;
+    llvm::raw_svector_ostream escapedHeaderStream(escapedHeader);
+    escapedHeaderStream.write_escaped(header);
+    return escapedHeader.str() == pos.name;
+}
+
+static bool lIsBundledHeader(const SourcePos &pos, llvm::StringRef fileName) {
+    if (!g->isSlimBinary) {
+        return lIsStdlibPseudoFile(pos.name);
+    }
+    // The slim binary adds its bundled headers as the first include directory.
+    return !g->includePath.empty() && lIsHeaderInDirectory(pos, fileName, g->includePath.front());
 }
 
 static bool lIsImplicitStdlibHeader(const SourcePos &pos) {
@@ -137,23 +155,22 @@ static bool lIsImplicitStdlibHeader(const SourcePos &pos) {
         return false;
     }
     llvm::StringRef fileName = llvm::sys::path::filename(pos.name);
-    if (fileName != "core.isph" && !(fileName == "stdlib.isph" && g->includeStdlib)) {
+    return (fileName == "core.isph" || (fileName == "stdlib.isph" && g->includeStdlib)) &&
+           lIsBundledHeader(pos, fileName);
+}
+
+static bool lIsConstexprBuiltinHeader(const SourcePos &pos) {
+    constexpr llvm::StringLiteral fileName = "constexpr_builtins.isph";
+    if (pos.name == nullptr || llvm::sys::path::filename(pos.name) != fileName) {
         return false;
     }
-    if (!g->isSlimBinary) {
-        return lIsStdlibPseudoFile(pos.name);
+    if (g->genStdlib || !g->includeStdlib) {
+        // The stdlib build and explicit includes under --nostdlib use headers on disk.
+        return std::any_of(g->includePath.begin(), g->includePath.end(), [&](const std::string &directory) {
+            return lIsHeaderInDirectory(pos, fileName, directory);
+        });
     }
-    // The slim binary adds its bundled headers as the first include directory.
-    if (g->includePath.empty()) {
-        return false;
-    }
-    llvm::SmallString<128> bundledHeader(g->includePath.front());
-    llvm::sys::path::append(bundledHeader, fileName);
-    // Clang escapes file names in line markers, and the lexer preserves that spelling.
-    llvm::SmallString<128> escapedHeader;
-    llvm::raw_svector_ostream escapedHeaderStream(escapedHeader);
-    escapedHeaderStream.write_escaped(bundledHeader);
-    return escapedHeader.str() == pos.name;
+    return lIsBundledHeader(pos, fileName);
 }
 
 /*! this is where the parser tells us that it has seen the given file
@@ -1703,15 +1720,40 @@ void Module::AddFunctionDeclaration(const std::string &name, const FunctionType 
     Symbol *funSym =
         new Symbol(name, pos, Symbol::SymbolKind::Function, functionType, storageClass, decl->attributeList);
     funSym->isConstexpr = functionType->IsConstexpr();
+    if (lIsConstexprBuiltinHeader(pos)) {
+        funSym->constexprIntrinsic = GetConstexprTargetBuiltin(name, functionType);
+    }
     funSym->function = function;
     bool ok = symbolTable->AddFunction(funSym);
     Assert(ok);
+}
+
+static bool lCheckBuiltinDefinition(SymbolTable *symbolTable, const std::string &name, const llvm::Function *function,
+                                    SourcePos pos) {
+    if (g->genStdlib || function == nullptr || function->getName() != name) {
+        return true;
+    }
+
+    // An unmangled overload can share the builtin's LLVM function even when its ISPC signature differs.
+    std::vector<Symbol *> overloads;
+    symbolTable->LookupFunction(name.c_str(), &overloads);
+    if (std::any_of(overloads.begin(), overloads.end(), [function](const Symbol *overload) {
+            return overload->function == function && overload->constexprIntrinsic != ConstexprIntrinsic::None;
+        })) {
+        Error(pos, "Cannot define compiler builtin \"%s\".", name.c_str());
+        return false;
+    }
+    return true;
 }
 
 void Module::AddFunctionDefinition(const std::string &name, const FunctionType *type, Stmt *code) {
     Symbol *sym = symbolTable->LookupFunction(name.c_str(), type);
     if (sym == nullptr || code == nullptr) {
         Assert(m->errorCount > 0);
+        return;
+    }
+
+    if (!lCheckBuiltinDefinition(symbolTable, name, sym->function, code->pos)) {
         return;
     }
 
@@ -1722,6 +1764,8 @@ void Module::AddFunctionDefinition(const std::string &name, const FunctionType *
         return;
     }
     sym->pos = code->pos;
+    // An internal stdlib build can supply a source definition.
+    sym->constexprIntrinsic = ConstexprIntrinsic::None;
 
     // FIXME: because we encode the parameter names in the function type,
     // we need to override the function type here in case the function had
@@ -1799,6 +1843,11 @@ void Module::AddFunctionTemplateDefinition(const TemplateParms *templateParmList
     TemplateSymbol *sym = symbolTable->LookupFunctionTemplate(templateParmList, name, ftype);
     if (sym == nullptr || code == nullptr) {
         Assert(m->errorCount > 0);
+        return;
+    }
+
+    // An unmangled template's instantiations reuse the existing LLVM function of the same name.
+    if (ftype->IsUnmangled() && !lCheckBuiltinDefinition(symbolTable, name, module->getFunction(name), code->pos)) {
         return;
     }
 

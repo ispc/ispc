@@ -10,12 +10,18 @@
 
 #pragma once
 
+namespace llvm {
+class StringRef;
+}
+
 namespace ispc {
 
 class ConstExpr;
 class Expr;
 class Function;
+class FunctionType;
 class Type;
+enum class ConstexprIntrinsic;
 
 struct ConstexprEvalResult {
     ConstExpr *value;
@@ -28,6 +34,9 @@ bool IsConstexprTypeAllowed(const Type *type);
 
 /** Returns true if a bitcast between these frontend types can be constant-evaluated. */
 bool IsConstexprBitcastTypePair(const Type *from, const Type *to);
+
+/** Returns the evaluator operation for a standard library builtin declaration with this signature. */
+ConstexprIntrinsic GetConstexprTargetBuiltin(llvm::StringRef name, const FunctionType *type);
 
 /** Try to evaluate an expression to a ConstExpr using constexpr rules.
     Returns nullptr if the expression can't be constant-evaluated. */

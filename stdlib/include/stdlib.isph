@@ -11,6 +11,8 @@
 
 #pragma once
 
+#include "constexpr_builtins.isph"
+
 // These constexpr bodies also provide the linked runtime fallback for user redeclarations.
 #define ISPC_STDLIB_CONSTEXPR __attribute__((__stdlib_definition)) static inline constexpr
 
@@ -18,65 +20,63 @@
 // Low level primitives
 
 __declspec(safe, cost0) ISPC_STDLIB_CONSTEXPR float16 float16bits(unsigned int16 a) {
-    return @llvm.ispc.bitcast(a, (varying float16)0);
+    return __halfbits_varying_int16((varying int16)a);
 }
 
 __declspec(safe, cost0) ISPC_STDLIB_CONSTEXPR uniform float16 float16bits(uniform unsigned int16 a) {
-    return @llvm.ispc.bitcast(a, (uniform float16)0);
+    return __halfbits_uniform_int16((uniform int16)a);
 }
 
-__declspec(safe, cost0) ISPC_STDLIB_CONSTEXPR float16 float16bits(int16 a) {
-    return @llvm.ispc.bitcast(a, (varying float16)0);
-}
+__declspec(safe, cost0) ISPC_STDLIB_CONSTEXPR float16 float16bits(int16 a) { return __halfbits_varying_int16(a); }
 
 __declspec(safe, cost0) ISPC_STDLIB_CONSTEXPR uniform float16 float16bits(uniform int16 a) {
-    return @llvm.ispc.bitcast(a, (uniform float16)0);
+    return __halfbits_uniform_int16(a);
 }
 
 __declspec(safe, cost0) ISPC_STDLIB_CONSTEXPR float floatbits(unsigned int a) {
-    return @llvm.ispc.bitcast(a, (varying float)0);
+    return __floatbits_varying_int32((varying int32)a);
 }
 
 __declspec(safe, cost0) ISPC_STDLIB_CONSTEXPR uniform float floatbits(uniform unsigned int a) {
-    return @llvm.ispc.bitcast(a, (uniform float)0);
+    return __floatbits_uniform_int32((uniform int32)a);
 }
 
-__declspec(safe, cost0) ISPC_STDLIB_CONSTEXPR float floatbits(int a) { return @llvm.ispc.bitcast(a, (varying float)0); }
+__declspec(safe, cost0) ISPC_STDLIB_CONSTEXPR float floatbits(int a) { return __floatbits_varying_int32(a); }
 
 __declspec(safe, cost0) ISPC_STDLIB_CONSTEXPR uniform float floatbits(uniform int a) {
-    return @llvm.ispc.bitcast(a, (uniform float)0);
+    return __floatbits_uniform_int32(a);
 }
 
 __declspec(safe, cost0) ISPC_STDLIB_CONSTEXPR double doublebits(unsigned int64 a) {
-    return @llvm.ispc.bitcast(a, (varying double)0);
+    return __doublebits_varying_int64((varying int64)a);
 }
 
 __declspec(safe, cost0) ISPC_STDLIB_CONSTEXPR uniform double doublebits(uniform unsigned int64 a) {
-    return @llvm.ispc.bitcast(a, (uniform double)0);
+    return __doublebits_uniform_int64((uniform int64)a);
 }
 
 __declspec(safe, cost0) ISPC_STDLIB_CONSTEXPR unsigned int16 intbits(float16 a) {
-    return @llvm.ispc.bitcast(a, (varying int16)0);
+    return (varying uint16)__intbits_varying_half(a);
 }
 
 __declspec(safe, cost0) ISPC_STDLIB_CONSTEXPR uniform unsigned int16 intbits(uniform float16 a) {
-    return @llvm.ispc.bitcast(a, (uniform int16)0);
+    return (uniform uint16)__intbits_uniform_half(a);
 }
 
 __declspec(safe, cost0) ISPC_STDLIB_CONSTEXPR unsigned int intbits(float a) {
-    return @llvm.ispc.bitcast(a, (varying int)0);
+    return (varying uint32)__intbits_varying_float(a);
 }
 
 __declspec(safe, cost0) ISPC_STDLIB_CONSTEXPR uniform unsigned int intbits(uniform float a) {
-    return @llvm.ispc.bitcast(a, (uniform int)0);
+    return (uniform uint32)__intbits_uniform_float(a);
 }
 
 __declspec(safe, cost0) ISPC_STDLIB_CONSTEXPR unsigned int64 intbits(double d) {
-    return @llvm.ispc.bitcast(d, (varying int64)0);
+    return (varying uint64)__intbits_varying_double(d);
 }
 
 __declspec(safe, cost0) ISPC_STDLIB_CONSTEXPR uniform unsigned int64 intbits(uniform double d) {
-    return @llvm.ispc.bitcast(d, (uniform int64)0);
+    return (uniform uint64)__intbits_uniform_double(d);
 }
 
 __declspec(safe) inline float broadcast(float v, uniform int i);
@@ -615,122 +615,122 @@ __declspec(safe, cost1) ISPC_STDLIB_CONSTEXPR uniform int abs(uniform int a) { r
 __declspec(safe, cost1) ISPC_STDLIB_CONSTEXPR int64 abs(int64 a) { return a > 0 ? a : -a; }
 __declspec(safe, cost1) ISPC_STDLIB_CONSTEXPR uniform int64 abs(uniform int64 a) { return a > 0 ? a : -a; }
 
-// Use bitcasts directly so user replacements of public helpers leave these library implementations independent.
+// Call target bitcasts directly so overriding a public bit conversion leaves these functions independent.
 __declspec(safe, cost1) ISPC_STDLIB_CONSTEXPR float16 abs(float16 a) {
     // Floating-point hack: zeroing the high bit clears the sign
-    unsigned int16 i = @llvm.ispc.bitcast(a, (varying uint16)0);
+    unsigned int16 i = (varying uint16)__intbits_varying_half(a);
     i &= 0x7fff;
-    return @llvm.ispc.bitcast(i, (varying float16)0);
+    return __halfbits_varying_int16((varying int16)i);
 }
 
 __declspec(safe, cost1) ISPC_STDLIB_CONSTEXPR uniform float16 abs(uniform float16 a) {
-    uniform unsigned int16 i = @llvm.ispc.bitcast(a, (uniform uint16)0);
+    uniform unsigned int16 i = (uniform uint16)__intbits_uniform_half(a);
     i &= 0x7fff;
-    return @llvm.ispc.bitcast(i, (uniform float16)0);
+    return __halfbits_uniform_int16((uniform int16)i);
 }
 
 __declspec(safe, cost1) ISPC_STDLIB_CONSTEXPR float abs(float a) {
     // Floating-point hack: zeroing the high bit clears the sign
-    unsigned int i = @llvm.ispc.bitcast(a, (varying uint32)0);
+    unsigned int i = (varying uint32)__intbits_varying_float(a);
     i &= 0x7fffffff;
-    return @llvm.ispc.bitcast(i, (varying float)0);
+    return __floatbits_varying_int32((varying int32)i);
 }
 
 __declspec(safe, cost1) ISPC_STDLIB_CONSTEXPR uniform float abs(uniform float a) {
-    uniform unsigned int i = @llvm.ispc.bitcast(a, (uniform uint32)0);
+    uniform unsigned int i = (uniform uint32)__intbits_uniform_float(a);
     i &= 0x7fffffff;
-    return @llvm.ispc.bitcast(i, (uniform float)0);
+    return __floatbits_uniform_int32((uniform int32)i);
 }
 
 __declspec(safe, cost1) ISPC_STDLIB_CONSTEXPR double abs(double a) {
     // zeroing the high bit clears the sign
-    unsigned int64 i = @llvm.ispc.bitcast(a, (varying uint64)0);
+    unsigned int64 i = (varying uint64)__intbits_varying_double(a);
     i &= 0x7fffffffffffffff;
-    return @llvm.ispc.bitcast(i, (varying double)0);
+    return __doublebits_varying_int64((varying int64)i);
 }
 
 __declspec(safe, cost1) ISPC_STDLIB_CONSTEXPR uniform double abs(uniform double a) {
-    uniform unsigned int64 i = @llvm.ispc.bitcast(a, (uniform uint64)0);
+    uniform unsigned int64 i = (uniform uint64)__intbits_uniform_double(a);
     i &= 0x7fffffffffffffff;
-    return @llvm.ispc.bitcast(i, (uniform double)0);
+    return __doublebits_uniform_int64((uniform int64)i);
 }
 
 __declspec(safe, cost1) ISPC_STDLIB_CONSTEXPR unsigned int16 signbits(float16 x) {
-    unsigned int16 i = @llvm.ispc.bitcast(x, (varying uint16)0);
+    unsigned int16 i = (varying uint16)__intbits_varying_half(x);
     return (i & 0x8000);
 }
 
 __declspec(safe, cost1) ISPC_STDLIB_CONSTEXPR uniform unsigned int16 signbits(uniform float16 x) {
-    uniform unsigned int16 i = @llvm.ispc.bitcast(x, (uniform uint16)0);
+    uniform unsigned int16 i = (uniform uint16)__intbits_uniform_half(x);
     return (i & 0x8000);
 }
 
 __declspec(safe, cost1) ISPC_STDLIB_CONSTEXPR unsigned int signbits(float x) {
-    unsigned int i = @llvm.ispc.bitcast(x, (varying uint32)0);
+    unsigned int i = (varying uint32)__intbits_varying_float(x);
     return (i & 0x80000000);
 }
 
 __declspec(safe, cost1) ISPC_STDLIB_CONSTEXPR uniform unsigned int signbits(uniform float x) {
-    uniform unsigned int i = @llvm.ispc.bitcast(x, (uniform uint32)0);
+    uniform unsigned int i = (uniform uint32)__intbits_uniform_float(x);
     return (i & 0x80000000);
 }
 
 __declspec(safe, cost1) ISPC_STDLIB_CONSTEXPR unsigned int64 signbits(double x) {
-    unsigned int64 i = @llvm.ispc.bitcast(x, (varying uint64)0);
+    unsigned int64 i = (varying uint64)__intbits_varying_double(x);
     return (i & 0x8000000000000000);
 }
 
 __declspec(safe, cost1) ISPC_STDLIB_CONSTEXPR uniform unsigned int64 signbits(uniform double x) {
-    uniform unsigned int64 i = @llvm.ispc.bitcast(x, (uniform uint64)0);
+    uniform unsigned int64 i = (uniform uint64)__intbits_uniform_double(x);
     return (i & 0x8000000000000000);
 }
 
 __declspec(safe, cost1) ISPC_STDLIB_CONSTEXPR uniform bool isinf(uniform float16 v) {
-    return (@llvm.ispc.bitcast(v, (uniform uint16)0) & 0x7FFF) == 0x7C00;
+    return ((uniform uint16)__intbits_uniform_half(v) & 0x7FFF) == 0x7C00;
 }
 
 __declspec(safe, cost1) ISPC_STDLIB_CONSTEXPR bool isinf(float16 v) {
-    return (@llvm.ispc.bitcast(v, (varying uint16)0) & 0x7FFF) == 0x7C00;
+    return ((varying uint16)__intbits_varying_half(v) & 0x7FFF) == 0x7C00;
 }
 
 __declspec(safe, cost1) ISPC_STDLIB_CONSTEXPR uniform bool isinf(uniform float v) {
-    return (@llvm.ispc.bitcast(v, (uniform uint32)0) & 0x7FFFFFFF) == 0x7F800000;
+    return ((uniform uint32)__intbits_uniform_float(v) & 0x7FFFFFFF) == 0x7F800000;
 }
 
 __declspec(safe, cost1) ISPC_STDLIB_CONSTEXPR bool isinf(float v) {
-    return (@llvm.ispc.bitcast(v, (varying uint32)0) & 0x7FFFFFFF) == 0x7F800000;
+    return ((varying uint32)__intbits_varying_float(v) & 0x7FFFFFFF) == 0x7F800000;
 }
 
 __declspec(safe, cost1) ISPC_STDLIB_CONSTEXPR uniform bool isinf(uniform double v) {
-    return (@llvm.ispc.bitcast(v, (uniform uint64)0) & 0x7FFFFFFFFFFFFFFF) == 0x7FF0000000000000;
+    return ((uniform uint64)__intbits_uniform_double(v) & 0x7FFFFFFFFFFFFFFF) == 0x7FF0000000000000;
 }
 
 __declspec(safe, cost1) ISPC_STDLIB_CONSTEXPR bool isinf(double v) {
-    return (@llvm.ispc.bitcast(v, (varying uint64)0) & 0x7FFFFFFFFFFFFFFF) == 0x7FF0000000000000;
+    return ((varying uint64)__intbits_varying_double(v) & 0x7FFFFFFFFFFFFFFF) == 0x7FF0000000000000;
 }
 
 __declspec(safe, cost1) ISPC_STDLIB_CONSTEXPR uniform bool isfinite(uniform float16 v) {
-    return (@llvm.ispc.bitcast(v, (uniform uint16)0) & 0x7C00) != 0x7C00;
+    return ((uniform uint16)__intbits_uniform_half(v) & 0x7C00) != 0x7C00;
 }
 
 __declspec(safe, cost1) ISPC_STDLIB_CONSTEXPR bool isfinite(float16 v) {
-    return (@llvm.ispc.bitcast(v, (varying uint16)0) & 0x7C00) != 0x7C00;
+    return ((varying uint16)__intbits_varying_half(v) & 0x7C00) != 0x7C00;
 }
 
 __declspec(safe, cost1) ISPC_STDLIB_CONSTEXPR uniform bool isfinite(uniform float v) {
-    return (@llvm.ispc.bitcast(v, (uniform uint32)0) & 0x7F800000) != 0x7F800000;
+    return ((uniform uint32)__intbits_uniform_float(v) & 0x7F800000) != 0x7F800000;
 }
 
 __declspec(safe, cost1) ISPC_STDLIB_CONSTEXPR bool isfinite(float v) {
-    return (@llvm.ispc.bitcast(v, (varying uint32)0) & 0x7F800000) != 0x7F800000;
+    return ((varying uint32)__intbits_varying_float(v) & 0x7F800000) != 0x7F800000;
 }
 
 __declspec(safe, cost1) ISPC_STDLIB_CONSTEXPR uniform bool isfinite(uniform double v) {
-    return (@llvm.ispc.bitcast(v, (uniform uint64)0) & 0x7FF0000000000000) != 0x7FF0000000000000;
+    return ((uniform uint64)__intbits_uniform_double(v) & 0x7FF0000000000000) != 0x7FF0000000000000;
 }
 
 __declspec(safe, cost1) ISPC_STDLIB_CONSTEXPR bool isfinite(double v) {
-    return (@llvm.ispc.bitcast(v, (varying uint64)0) & 0x7FF0000000000000) != 0x7FF0000000000000;
+    return ((varying uint64)__intbits_varying_double(v) & 0x7FF0000000000000) != 0x7FF0000000000000;
 }
 
 __declspec(safe, cost2) inline float16 round(float16 x);
@@ -812,131 +812,127 @@ __declspec(safe) inline uniform double min(uniform double a, uniform double b);
 __declspec(safe) inline double max(double a, double b);
 __declspec(safe) inline uniform double max(uniform double a, uniform double b);
 
-template <typename T> static inline constexpr T __stdlib_int_min(T a, T b) { return a < b ? a : b; }
-
-template <typename T> static inline constexpr T __stdlib_int_max(T a, T b) { return a > b ? a : b; }
-
 // int8
 __declspec(safe, cost1) ISPC_STDLIB_CONSTEXPR uniform unsigned int8 min(uniform unsigned int8 a,
                                                                         uniform unsigned int8 b) {
-    return __stdlib_int_min(a, b);
+    return __min_uniform_uint8(a, b);
 }
 
 __declspec(safe, cost1) ISPC_STDLIB_CONSTEXPR uniform unsigned int8 max(uniform unsigned int8 a,
                                                                         uniform unsigned int8 b) {
-    return __stdlib_int_max(a, b);
+    return __max_uniform_uint8(a, b);
 }
 
 __declspec(safe, cost1) ISPC_STDLIB_CONSTEXPR uniform int8 min(uniform int8 a, uniform int8 b) {
-    return __stdlib_int_min(a, b);
+    return __min_uniform_int8(a, b);
 }
 
 __declspec(safe, cost1) ISPC_STDLIB_CONSTEXPR uniform int8 max(uniform int8 a, uniform int8 b) {
-    return __stdlib_int_max(a, b);
+    return __max_uniform_int8(a, b);
 }
 
 __declspec(safe, cost1) ISPC_STDLIB_CONSTEXPR unsigned int8 min(unsigned int8 a, unsigned int8 b) {
-    return @llvm.umin(a, b);
+    return __min_varying_uint8(a, b);
 }
 
 __declspec(safe, cost1) ISPC_STDLIB_CONSTEXPR unsigned int8 max(unsigned int8 a, unsigned int8 b) {
-    return @llvm.umax(a, b);
+    return __max_varying_uint8(a, b);
 }
 
-__declspec(safe, cost1) ISPC_STDLIB_CONSTEXPR int8 min(int8 a, int8 b) { return @llvm.smin(a, b); }
+__declspec(safe, cost1) ISPC_STDLIB_CONSTEXPR int8 min(int8 a, int8 b) { return __min_varying_int8(a, b); }
 
-__declspec(safe, cost1) ISPC_STDLIB_CONSTEXPR int8 max(int8 a, int8 b) { return @llvm.smax(a, b); }
+__declspec(safe, cost1) ISPC_STDLIB_CONSTEXPR int8 max(int8 a, int8 b) { return __max_varying_int8(a, b); }
 
 // int16
 __declspec(safe, cost1) ISPC_STDLIB_CONSTEXPR uniform unsigned int16 min(uniform unsigned int16 a,
                                                                          uniform unsigned int16 b) {
-    return __stdlib_int_min(a, b);
+    return __min_uniform_uint16(a, b);
 }
 
 __declspec(safe, cost1) ISPC_STDLIB_CONSTEXPR uniform unsigned int16 max(uniform unsigned int16 a,
                                                                          uniform unsigned int16 b) {
-    return __stdlib_int_max(a, b);
+    return __max_uniform_uint16(a, b);
 }
 
 __declspec(safe, cost1) ISPC_STDLIB_CONSTEXPR uniform int16 min(uniform int16 a, uniform int16 b) {
-    return __stdlib_int_min(a, b);
+    return __min_uniform_int16(a, b);
 }
 
 __declspec(safe, cost1) ISPC_STDLIB_CONSTEXPR uniform int16 max(uniform int16 a, uniform int16 b) {
-    return __stdlib_int_max(a, b);
+    return __max_uniform_int16(a, b);
 }
 
 __declspec(safe, cost1) ISPC_STDLIB_CONSTEXPR unsigned int16 min(unsigned int16 a, unsigned int16 b) {
-    return @llvm.umin(a, b);
+    return __min_varying_uint16(a, b);
 }
 
 __declspec(safe, cost1) ISPC_STDLIB_CONSTEXPR unsigned int16 max(unsigned int16 a, unsigned int16 b) {
-    return @llvm.umax(a, b);
+    return __max_varying_uint16(a, b);
 }
 
-__declspec(safe, cost1) ISPC_STDLIB_CONSTEXPR int16 min(int16 a, int16 b) { return @llvm.smin(a, b); }
+__declspec(safe, cost1) ISPC_STDLIB_CONSTEXPR int16 min(int16 a, int16 b) { return __min_varying_int16(a, b); }
 
-__declspec(safe, cost1) ISPC_STDLIB_CONSTEXPR int16 max(int16 a, int16 b) { return @llvm.smax(a, b); }
+__declspec(safe, cost1) ISPC_STDLIB_CONSTEXPR int16 max(int16 a, int16 b) { return __max_varying_int16(a, b); }
 
 // int32
 
 __declspec(safe, cost1) ISPC_STDLIB_CONSTEXPR unsigned int min(unsigned int a, unsigned int b) {
-    return @llvm.umin(a, b);
+    return __min_varying_uint32(a, b);
 }
 
 __declspec(safe, cost1) ISPC_STDLIB_CONSTEXPR uniform unsigned int min(uniform unsigned int a, uniform unsigned int b) {
-    return __stdlib_int_min(a, b);
+    return __min_uniform_uint32(a, b);
 }
 
 __declspec(safe, cost1) ISPC_STDLIB_CONSTEXPR unsigned int max(unsigned int a, unsigned int b) {
-    return @llvm.umax(a, b);
+    return __max_varying_uint32(a, b);
 }
 
 __declspec(safe, cost1) ISPC_STDLIB_CONSTEXPR uniform unsigned int max(uniform unsigned int a, uniform unsigned int b) {
-    return __stdlib_int_max(a, b);
+    return __max_uniform_uint32(a, b);
 }
 
-__declspec(safe, cost1) ISPC_STDLIB_CONSTEXPR int min(int a, int b) { return @llvm.smin(a, b); }
+__declspec(safe, cost1) ISPC_STDLIB_CONSTEXPR int min(int a, int b) { return __min_varying_int32(a, b); }
 
 __declspec(safe, cost1) ISPC_STDLIB_CONSTEXPR uniform int min(uniform int a, uniform int b) {
-    return __stdlib_int_min(a, b);
+    return __min_uniform_int32(a, b);
 }
 
-__declspec(safe, cost1) ISPC_STDLIB_CONSTEXPR int max(int a, int b) { return @llvm.smax(a, b); }
+__declspec(safe, cost1) ISPC_STDLIB_CONSTEXPR int max(int a, int b) { return __max_varying_int32(a, b); }
 
 __declspec(safe, cost1) ISPC_STDLIB_CONSTEXPR uniform int max(uniform int a, uniform int b) {
-    return __stdlib_int_max(a, b);
+    return __max_uniform_int32(a, b);
 }
 
 // int64
 __declspec(safe, cost1) ISPC_STDLIB_CONSTEXPR unsigned int64 min(unsigned int64 a, unsigned int64 b) {
-    return @llvm.umin(a, b);
+    return __min_varying_uint64(a, b);
 }
 
 __declspec(safe, cost1) ISPC_STDLIB_CONSTEXPR uniform unsigned int64 min(uniform unsigned int64 a,
                                                                          uniform unsigned int64 b) {
-    return __stdlib_int_min(a, b);
+    return __min_uniform_uint64(a, b);
 }
 
 __declspec(safe, cost1) ISPC_STDLIB_CONSTEXPR unsigned int64 max(unsigned int64 a, unsigned int64 b) {
-    return @llvm.umax(a, b);
+    return __max_varying_uint64(a, b);
 }
 
 __declspec(safe, cost1) ISPC_STDLIB_CONSTEXPR uniform unsigned int64 max(uniform unsigned int64 a,
                                                                          uniform unsigned int64 b) {
-    return __stdlib_int_max(a, b);
+    return __max_uniform_uint64(a, b);
 }
 
-__declspec(safe, cost1) ISPC_STDLIB_CONSTEXPR int64 min(int64 a, int64 b) { return @llvm.smin(a, b); }
+__declspec(safe, cost1) ISPC_STDLIB_CONSTEXPR int64 min(int64 a, int64 b) { return __min_varying_int64(a, b); }
 
 __declspec(safe, cost1) ISPC_STDLIB_CONSTEXPR uniform int64 min(uniform int64 a, uniform int64 b) {
-    return __stdlib_int_min(a, b);
+    return __min_uniform_int64(a, b);
 }
 
-__declspec(safe, cost1) ISPC_STDLIB_CONSTEXPR int64 max(int64 a, int64 b) { return @llvm.smax(a, b); }
+__declspec(safe, cost1) ISPC_STDLIB_CONSTEXPR int64 max(int64 a, int64 b) { return __max_varying_int64(a, b); }
 
 __declspec(safe, cost1) ISPC_STDLIB_CONSTEXPR uniform int64 max(uniform int64 a, uniform int64 b) {
-    return __stdlib_int_max(a, b);
+    return __max_uniform_int64(a, b);
 }
 
 ///////////////////////////////////////////////////////////////////////////
@@ -957,81 +953,81 @@ __declspec(safe, cost2) inline uniform double clamp(uniform double v, uniform do
 // int8
 __declspec(safe, cost2) ISPC_STDLIB_CONSTEXPR unsigned int8 clamp(unsigned int8 v, unsigned int8 low,
                                                                   unsigned int8 high) {
-    return @llvm.umin(@llvm.umax(v, low), high);
+    return __min_varying_uint8(__max_varying_uint8(v, low), high);
 }
 
 __declspec(safe, cost2) ISPC_STDLIB_CONSTEXPR uniform unsigned int8 clamp(uniform unsigned int8 v,
                                                                           uniform unsigned int8 low,
                                                                           uniform unsigned int8 high) {
-    return __stdlib_int_min(__stdlib_int_max(v, low), high);
+    return __min_uniform_uint8(__max_uniform_uint8(v, low), high);
 }
 
 __declspec(safe, cost2) ISPC_STDLIB_CONSTEXPR int8 clamp(int8 v, int8 low, int8 high) {
-    return @llvm.smin(@llvm.smax(v, low), high);
+    return __min_varying_int8(__max_varying_int8(v, low), high);
 }
 
 __declspec(safe, cost2) ISPC_STDLIB_CONSTEXPR uniform int8 clamp(uniform int8 v, uniform int8 low, uniform int8 high) {
-    return __stdlib_int_min(__stdlib_int_max(v, low), high);
+    return __min_uniform_int8(__max_uniform_int8(v, low), high);
 }
 
 // int16
 __declspec(safe, cost2) ISPC_STDLIB_CONSTEXPR unsigned int16 clamp(unsigned int16 v, unsigned int16 low,
                                                                    unsigned int16 high) {
-    return @llvm.umin(@llvm.umax(v, low), high);
+    return __min_varying_uint16(__max_varying_uint16(v, low), high);
 }
 
 __declspec(safe, cost2) ISPC_STDLIB_CONSTEXPR uniform unsigned int16 clamp(uniform unsigned int16 v,
                                                                            uniform unsigned int16 low,
                                                                            uniform unsigned int16 high) {
-    return __stdlib_int_min(__stdlib_int_max(v, low), high);
+    return __min_uniform_uint16(__max_uniform_uint16(v, low), high);
 }
 
 __declspec(safe, cost2) ISPC_STDLIB_CONSTEXPR int16 clamp(int16 v, int16 low, int16 high) {
-    return @llvm.smin(@llvm.smax(v, low), high);
+    return __min_varying_int16(__max_varying_int16(v, low), high);
 }
 
 __declspec(safe, cost2) ISPC_STDLIB_CONSTEXPR uniform int16 clamp(uniform int16 v, uniform int16 low,
                                                                   uniform int16 high) {
-    return __stdlib_int_min(__stdlib_int_max(v, low), high);
+    return __min_uniform_int16(__max_uniform_int16(v, low), high);
 }
 
 // int32
 __declspec(safe, cost2) ISPC_STDLIB_CONSTEXPR unsigned int clamp(unsigned int v, unsigned int low, unsigned int high) {
-    return @llvm.umin(@llvm.umax(v, low), high);
+    return __min_varying_uint32(__max_varying_uint32(v, low), high);
 }
 
 __declspec(safe, cost2) ISPC_STDLIB_CONSTEXPR uniform unsigned int
 clamp(uniform unsigned int v, uniform unsigned int low, uniform unsigned int high) {
-    return __stdlib_int_min(__stdlib_int_max(v, low), high);
+    return __min_uniform_uint32(__max_uniform_uint32(v, low), high);
 }
 
 __declspec(safe, cost2) ISPC_STDLIB_CONSTEXPR int clamp(int v, int low, int high) {
-    return @llvm.smin(@llvm.smax(v, low), high);
+    return __min_varying_int32(__max_varying_int32(v, low), high);
 }
 
 __declspec(safe, cost2) ISPC_STDLIB_CONSTEXPR uniform int clamp(uniform int v, uniform int low, uniform int high) {
-    return __stdlib_int_min(__stdlib_int_max(v, low), high);
+    return __min_uniform_int32(__max_uniform_int32(v, low), high);
 }
 
 // int64
 __declspec(safe, cost2) ISPC_STDLIB_CONSTEXPR unsigned int64 clamp(unsigned int64 v, unsigned int64 low,
                                                                    unsigned int64 high) {
-    return @llvm.umin(@llvm.umax(v, low), high);
+    return __min_varying_uint64(__max_varying_uint64(v, low), high);
 }
 
 __declspec(safe, cost2) ISPC_STDLIB_CONSTEXPR uniform unsigned int64 clamp(uniform unsigned int64 v,
                                                                            uniform unsigned int64 low,
                                                                            uniform unsigned int64 high) {
-    return __stdlib_int_min(__stdlib_int_max(v, low), high);
+    return __min_uniform_uint64(__max_uniform_uint64(v, low), high);
 }
 
 __declspec(safe, cost2) ISPC_STDLIB_CONSTEXPR int64 clamp(int64 v, int64 low, int64 high) {
-    return @llvm.smin(@llvm.smax(v, low), high);
+    return __min_varying_int64(__max_varying_int64(v, low), high);
 }
 
 __declspec(safe, cost2) ISPC_STDLIB_CONSTEXPR uniform int64 clamp(uniform int64 v, uniform int64 low,
                                                                   uniform int64 high) {
-    return __stdlib_int_min(__stdlib_int_max(v, low), high);
+    return __min_uniform_int64(__max_uniform_int64(v, low), high);
 }
 
 ///////////////////////////////////////////////////////////////////////////
@@ -1502,121 +1498,296 @@ inline void fastmath();
 ///////////////////////////////////////////////////////////////////////////
 // saturation arithmetic
 
-ISPC_STDLIB_CONSTEXPR uniform int8 saturating_add(uniform int8 a, uniform int8 b) { return @llvm.sadd.sat(a, b); }
+ISPC_STDLIB_CONSTEXPR uniform int8 saturating_add(uniform int8 a, uniform int8 b) {
+    if (__have_saturating_arithmetic) {
+        return __padds_ui8(a, b);
+    } else {
+        uniform unsigned int8 a_unsig = a, b_unsig = b;
+        uniform unsigned int8 result = a_unsig + b_unsig;
+        a_unsig = (a_unsig >> 7) + INT8_MAX;
+        if ((uniform int8)((a_unsig ^ b_unsig) | ~(b_unsig ^ result)) >= 0)
+            result = a_unsig;
+        return result;
+    }
+}
 
-ISPC_STDLIB_CONSTEXPR varying int8 saturating_add(varying int8 a, varying int8 b) { return @llvm.sadd.sat(a, b); }
+ISPC_STDLIB_CONSTEXPR varying int8 saturating_add(varying int8 a, varying int8 b) { return __padds_vi8(a, b); }
 
-ISPC_STDLIB_CONSTEXPR uniform int16 saturating_add(uniform int16 a, uniform int16 b) { return @llvm.sadd.sat(a, b); }
+ISPC_STDLIB_CONSTEXPR uniform int16 saturating_add(uniform int16 a, uniform int16 b) {
+    if (__have_saturating_arithmetic) {
+        return __padds_ui16(a, b);
+    } else {
+        uniform unsigned int16 a_unsig = a, b_unsig = b;
+        uniform unsigned int16 result = a_unsig + b_unsig;
+        a_unsig = (a_unsig >> 15) + INT16_MAX;
+        if ((uniform int16)((a_unsig ^ b_unsig) | ~(b_unsig ^ result)) >= 0)
+            result = a_unsig;
+        return result;
+    }
+}
 
-ISPC_STDLIB_CONSTEXPR varying int16 saturating_add(varying int16 a, varying int16 b) { return @llvm.sadd.sat(a, b); }
+ISPC_STDLIB_CONSTEXPR varying int16 saturating_add(varying int16 a, varying int16 b) { return __padds_vi16(a, b); }
 
-ISPC_STDLIB_CONSTEXPR uniform int32 saturating_add(uniform int32 a, uniform int32 b) { return @llvm.sadd.sat(a, b); }
+ISPC_STDLIB_CONSTEXPR uniform int32 saturating_add(uniform int32 a, uniform int32 b) {
+    if (__have_saturating_arithmetic) {
+        return __padds_ui32(a, b);
+    } else {
+        uniform unsigned int32 a_unsig = a, b_unsig = b;
+        uniform unsigned int32 result = a_unsig + b_unsig;
+        a_unsig = (a_unsig >> 31) + INT32_MAX;
+        if ((uniform int32)((a_unsig ^ b_unsig) | ~(b_unsig ^ result)) >= 0)
+            result = a_unsig;
+        return result;
+    }
+}
 
-ISPC_STDLIB_CONSTEXPR varying int32 saturating_add(varying int32 a, varying int32 b) { return @llvm.sadd.sat(a, b); }
+ISPC_STDLIB_CONSTEXPR varying int32 saturating_add(varying int32 a, varying int32 b) {
+    if (__have_saturating_arithmetic) {
+        return __padds_vi32(a, b);
+    } else {
+        varying unsigned int32 a_unsig = a, b_unsig = b;
+        varying unsigned int32 result = a_unsig + b_unsig;
+        a_unsig = (a_unsig >> 31) + INT32_MAX;
+        return ((varying int32)((a_unsig ^ b_unsig) | ~(b_unsig ^ result)) >= 0) ? a_unsig : result;
+    }
+}
 
-ISPC_STDLIB_CONSTEXPR uniform int64 saturating_add(uniform int64 a, uniform int64 b) { return @llvm.sadd.sat(a, b); }
+ISPC_STDLIB_CONSTEXPR uniform int64 saturating_add(uniform int64 a, uniform int64 b) {
+    if (__have_saturating_arithmetic) {
+        return __padds_ui64(a, b);
+    } else {
+        uniform unsigned int64 a_unsig = a, b_unsig = b;
+        uniform unsigned int64 result = a_unsig + b_unsig;
+        a_unsig = (a_unsig >> 63) + INT64_MAX;
+        if ((uniform int64)((a_unsig ^ b_unsig) | ~(b_unsig ^ result)) >= 0)
+            result = a_unsig;
+        return result;
+    }
+}
 
 ISPC_STDLIB_CONSTEXPR varying int64 saturating_add(varying int64 a, varying int64 b) {
-#ifdef ISPC_TARGET_SSE2
-    // Testing the sign bits avoids emulating a packed 64-bit comparison on SSE2.
-    varying uint64 a_bits = (varying uint64)a;
-    varying uint64 b_bits = (varying uint64)b;
-    varying uint64 result = a_bits + b_bits;
-    varying uint64 limit = (a_bits >> 63) + INT64_MAX;
-    return (varying int64)((limit ^ b_bits) | ~(b_bits ^ result)) >= 0 ? limit : result;
-#else
-    return @llvm.sadd.sat(a, b);
-#endif
+    if (__have_saturating_arithmetic) {
+        return __padds_vi64(a, b);
+    } else {
+        varying unsigned int64 a_unsig = a, b_unsig = b;
+        varying unsigned int64 result = a_unsig + b_unsig;
+        a_unsig = (a_unsig >> 63) + INT64_MAX;
+        return ((varying int64)((a_unsig ^ b_unsig) | ~(b_unsig ^ result)) >= 0) ? a_unsig : result;
+    }
 }
 
 ISPC_STDLIB_CONSTEXPR uniform unsigned int8 saturating_add(uniform unsigned int8 a, uniform unsigned int8 b) {
-    return @llvm.uadd.sat(a, b);
+    if (__have_saturating_arithmetic) {
+        return __paddus_ui8(a, b);
+    } else {
+        uniform unsigned int8 result = a + b;
+        result |= (-(uniform int8)(result < a));
+        return result;
+    }
 }
 
 ISPC_STDLIB_CONSTEXPR varying unsigned int8 saturating_add(varying unsigned int8 a, varying unsigned int8 b) {
-    return @llvm.uadd.sat(a, b);
+    return __paddus_vi8(a, b);
 }
 
 ISPC_STDLIB_CONSTEXPR uniform unsigned int16 saturating_add(uniform unsigned int16 a, uniform unsigned int16 b) {
-    return @llvm.uadd.sat(a, b);
+    if (__have_saturating_arithmetic) {
+        return __paddus_ui16(a, b);
+    } else {
+        uniform unsigned int16 result = a + b;
+        result |= (-(uniform int16)(result < a));
+        return result;
+    }
 }
 
 ISPC_STDLIB_CONSTEXPR varying unsigned int16 saturating_add(varying unsigned int16 a, varying unsigned int16 b) {
-    return @llvm.uadd.sat(a, b);
+    return __paddus_vi16(a, b);
 }
 
 ISPC_STDLIB_CONSTEXPR uniform unsigned int32 saturating_add(uniform unsigned int32 a, uniform unsigned int32 b) {
-    return @llvm.uadd.sat(a, b);
+    if (__have_saturating_arithmetic) {
+        return __paddus_ui32(a, b);
+    } else {
+        uniform unsigned int32 result = a + b;
+        result |= (-(uniform int32)(result < a));
+        return result;
+    }
 }
 
 ISPC_STDLIB_CONSTEXPR varying unsigned int32 saturating_add(varying unsigned int32 a, varying unsigned int32 b) {
-    return @llvm.uadd.sat(a, b);
+    if (__have_saturating_arithmetic) {
+        return __paddus_vi32(a, b);
+    } else {
+        varying unsigned int32 result = a + b;
+        result |= (-(varying int32)(result < a));
+        return result;
+    }
 }
 
 ISPC_STDLIB_CONSTEXPR uniform unsigned int64 saturating_add(uniform unsigned int64 a, uniform unsigned int64 b) {
-    return @llvm.uadd.sat(a, b);
+    if (__have_saturating_arithmetic) {
+        return __paddus_ui64(a, b);
+    } else {
+        uniform unsigned int64 result = a + b;
+        result |= (-(uniform int64)(result < a));
+        return result;
+    }
 }
 
 ISPC_STDLIB_CONSTEXPR varying unsigned int64 saturating_add(varying unsigned int64 a, varying unsigned int64 b) {
-    return @llvm.uadd.sat(a, b);
+    if (__have_saturating_arithmetic) {
+        return __paddus_vi64(a, b);
+    } else {
+        varying unsigned int64 result = a + b;
+        result |= (-(varying int64)(result < a));
+        return result;
+    }
 }
 
-ISPC_STDLIB_CONSTEXPR uniform int8 saturating_sub(uniform int8 a, uniform int8 b) { return @llvm.ssub.sat(a, b); }
+ISPC_STDLIB_CONSTEXPR uniform int8 saturating_sub(uniform int8 a, uniform int8 b) {
+    if (__have_saturating_arithmetic) {
+        return __psubs_ui8(a, b);
+    } else {
+        uniform unsigned int8 a_unsig = a, b_unsig = b;
+        uniform unsigned int8 result = a_unsig - b_unsig;
+        a_unsig = (a_unsig >> 7) + INT8_MAX;
+        if ((uniform int8)((a_unsig ^ b_unsig) & (a_unsig ^ result)) < 0)
+            result = a_unsig;
+        return result;
+    }
+}
 
-ISPC_STDLIB_CONSTEXPR varying int8 saturating_sub(varying int8 a, varying int8 b) { return @llvm.ssub.sat(a, b); }
+ISPC_STDLIB_CONSTEXPR varying int8 saturating_sub(varying int8 a, varying int8 b) { return __psubs_vi8(a, b); }
 
-ISPC_STDLIB_CONSTEXPR uniform int16 saturating_sub(uniform int16 a, uniform int16 b) { return @llvm.ssub.sat(a, b); }
+ISPC_STDLIB_CONSTEXPR uniform int16 saturating_sub(uniform int16 a, uniform int16 b) {
+    if (__have_saturating_arithmetic) {
+        return __psubs_ui16(a, b);
+    } else {
+        uniform unsigned int16 a_unsig = a, b_unsig = b;
+        uniform unsigned int16 result = a_unsig - b_unsig;
+        a_unsig = (a_unsig >> 15) + INT16_MAX;
+        if ((uniform int16)((a_unsig ^ b_unsig) & (a_unsig ^ result)) < 0)
+            result = a_unsig;
+        return result;
+    }
+}
 
-ISPC_STDLIB_CONSTEXPR varying int16 saturating_sub(varying int16 a, varying int16 b) { return @llvm.ssub.sat(a, b); }
+ISPC_STDLIB_CONSTEXPR varying int16 saturating_sub(varying int16 a, varying int16 b) { return __psubs_vi16(a, b); }
 
-ISPC_STDLIB_CONSTEXPR uniform int32 saturating_sub(uniform int32 a, uniform int32 b) { return @llvm.ssub.sat(a, b); }
+ISPC_STDLIB_CONSTEXPR uniform int32 saturating_sub(uniform int32 a, uniform int32 b) {
+    if (__have_saturating_arithmetic) {
+        return __psubs_ui32(a, b);
+    } else {
+        uniform unsigned int32 a_unsig = a, b_unsig = b;
+        uniform unsigned int32 result = a_unsig - b_unsig;
+        a_unsig = (a_unsig >> 31) + INT32_MAX;
+        if ((uniform int32)((a_unsig ^ b_unsig) & (a_unsig ^ result)) < 0)
+            result = a_unsig;
+        return result;
+    }
+}
 
-ISPC_STDLIB_CONSTEXPR varying int32 saturating_sub(varying int32 a, varying int32 b) { return @llvm.ssub.sat(a, b); }
+ISPC_STDLIB_CONSTEXPR varying int32 saturating_sub(varying int32 a, varying int32 b) {
+    if (__have_saturating_arithmetic) {
+        return __psubs_vi32(a, b);
+    } else {
+        varying unsigned int32 a_unsig = a, b_unsig = b;
+        varying unsigned int32 result = a_unsig - b_unsig;
+        a_unsig = (a_unsig >> 31) + INT32_MAX;
+        return ((varying int32)((a_unsig ^ b_unsig) & (a_unsig ^ result)) < 0) ? a_unsig : result;
+    }
+}
 
-ISPC_STDLIB_CONSTEXPR uniform int64 saturating_sub(uniform int64 a, uniform int64 b) { return @llvm.ssub.sat(a, b); }
+ISPC_STDLIB_CONSTEXPR uniform int64 saturating_sub(uniform int64 a, uniform int64 b) {
+    if (__have_saturating_arithmetic) {
+        return __psubs_ui64(a, b);
+    } else {
+        uniform unsigned int64 a_unsig = a, b_unsig = b;
+        uniform unsigned int64 result = a_unsig - b_unsig;
+        a_unsig = (a_unsig >> 63) + INT64_MAX;
+        if ((uniform int64)((a_unsig ^ b_unsig) & (a_unsig ^ result)) < 0)
+            result = a_unsig;
+        return result;
+    }
+}
 
 ISPC_STDLIB_CONSTEXPR varying int64 saturating_sub(varying int64 a, varying int64 b) {
-#ifdef ISPC_TARGET_SSE2
-    varying uint64 a_bits = (varying uint64)a;
-    varying uint64 b_bits = (varying uint64)b;
-    varying uint64 result = a_bits - b_bits;
-    varying uint64 limit = (a_bits >> 63) + INT64_MAX;
-    return (varying int64)((limit ^ b_bits) & (limit ^ result)) < 0 ? limit : result;
-#else
-    return @llvm.ssub.sat(a, b);
-#endif
+    if (__have_saturating_arithmetic) {
+        return __psubs_vi64(a, b);
+    } else {
+        varying unsigned int64 a_unsig = a, b_unsig = b;
+        varying unsigned int64 result = a_unsig - b_unsig;
+        a_unsig = (a_unsig >> 63) + INT64_MAX;
+        return ((varying int64)((a_unsig ^ b_unsig) & (a_unsig ^ result)) < 0) ? a_unsig : result;
+    }
 }
 
 ISPC_STDLIB_CONSTEXPR uniform unsigned int8 saturating_sub(uniform unsigned int8 a, uniform unsigned int8 b) {
-    return @llvm.usub.sat(a, b);
+    if (__have_saturating_arithmetic) {
+        return __psubus_ui8(a, b);
+    } else {
+        uniform unsigned int8 result = a - b;
+        result &= (-(uniform int8)(result <= a));
+        return result;
+    }
 }
 
 ISPC_STDLIB_CONSTEXPR varying unsigned int8 saturating_sub(varying unsigned int8 a, varying unsigned int8 b) {
-    return @llvm.usub.sat(a, b);
+    return __psubus_vi8(a, b);
 }
 
 ISPC_STDLIB_CONSTEXPR uniform unsigned int16 saturating_sub(uniform unsigned int16 a, uniform unsigned int16 b) {
-    return @llvm.usub.sat(a, b);
+    if (__have_saturating_arithmetic) {
+        return __psubus_ui16(a, b);
+    } else {
+        uniform unsigned int16 result = a - b;
+        result &= (-(uniform int16)(result <= a));
+        return result;
+    }
 }
 
 ISPC_STDLIB_CONSTEXPR varying unsigned int16 saturating_sub(varying unsigned int16 a, varying unsigned int16 b) {
-    return @llvm.usub.sat(a, b);
+    return __psubus_vi16(a, b);
 }
 
 ISPC_STDLIB_CONSTEXPR uniform unsigned int32 saturating_sub(uniform unsigned int32 a, uniform unsigned int32 b) {
-    return @llvm.usub.sat(a, b);
+    if (__have_saturating_arithmetic) {
+        return __psubus_ui32(a, b);
+    } else {
+        uniform unsigned int32 result = a - b;
+        result &= (-(uniform int32)(result <= a));
+        return result;
+    }
 }
 
 ISPC_STDLIB_CONSTEXPR varying unsigned int32 saturating_sub(varying unsigned int32 a, varying unsigned int32 b) {
-    return @llvm.usub.sat(a, b);
+    if (__have_saturating_arithmetic) {
+        return __psubus_vi32(a, b);
+    } else {
+        varying unsigned int32 result = a - b;
+        result &= (-(varying int32)(result <= a));
+        return result;
+    }
 }
 
 ISPC_STDLIB_CONSTEXPR uniform unsigned int64 saturating_sub(uniform unsigned int64 a, uniform unsigned int64 b) {
-    return @llvm.usub.sat(a, b);
+    if (__have_saturating_arithmetic) {
+        return __psubus_ui64(a, b);
+    } else {
+        uniform unsigned int64 result = a - b;
+        result &= (-(uniform int64)(result <= a));
+        return result;
+    }
 }
 
 ISPC_STDLIB_CONSTEXPR varying unsigned int64 saturating_sub(varying unsigned int64 a, varying unsigned int64 b) {
-    return @llvm.usub.sat(a, b);
+    if (__have_saturating_arithmetic) {
+        return __psubus_vi64(a, b);
+    } else {
+        varying unsigned int64 result = a - b;
+        result &= (-(varying int64)(result <= a));
+        return result;
+    }
 }
 
 ISPC_STDLIB_CONSTEXPR uniform int8 saturating_div(uniform int8 a, uniform int8 b) {
