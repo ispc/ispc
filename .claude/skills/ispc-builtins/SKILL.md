@@ -50,9 +50,17 @@ std::unordered_map<ISPCTarget, ISPCTarget> targetParentMap = {
 When compiling user code:
 
 1. Link the target-specific builtins (e.g., `avx512skx-x16`)
-2. Check for unresolved symbols
+2. Check for unresolved symbols: builtins that the most generic target defines
+   and the module only declares, called or not (`core.isph` declares them, and
+   the passes create calls to them after linking)
 3. If unresolved, link parent target's builtins (e.g., `generic-i1x16`)
 4. Repeat until all symbols are resolved or error
+
+The bitcode is loaded lazily, so each parent costs only the bodies it links.
+After linking, `llvm.compiler.used` keeps the persistent groups
+(`persistentGroups` in `src/builtins-decl.cpp`) that the code reaches.
+`tests/lit-tests/builtins-parent-link.ispc` and
+`persistent-builtins-live.ispc` check this.
 
 **Implication:** You only need to implement functions that differ from the parent.
 

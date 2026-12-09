@@ -1,5 +1,5 @@
 /*
-  Copyright (c) 2019-2024, Intel Corporation
+  Copyright (c) 2019-2026, Intel Corporation
 
   SPDX-License-Identifier: BSD-3-Clause
 */
@@ -126,7 +126,7 @@ bool BitcodeLib::fileExists() const {
     return llvm::sys::fs::exists(filePath);
 }
 
-llvm::Module *BitcodeLib::getLLVMModule() const {
+llvm::Module *BitcodeLib::getLLVMModule(bool lazy) const {
     switch (m_storage) {
     case BitcodeLibStorage::FileSystem: {
         llvm::SmallString<128> filePath(g->shareDirPath);
@@ -137,7 +137,8 @@ llvm::Module *BitcodeLib::getLLVMModule() const {
             exit(1);
         }
         llvm::Expected<std::unique_ptr<llvm::Module>> ModuleOrErr =
-            llvm::parseBitcodeFile(bufferOrErr->get()->getMemBufferRef(), *g->ctx);
+            lazy ? llvm::getOwningLazyBitcodeModule(std::move(bufferOrErr.get()), *g->ctx)
+                 : llvm::parseBitcodeFile(bufferOrErr->get()->getMemBufferRef(), *g->ctx);
         if (!ModuleOrErr) {
             Error(SourcePos(), "Error parsing bitcode from filename %s\n", m_filename.c_str());
             exit(1);
@@ -150,7 +151,9 @@ llvm::Module *BitcodeLib::getLLVMModule() const {
     case BitcodeLibStorage::Embedded: {
         llvm::StringRef sb = llvm::StringRef((const char *)m_lib, m_size);
         llvm::MemoryBufferRef bcBuf = llvm::MemoryBuffer::getMemBuffer(sb)->getMemBufferRef();
-        llvm::Expected<std::unique_ptr<llvm::Module>> ModuleOrErr = llvm::parseBitcodeFile(bcBuf, *g->ctx);
+        llvm::Expected<std::unique_ptr<llvm::Module>> ModuleOrErr =
+            lazy ? llvm::getOwningLazyBitcodeModule(llvm::MemoryBuffer::getMemBuffer(sb, "", false), *g->ctx)
+                 : llvm::parseBitcodeFile(bcBuf, *g->ctx);
         if (!ModuleOrErr) {
             Error(SourcePos(), "Error parsing stdlib bitcode: %s", toString(ModuleOrErr.takeError()).c_str());
             exit(1);

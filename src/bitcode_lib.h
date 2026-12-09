@@ -1,5 +1,5 @@
 /*
-  Copyright (c) 2019-2024, Intel Corporation
+  Copyright (c) 2019-2026, Intel Corporation
 
   SPDX-License-Identifier: BSD-3-Clause
 */
@@ -62,7 +62,9 @@ class BitcodeLib {
     ISPCTarget getISPCTarget() const;
     const std::string &getFilename() const;
     bool fileExists() const;
-    llvm::Module *getLLVMModule() const;
+    /** Load the bitcode as a new module. A lazy module reads a function body only when it's materialized, e.g. when
+        the linker links the function. */
+    llvm::Module *getLLVMModule(bool lazy = false) const;
 };
 
 } // namespace ispc

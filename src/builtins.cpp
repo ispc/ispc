@@ -156,13 +156,19 @@ void lAddBitcodeToModule(llvm::Module *bcModule, llvm::Module *module) {
         }
 
         for (llvm::Function &f : *bcModule) {
-            if (f.isDeclaration()) {
-                // Declarations with uses will be moved by Linker.
-                if (f.getNumUses() > 0) {
-                    continue;
-                }
-                // Declarations with 0 uses are moved by hands.
-                module->getOrInsertFunction(f.getName(), f.getFunctionType(), f.getAttributes());
+            // Declarations with uses will be moved by Linker. Declarations with 0 uses are moved by hands. In a lazy
+            // module, only the uses in the materialized bodies are known, and use_empty() asserts.
+            if (!f.isDeclaration() || !f.materialized_use_empty() || module->getFunction(f.getName()) != nullptr) {
+                continue;
+            }
+            // Copy the whole prototype. Not getOrInsertFunction(), which drops the attributes of every name reserved
+            // for intrinsics, so an intrinsic that LLVM doesn't know, e.g. llvm.genx.barrier, would lose convergent.
+            // An intrinsic that LLVM knows gets its attributes on creation.
+            llvm::Function *decl =
+                llvm::Function::Create(f.getFunctionType(), f.getLinkage(), f.getAddressSpace(), f.getName(), module);
+            decl->setCallingConv(f.getCallingConv());
+            if (decl->getIntrinsicID() == llvm::Intrinsic::not_intrinsic) {
+                decl->setAttributes(f.getAttributes());
             }
         }
 
@@ -620,11 +626,13 @@ ISPCTarget GetParentTarget(ISPCTarget target) {
     return ISPCTarget::none;
 }
 
-// Check if the module has used but unresolved symbols from the given set of symbols.
+// Check if the module declares a symbol from the given set of symbols without defining it. The use count doesn't
+// matter: the passes create calls to the builtins that core.isph declares after linking, e.g. to __masked_store_i32
+// for __pseudo_masked_store_i32, so a declared builtin must be defined even if nothing calls it yet.
 bool lHasUnresolvedSymbols(llvm::Module *module, const llvm::StringSet<> &symbols, std::string &unresolvedSymbol) {
     for (llvm::Function &F : module->functions()) {
         auto name = F.getName().str();
-        if (F.isDeclaration() && !F.use_empty() && symbols.count(name)) {
+        if (F.isDeclaration() && symbols.count(name)) {
             unresolvedSymbol = name;
             return true;
         }
@@ -632,11 +640,20 @@ bool lHasUnresolvedSymbols(llvm::Module *module, const llvm::StringSet<> &symbol
     return false;
 }
 
-void lFillTargetBuiltins(llvm::Module *bcModule, llvm::StringSet<> &targetBuiltins) {
+// Collect the functions whose definitions the bitcode brings into the module, which become internal after linking.
+// A function that the bitcode only declares (e.g. cosf or ISPCSync), or that the module already defines with external
+// linkage (e.g. an exported function with the name of a helper of the bitcode), belongs to the user or to a library
+// and keeps its linkage. A local definition of the module doesn't own the name: the linker renames it and links the
+// definition of the bitcode under the name.
+void lCollectLinkedDefinitions(llvm::Module *bcModule, llvm::Module *module, llvm::StringSet<> &linkedFunctions) {
     for (llvm::Function &F : bcModule->functions()) {
         auto name = F.getName();
-        if (!lStartsWithLLVM(name)) {
-            targetBuiltins.insert(name);
+        if (lStartsWithLLVM(name) || F.isDeclaration()) {
+            continue;
+        }
+        llvm::Function *defined = module->getFunction(name);
+        if (defined == nullptr || defined->isDeclaration() || defined->hasLocalLinkage()) {
+            linkedFunctions.insert(name);
         }
     }
 }
@@ -648,7 +665,9 @@ llvm::Module *lGetTargetBCModule(ISPCTarget target, ISPCTarget *loadedTarget = n
         Error(SourcePos(), "Failed to get target bitcode library for target %s.", ISPCTargetToString(target).c_str());
         return nullptr;
     }
-    return lib->getLLVMModule();
+    // The target bitcode is loaded lazily, so linking reads only the bodies of the builtins that the module needs,
+    // and linking the parent targets is cheap.
+    return lib->getLLVMModule(true);
 }
 
 void lCollectAllDefinedFunctions(ISPCTarget target, llvm::StringSet<> &definedFunctions) {
@@ -658,10 +677,12 @@ void lCollectAllDefinedFunctions(ISPCTarget target, llvm::StringSet<> &definedFu
     for (ISPCTarget t = target; t != ISPCTarget::none; t = GetParentTarget(t)) {
         rootTarget = t;
     }
-    llvm::Module *m = lGetTargetBCModule(rootTarget);
+    // Only the names are needed: free the module, and with it the bitcode buffer of the lazy reader.
+    std::unique_ptr<llvm::Module> m(lGetTargetBCModule(rootTarget));
     for (llvm::Function &F : m->functions()) {
         auto name = F.getName();
-        if (!lStartsWithLLVM(name) && !F.isDeclaration()) {
+        // A local definition can't resolve a declaration of the module, e.g. extern "C" convertmask_i1_i8_16().
+        if (!lStartsWithLLVM(name) && !F.isDeclaration() && !F.hasLocalLinkage()) {
             definedFunctions.insert(name);
         }
     }
@@ -672,12 +693,24 @@ void lCollectAllDefinedFunctions(ISPCTarget target, llvm::StringSet<> &definedFu
 // and the same builtins are not loaded again.
 void lLinkBuitinsForTarget(llvm::Module *m, ISPCTarget &target, llvm::StringSet<> &functions) {
     llvm::Module *bc = lGetTargetBCModule(target, &target);
-    lFillTargetBuiltins(bc, functions);
+    lCollectLinkedDefinitions(bc, m, functions);
 
     bc->setDataLayout(g->target->getDataLayout()->getStringRepresentation());
     bc->setTargetTriple(m->getTargetTriple());
 
     lAddBitcodeToModule(bc, m);
+}
+
+/** Return the first target up the hierarchy whose builtins are not those of the target. The alias targets
+    (avx1-i32x4, sse41-*) use the sse4 bitcode, and linking the same bitcode again adds nothing. */
+static ISPCTarget lGetParentWithOtherBuiltins(ISPCTarget target) {
+    const BitcodeLib *lib = g->target_registry->getISPCTargetLib(target, g->target_os, g->target->getArch());
+    ISPCTarget parent = GetParentTarget(target);
+    while (parent != ISPCTarget::none &&
+           g->target_registry->getISPCTargetLib(parent, g->target_os, g->target->getArch()) == lib) {
+        parent = GetParentTarget(parent);
+    }
+    return parent;
 }
 
 void lLinkTargetBuiltins(llvm::Module *module, int &debug_num) {
@@ -705,7 +738,7 @@ void lLinkTargetBuiltins(llvm::Module *module, int &debug_num) {
     // (more generic) target's bitcode if needed.
     std::string unresolvedSymbol;
     while (lHasUnresolvedSymbols(module, symbolsToResolve, unresolvedSymbol)) {
-        target = GetParentTarget(target);
+        target = lGetParentWithOtherBuiltins(target);
         if (target == ISPCTarget::none) {
             Error(SourcePos(), "Unresolved symbol %s in target bitcode.", unresolvedSymbol.c_str());
             break;
@@ -749,8 +782,8 @@ void lLinkStdlib(llvm::Module *module) {
                 }
             }
         }
-        stdlibFunctions.insert(F.getName());
     }
+    lCollectLinkedDefinitions(stdlibBCModule, module, stdlibFunctions);
 
     stdlibBCModule->setDataLayout(g->target->getDataLayout()->getStringRepresentation());
     stdlibBCModule->setTargetTriple(module->getTargetTriple());
