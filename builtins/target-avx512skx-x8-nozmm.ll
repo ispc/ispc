@@ -5,8 +5,6 @@
 define(`WIDTH',`8')
 define(`ISA',`AVX512SKX')
 define(`MASK',`i1')
-define(`HAVE_GATHER',`1')
-define(`HAVE_SCATTER',`1')
 
 include(`target-avx512-utils.ll')
 
@@ -644,21 +642,21 @@ declare void @__masked_store_blend_i64(<8 x i64>* nocapture, <8 x i64>, <WIDTH x
 ;; base+offsets and factored forms of the emulated gathers itself.
 
 ;; gather - i8
-gen_gather_general(i8)
-gen_gather_generic(i8)
+define_scalarized_gathers(i8)
+define_scalarized_gathers(i8, generic)
 
 ;; gather - i16
-gen_gather_general(i16)
-gen_gather_generic(i16)
+define_scalarized_gathers(i16)
+define_scalarized_gathers(i16, generic)
 
 ;; gather - half
-gen_gather_general(half)
-gen_gather_generic(half)
+define_scalarized_gathers(half)
+define_scalarized_gathers(half, generic)
 
-gen_gather_generic(i32)
-gen_gather_generic(float)
-gen_gather_generic(i64)
-gen_gather_generic(double)
+define_scalarized_gathers(i32, generic)
+define_scalarized_gathers(float, generic)
+define_scalarized_gathers(i64, generic)
+define_scalarized_gathers(double, generic)
 
 ;; gather - i32
 declare <8 x i32> @llvm.x86.avx512.mask.gather3siv8.si(<8 x i32>, i8*, <8 x i32>, <8 x i1>, i32)
@@ -827,20 +825,30 @@ define void @__scatter_base_offsets64_$1(i8* %ptr, i32 %scale, <WIDTH x i64> %of
 
 ;; scatter - i8
 scatterbo32_64(i8)
-gen_scatter(i8)
+define_scalarized_factored_scatters(i8)
+define_scalarized_scatters(i8, generic)
+define_scalarized_scatters(i8)
 
 ;; scatter - i16
 scatterbo32_64(i16)
-gen_scatter(i16)
+define_scalarized_factored_scatters(i16)
+define_scalarized_scatters(i16, generic)
+define_scalarized_scatters(i16)
 
 ;; scatter - half
 scatterbo32_64(half)
-gen_scatter(half)
+define_scalarized_factored_scatters(half)
+define_scalarized_scatters(half, generic)
+define_scalarized_scatters(half)
 
-gen_scatter_factored(i32)
-gen_scatter_factored(float)
-gen_scatter_factored(i64)
-gen_scatter_factored(double)
+define_scalarized_factored_scatters(i32)
+define_scalarized_scatters(i32, generic)
+define_scalarized_factored_scatters(float)
+define_scalarized_scatters(float, generic)
+define_scalarized_factored_scatters(i64)
+define_scalarized_scatters(i64, generic)
+define_scalarized_factored_scatters(double)
+define_scalarized_scatters(double, generic)
 
 ;; scatter - i32
 declare void @llvm.x86.avx512.mask.scattersiv8.si(i8*, <8 x i1>, <8 x i32>, <8 x i32>, i32)

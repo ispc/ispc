@@ -270,8 +270,8 @@ static bool lIsPerLaneStore(const MemoryOp *op, llvm::CallInst *call) {
     changes only which lanes access memory:
 
         targets                  factored       base+offsets gathers
-        x86, NEON, WebAssembly   util.m4        generic.ispc; util.m4 (gen_gather)
-                                                on x86 with gathers
+        x86, NEON, WebAssembly   util.m4        generic.ispc; util.m4 on x86
+                                                with gathers
         Xe                       util-xe.m4     the gathers of the target
         generic, RISC-V, VSX     generic.ispc   generic.ispc
 

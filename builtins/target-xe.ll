@@ -5,8 +5,6 @@
 target datalayout = "e-p:32:32-i64:64-n8:16:32";
 
 define(`MASK',`i1')
-define(`HAVE_GATHER',`1')
-define(`HAVE_SCATTER',`1')
 include(`util-xe.m4')
 
 define(`CONCAT',`$1$2')
@@ -1231,13 +1229,13 @@ xe_gather(double)
 
 ; The generic gathers that --opt=disable-gathers uses. The compiler lowers the
 ; factored gathers of that mode itself.
-gen_gather_generic(i8)
-gen_gather_generic(i16)
-gen_gather_generic(half)
-gen_gather_generic(i32)
-gen_gather_generic(float)
-gen_gather_generic(i64)
-gen_gather_generic(double)
+define_scalarized_gathers(i8, generic)
+define_scalarized_gathers(i16, generic)
+define_scalarized_gathers(half, generic)
+define_scalarized_gathers(i32, generic)
+define_scalarized_gathers(float, generic)
+define_scalarized_gathers(i64, generic)
+define_scalarized_gathers(double, generic)
 
 define(`xe_scatter', `
 ifelse(WIDTH, 32,`
@@ -1327,13 +1325,20 @@ xe_scatter(i64)
 xe_scatter(double)
 
 ; We need factored generic implementations when --opt=disable-scatters is used
-gen_scatter_factored(i8)
-gen_scatter_factored(i16)
-gen_scatter_factored(half)
-gen_scatter_factored(i32)
-gen_scatter_factored(float)
-gen_scatter_factored(i64)
-gen_scatter_factored(double)
+define_scalarized_factored_scatters(i8)
+define_scalarized_scatters(i8, generic)
+define_scalarized_factored_scatters(i16)
+define_scalarized_scatters(i16, generic)
+define_scalarized_factored_scatters(half)
+define_scalarized_scatters(half, generic)
+define_scalarized_factored_scatters(i32)
+define_scalarized_scatters(i32, generic)
+define_scalarized_factored_scatters(float)
+define_scalarized_scatters(float, generic)
+define_scalarized_factored_scatters(i64)
+define_scalarized_scatters(i64, generic)
+define_scalarized_factored_scatters(double)
+define_scalarized_scatters(double, generic)
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;; int8/int16 builtins

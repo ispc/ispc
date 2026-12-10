@@ -4,7 +4,6 @@
 
 define(`WIDTH',`16')
 define(`MASK',`i16')
-define(`HAVE_GATHER',`1')
 define(`ISA',`AVX2')
 
 include(`util.m4')
@@ -682,20 +681,20 @@ define void @__masked_store_blend_i64(<WIDTH x i64>* nocapture, <WIDTH x i64>,
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;; gather/scatter
 
-gen_gather_general(i8)
-gen_gather_generic(i8)
-gen_gather_general(i16)
-gen_gather_generic(i16)
-gen_gather_general(half)
-gen_gather_generic(half)
-gen_gather_general(i32)
-gen_gather_generic(i32)
-gen_gather_general(float)
-gen_gather_generic(float)
-gen_gather_general(i64)
-gen_gather_generic(i64)
-gen_gather_general(double)
-gen_gather_generic(double)
+define_scalarized_gathers(i8)
+define_scalarized_gathers(i8, generic)
+define_scalarized_gathers(i16)
+define_scalarized_gathers(i16, generic)
+define_scalarized_gathers(half)
+define_scalarized_gathers(half, generic)
+define_scalarized_gathers(i32)
+define_scalarized_gathers(i32, generic)
+define_scalarized_gathers(float)
+define_scalarized_gathers(float, generic)
+define_scalarized_gathers(i64)
+define_scalarized_gathers(i64, generic)
+define_scalarized_gathers(double)
+define_scalarized_gathers(double, generic)
 
 define(`scatterbo32_64', `
 define void @__scatter_base_offsets32_$1(i8* %ptr, i32 %scale, <WIDTH x i32> %offsets,
@@ -713,13 +712,20 @@ define void @__scatter_base_offsets64_$1(i8* %ptr, i32 %scale, <WIDTH x i64> %of
 }
 ')
 
-gen_scatter(i8)
-gen_scatter(i16)
-gen_scatter(half)
-gen_scatter(i32)
-gen_scatter(float)
-gen_scatter(i64)
-gen_scatter(double)
+define_scalarized_factored_scatters(i8)
+define_scalarized_scatters(i8)
+define_scalarized_factored_scatters(i16)
+define_scalarized_scatters(i16)
+define_scalarized_factored_scatters(half)
+define_scalarized_scatters(half)
+define_scalarized_factored_scatters(i32)
+define_scalarized_scatters(i32)
+define_scalarized_factored_scatters(float)
+define_scalarized_scatters(float)
+define_scalarized_factored_scatters(i64)
+define_scalarized_scatters(i64)
+define_scalarized_factored_scatters(double)
+define_scalarized_scatters(double)
 
 scatterbo32_64(i8)
 scatterbo32_64(i16)

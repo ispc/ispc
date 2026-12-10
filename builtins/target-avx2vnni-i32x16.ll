@@ -1,8 +1,7 @@
-;;  Copyright (c) 2024-2025, Intel Corporation
+;;  Copyright (c) 2024-2026, Intel Corporation
 ;;
 ;;  SPDX-License-Identifier: BSD-3-Clause
 
-define(`HAVE_GATHER', `1')
 define(`WIDTH',`16')
 define(`MASK',`i32')
 define(`ISA',`AVX2')

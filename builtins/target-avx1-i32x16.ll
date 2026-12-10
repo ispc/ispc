@@ -613,13 +613,20 @@ define void @__masked_store_blend_i64(<16 x i64>* nocapture %ptr, <16 x i64> %ne
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;; scatter
 
-gen_scatter(i8)
-gen_scatter(i16)
-gen_scatter(half)
-gen_scatter(i32)
-gen_scatter(float)
-gen_scatter(i64)
-gen_scatter(double)
+define_scalarized_factored_scatters(i8)
+define_scalarized_scatters(i8)
+define_scalarized_factored_scatters(i16)
+define_scalarized_scatters(i16)
+define_scalarized_factored_scatters(half)
+define_scalarized_scatters(half)
+define_scalarized_factored_scatters(i32)
+define_scalarized_scatters(i32)
+define_scalarized_factored_scatters(float)
+define_scalarized_scatters(float)
+define_scalarized_factored_scatters(i64)
+define_scalarized_scatters(i64)
+define_scalarized_factored_scatters(double)
+define_scalarized_scatters(double)
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;; double precision sqrt
@@ -692,13 +699,13 @@ define <16 x i32> @__max_varying_uint32(<16 x i32>, <16 x i32>) nounwind readonl
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;; gather
 
-gen_gather_general(i8)
-gen_gather_general(i16)
-gen_gather_general(half)
-gen_gather_general(i32)
-gen_gather_general(float)
-gen_gather_general(i64)
-gen_gather_general(double)
+define_scalarized_gathers(i8)
+define_scalarized_gathers(i16)
+define_scalarized_gathers(half)
+define_scalarized_gathers(i32)
+define_scalarized_gathers(float)
+define_scalarized_gathers(i64)
+define_scalarized_gathers(double)
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;; dot product

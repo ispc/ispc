@@ -2,7 +2,6 @@
 ;;
 ;;  SPDX-License-Identifier: BSD-3-Clause
 
-define(`HAVE_GATHER', `1')
 define(`ISA',`AVX2')
 define(`WIDTH',`4')
 define(`MASK',`i64')
@@ -79,16 +78,16 @@ declare void @llvm.trap() noreturn nounwind
 ;; The general gathers of the element types without a gather instruction, and
 ;; the generic gathers that --opt=disable-gathers uses. The compiler lowers the
 ;; base+offsets and factored forms of the emulated gathers itself.
-gen_gather_general(i8)
-gen_gather_generic(i8)
-gen_gather_general(i16)
-gen_gather_generic(i16)
-gen_gather_general(half)
-gen_gather_generic(half)
-gen_gather_generic(i32)
-gen_gather_generic(float)
-gen_gather_generic(i64)
-gen_gather_generic(double)
+define_scalarized_gathers(i8)
+define_scalarized_gathers(i8, generic)
+define_scalarized_gathers(i16)
+define_scalarized_gathers(i16, generic)
+define_scalarized_gathers(half)
+define_scalarized_gathers(half, generic)
+define_scalarized_gathers(i32, generic)
+define_scalarized_gathers(float, generic)
+define_scalarized_gathers(i64, generic)
+define_scalarized_gathers(double, generic)
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;; int32 gathers

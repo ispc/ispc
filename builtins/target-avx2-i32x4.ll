@@ -5,7 +5,6 @@
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;; Same target as target-avx2-i32x4 but without native VNNI
 
-define(`HAVE_GATHER', `1')
 ; Define common 4-wide stuff
 define(`WIDTH',`4')
 define(`MASK',`i32')
@@ -146,16 +145,16 @@ declare void @llvm.trap() noreturn nounwind
 ;; The general gathers of the element types without a gather instruction, and
 ;; the generic gathers that --opt=disable-gathers uses. The compiler lowers the
 ;; base+offsets and factored forms of the emulated gathers itself.
-gen_gather_general(i8)
-gen_gather_generic(i8)
-gen_gather_general(i16)
-gen_gather_generic(i16)
-gen_gather_general(half)
-gen_gather_generic(half)
-gen_gather_generic(i32)
-gen_gather_generic(float)
-gen_gather_generic(i64)
-gen_gather_generic(double)
+define_scalarized_gathers(i8)
+define_scalarized_gathers(i8, generic)
+define_scalarized_gathers(i16)
+define_scalarized_gathers(i16, generic)
+define_scalarized_gathers(half)
+define_scalarized_gathers(half, generic)
+define_scalarized_gathers(i32, generic)
+define_scalarized_gathers(float, generic)
+define_scalarized_gathers(i64, generic)
+define_scalarized_gathers(double, generic)
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;; int32 gathers
@@ -355,13 +354,20 @@ define <4 x double> @__gather64_double(<4 x i64> %ptrs,
   ret <4 x double> %v
 }
 
-gen_scatter(i8)
-gen_scatter(i16)
-gen_scatter(half)
-gen_scatter(i32)
-gen_scatter(float)
-gen_scatter(i64)
-gen_scatter(double)
+define_scalarized_factored_scatters(i8)
+define_scalarized_scatters(i8)
+define_scalarized_factored_scatters(i16)
+define_scalarized_scatters(i16)
+define_scalarized_factored_scatters(half)
+define_scalarized_scatters(half)
+define_scalarized_factored_scatters(i32)
+define_scalarized_scatters(i32)
+define_scalarized_factored_scatters(float)
+define_scalarized_scatters(float)
+define_scalarized_factored_scatters(i64)
+define_scalarized_scatters(i64)
+define_scalarized_factored_scatters(double)
+define_scalarized_scatters(double)
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;; int8/int16 builtins
