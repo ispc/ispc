@@ -7269,11 +7269,19 @@ pl_done:
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;; gather
 ;;
-;; $1: scalar type for which to generate functions to do gathers
+;; define_scalarized_gathers defines the gathers of the general form, which
+;; take a vector of addresses (as i32 or i64), as a loop over the lanes that
+;; are on: each loads its element, and the lanes that are off load nothing.
+;;
+;; $1: the element type
+;; $2: empty for the gathers of the target, __gather32_$1 and __gather64_$1;
+;;     generic for __gather32_generic_$1 and __gather64_generic_$1, which the
+;;     compiler calls instead on a target with gathers under
+;;     --opt=disable-gathers
 
-define(`gen_gather_general', `
-; fully general 32-bit gather, takes array of pointers encoded as vector of i32s
-define <WIDTH x $1> @__gather32_$1(<WIDTH x i32> %ptrs,
+define(`define_scalarized_gathers', `
+; 32-bit gather, takes array of pointers encoded as vector of i32s
+define <WIDTH x $1> @__gather32_`'ifelse(`$2', `', `', `$2_')$1(<WIDTH x i32> %ptrs,
                                    <WIDTH x MASK> %vecmask) nounwind readonly alwaysinline {
   %ret_ptr = alloca <WIDTH x $1>
   per_lane(WIDTH, <WIDTH x MASK> %vecmask, `
@@ -7288,43 +7296,8 @@ define <WIDTH x $1> @__gather32_$1(<WIDTH x i32> %ptrs,
   ret <WIDTH x $1> %ret
 }
 
-; fully general 64-bit gather, takes array of pointers encoded as vector of i64s
-define <WIDTH x $1> @__gather64_$1(<WIDTH x i64> %ptrs,
-                                   <WIDTH x MASK> %vecmask) nounwind readonly alwaysinline {
-  %ret_ptr = alloca <WIDTH x $1>
-  per_lane(WIDTH, <WIDTH x MASK> %vecmask, `
-  %iptr_LANE_ID = extractelement <WIDTH x i64> %ptrs, i32 LANE
-  %ptr_LANE_ID = inttoptr i64 %iptr_LANE_ID to $1 *
-  %val_LANE_ID = load PTR_OP_ARGS(`$1 ')  %ptr_LANE_ID
-  %store_ptr_LANE_ID = getelementptr PTR_OP_ARGS(`<WIDTH x $1>') %ret_ptr, i32 0, i32 LANE
-  store $1 %val_LANE_ID, $1 * %store_ptr_LANE_ID
- ')
-
-  %ret = load PTR_OP_ARGS(`<WIDTH x $1> ')  %ret_ptr
-  ret <WIDTH x $1> %ret
-}
-')
-
-; For the targets which have gathers but --disable-gather is requested
-define(`gen_gather_generic', `
-; fully general 32-bit gather, takes array of pointers encoded as vector of i32s
-define <WIDTH x $1> @__gather32_generic_$1(<WIDTH x i32> %ptrs,
-                                   <WIDTH x MASK> %vecmask) nounwind readonly alwaysinline {
-  %ret_ptr = alloca <WIDTH x $1>
-  per_lane(WIDTH, <WIDTH x MASK> %vecmask, `
-  %iptr_LANE_ID = extractelement <WIDTH x i32> %ptrs, i32 LANE
-  %ptr_LANE_ID = inttoptr i32 %iptr_LANE_ID to $1 *
-  %val_LANE_ID = load PTR_OP_ARGS(`$1 ')  %ptr_LANE_ID
-  %store_ptr_LANE_ID = getelementptr PTR_OP_ARGS(`<WIDTH x $1>') %ret_ptr, i32 0, i32 LANE
-  store $1 %val_LANE_ID, $1 * %store_ptr_LANE_ID
- ')
-
-  %ret = load PTR_OP_ARGS(`<WIDTH x $1> ')  %ret_ptr
-  ret <WIDTH x $1> %ret
-}
-
-; fully general 64-bit gather, takes array of pointers encoded as vector of i64s
-define <WIDTH x $1> @__gather64_generic_$1(<WIDTH x i64> %ptrs,
+; 64-bit gather, takes array of pointers encoded as vector of i64s
+define <WIDTH x $1> @__gather64_`'ifelse(`$2', `', `', `$2_')$1(<WIDTH x i64> %ptrs,
                                    <WIDTH x MASK> %vecmask) nounwind readonly alwaysinline {
   %ret_ptr = alloca <WIDTH x $1>
   per_lane(WIDTH, <WIDTH x MASK> %vecmask, `
@@ -7347,15 +7320,21 @@ define <WIDTH x $1> @__gather64_generic_$1(<WIDTH x i64> %ptrs,
 ; emulated here.
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
-;; gen_scatter
-;; Emit a function declaration for a scalarized scatter.
+;; scatter
 ;;
-;; $1: scalar type for which we want to generate code to scatter
+;; define_scalarized_scatters defines the scatters of the general form, which
+;; take a vector of addresses (as i32 or i64), as a loop over the lanes that
+;; are on: each stores its element.
+;;
+;; $1: the element type
+;; $2: empty for the scatters of the target, __scatter32_$1 and
+;;     __scatter64_$1; generic for __scatter32_generic_$1 and
+;;     __scatter64_generic_$1, which the compiler calls instead on a target
+;;     with scatters under --opt=disable-scatters
 
-; For the targets which have scatters but --disable-scatters is requested
-define(`gen_scatter_generic', `
-; fully general 32-bit scatter, takes array of pointers encoded as vector of i32s
-define void @__scatter32_generic_$1(<WIDTH x i32> %ptrs, <WIDTH x $1> %values,
+define(`define_scalarized_scatters', `
+; 32-bit scatter, takes array of pointers encoded as vector of i32s
+define void @__scatter32_`'ifelse(`$2', `', `', `$2_')$1(<WIDTH x i32> %ptrs, <WIDTH x $1> %values,
                             <WIDTH x MASK> %mask) nounwind alwaysinline {
   per_lane(WIDTH, <WIDTH x MASK> %mask, `
   %iptr_LANE_ID = extractelement <WIDTH x i32> %ptrs, i32 LANE
@@ -7366,8 +7345,8 @@ define void @__scatter32_generic_$1(<WIDTH x i32> %ptrs, <WIDTH x $1> %values,
   ret void
 }
 
-; fully general 64-bit scatter, takes array of pointers encoded as vector of i64s
-define void @__scatter64_generic_$1(<WIDTH x i64> %ptrs, <WIDTH x $1> %values,
+; 64-bit scatter, takes array of pointers encoded as vector of i64s
+define void @__scatter64_`'ifelse(`$2', `', `', `$2_')$1(<WIDTH x i64> %ptrs, <WIDTH x $1> %values,
                             <WIDTH x MASK> %mask) nounwind alwaysinline {
   per_lane(WIDTH, <WIDTH x MASK> %mask, `
   %iptr_LANE_ID = extractelement <WIDTH x i64> %ptrs, i32 LANE
@@ -7377,11 +7356,17 @@ define void @__scatter64_generic_$1(<WIDTH x i64> %ptrs, <WIDTH x $1> %values,
  ')
   ret void
 }
+')
 
-'
-)
+;; define_scalarized_factored_scatters defines the scatters of the factored
+;; form, __scatter_factored_base_offsets32_$1 and
+;; __scatter_factored_base_offsets64_$1, as a loop over the lanes that are on,
+;; and __scatter_elt32_$1 and __scatter_elt64_$1, which store the element of
+;; one lane.
+;;
+;; $1: the element type
 
-define(`gen_scatter_factored', `
+define(`define_scalarized_factored_scatters', `
 ;; Define the function that descripes the work to do to scatter a single
 ;; value
 define void @__scatter_elt32_$1(i8 * %ptr, <WIDTH x i32> %offsets, i32 %offset_scale,
@@ -7443,43 +7428,7 @@ define void @__scatter_factored_base_offsets64_$1(i8* %base, <WIDTH x i64> %offs
                                     <WIDTH x i64> %offset_delta, <WIDTH x $1> %values, i32 LANE)')
   ret void
 }
-
-ifelse(HAVE_SCATTER, `1',
-`
-  gen_scatter_generic($1)
 ')
-
-'
-)
-
-define(`gen_scatter', `
-gen_scatter_factored($1)
-; fully general 32-bit scatter, takes array of pointers encoded as vector of i32s
-define void @__scatter32_$1(<WIDTH x i32> %ptrs, <WIDTH x $1> %values,
-                            <WIDTH x MASK> %mask) nounwind alwaysinline {
-  per_lane(WIDTH, <WIDTH x MASK> %mask, `
-  %iptr_LANE_ID = extractelement <WIDTH x i32> %ptrs, i32 LANE
-  %ptr_LANE_ID = inttoptr i32 %iptr_LANE_ID to $1 *
-  %val_LANE_ID = extractelement <WIDTH x $1> %values, i32 LANE
-  store $1 %val_LANE_ID, $1 * %ptr_LANE_ID
- ')
-  ret void
-}
-
-; fully general 64-bit scatter, takes array of pointers encoded as vector of i64s
-define void @__scatter64_$1(<WIDTH x i64> %ptrs, <WIDTH x $1> %values,
-                            <WIDTH x MASK> %mask) nounwind alwaysinline {
-  per_lane(WIDTH, <WIDTH x MASK> %mask, `
-  %iptr_LANE_ID = extractelement <WIDTH x i64> %ptrs, i32 LANE
-  %ptr_LANE_ID = inttoptr i64 %iptr_LANE_ID to $1 *
-  %val_LANE_ID = extractelement <WIDTH x $1> %values, i32 LANE
-  store $1 %val_LANE_ID, $1 * %ptr_LANE_ID
- ')
-  ret void
-}
-
-'
-)
 
 define(`rdrand_definition', `
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;

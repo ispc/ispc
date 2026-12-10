@@ -156,13 +156,13 @@ declare void @__masked_store_blend_i64(<WIDTH x i64>* nocapture %ptr,
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;; gather
 
-gen_gather_general(i8)
-gen_gather_general(i16)
-gen_gather_general(i32)
-gen_gather_general(half)
-gen_gather_general(float)
-gen_gather_general(i64)
-gen_gather_general(double)
+define_scalarized_gathers(i8)
+define_scalarized_gathers(i16)
+define_scalarized_gathers(i32)
+define_scalarized_gathers(half)
+define_scalarized_gathers(float)
+define_scalarized_gathers(i64)
+define_scalarized_gathers(double)
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;; assert
