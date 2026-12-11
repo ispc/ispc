@@ -523,6 +523,38 @@ define <16 x float> @__rcp_unclamped_varying_float(<16 x float> %v) nounwind rea
   ret <16 x float> %ret
 }
 
+declare i16 @llvm.ctpop.i16(i16) nounwind readnone
+declare i64 @llvm.ctpop.i64(i64) nounwind readnone
+declare <16 x i64> @llvm.ctpop.v16i64(<16 x i64>) nounwind readnone
+declare i1 @llvm.is.constant.v16i16(<16 x i16>) nounwind readnone
+
+define(`popcnt_int64_lane', `
+  %pe$1 = extractelement <WIDTH x i64> %v, i32 $1
+  %pc$1 = call i64 @llvm.ctpop.i64(i64 %pe$1)
+  %pt$1 = trunc i64 %pc$1 to i32
+  %pm$1 = extractelement <WIDTH x i1> %m1, i32 $1
+  %ps$1 = select i1 %pm$1, i32 %pt$1, i32 0
+  %pi$1 = insertelement <WIDTH x i32> $2, i32 %ps$1, i32 $1')
+
+;; Use scalar popcount if the compiler knows that at most eight lanes are active.
+;; Otherwise, use LLVM's vector popcount.
+define <WIDTH x i32> @__popcnt_int64_varying(<WIDTH x i64> %v, <WIDTH x MASK> %mask) nounwind readnone alwaysinline {
+  %m1 = trunc <WIDTH x MASK> %mask to <WIDTH x i1>
+  %bits = bitcast <WIDTH x i1> %m1 to i16
+  %nact = call i16 @llvm.ctpop.i16(i16 %bits)
+  %few = icmp ule i16 %nact, 8
+  %isc = call i1 @llvm.is.constant.v16i16(<16 x i16> %mask)
+  %use_scalar = and i1 %isc, %few
+  %vc = call <WIDTH x i64> @llvm.ctpop.v16i64(<WIDTH x i64> %v)
+  %vt = trunc <WIDTH x i64> %vc to <WIDTH x i32>
+  %vec = select <WIDTH x i1> %m1, <WIDTH x i32> %vt, <WIDTH x i32> zeroinitializer
+  popcnt_int64_lane(0, zeroinitializer)
+  forloop(lane, 1, 15, `popcnt_int64_lane(lane, %pi`'eval(lane-1))
+')
+  %res = select i1 %use_scalar, <WIDTH x i32> %pi15, <WIDTH x i32> %vec
+  ret <WIDTH x i32> %res
+}
+
 ;; bit ops
 
 ctlztz()
@@ -762,6 +794,48 @@ saturation_arithmetic_novec()
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;; dot product
+
+;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
+;; popcnt
+
+declare i32 @llvm.ctpop.i32(i32) nounwind readnone
+declare <64 x i8> @llvm.ctpop.v64i8(<64 x i8>) nounwind readnone
+declare <WIDTH x i32> @llvm.ctpop.TYPE_SUFFIX(i32)(<WIDTH x i32>) nounwind readnone
+
+;; Use scalar popcount for a partial mask known at compile time. Otherwise,
+;; count the bits in each byte and sum four byte counts per i32.
+define <WIDTH x i32> @__popcnt_int32_varying(<WIDTH x i32> %0, <WIDTH x MASK> %mask) nounwind readnone alwaysinline {
+  %is_const = call i1 @llvm.is.constant.v16i16(<WIDTH x MASK> %mask)
+  %mask_as_i1 = trunc <WIDTH x MASK> %mask to <WIDTH x i1>
+  %mask_bits = bitcast <WIDTH x i1> %mask_as_i1 to i16
+  %not_all_on = icmp ne i16 %mask_bits, -1
+  %use_scalar = and i1 %is_const, %not_all_on
+  br i1 %use_scalar, label %scalar, label %vector
+
+scalar:
+  %e0 = extractelement <16 x i32> %0, i32 0
+  %c0 = call i32 @llvm.ctpop.i32(i32 %e0)
+  %r0 = insertelement <16 x i32> poison, i32 %c0, i32 0
+  forloop(lane, 1, 15, `
+  %e`'lane = extractelement <16 x i32> %0, i32 lane
+  %c`'lane = call i32 @llvm.ctpop.i32(i32 %e`'lane)
+  %r`'lane = insertelement <16 x i32> %r`'eval(lane-1), i32 %c`'lane, i32 lane
+')
+  %smasked = select <WIDTH x i1> %mask_as_i1, <WIDTH x i32> %r15, <WIDTH x i32> zeroinitializer
+  ret <WIDTH x i32> %smasked
+
+vector:
+  %bytes = bitcast <WIDTH x i32> %0 to <64 x i8>
+  %bcnt = call <64 x i8> @llvm.ctpop.v64i8(<64 x i8> %bytes)
+  %cnt = bitcast <64 x i8> %bcnt to <WIDTH x i32>
+  %sh8 = lshr <WIDTH x i32> %cnt, splat (i32 8)
+  %sum2 = add <WIDTH x i32> %cnt, %sh8
+  %sh16 = lshr <WIDTH x i32> %sum2, splat (i32 16)
+  %sum4 = add <WIDTH x i32> %sum2, %sh16
+  %count = and <WIDTH x i32> %sum4, const_vector(i32, 255)
+  %vmasked = select <WIDTH x i1> %mask_as_i1, <WIDTH x i32> %count, <WIDTH x i32> zeroinitializer
+  ret <WIDTH x i32> %vmasked
+}
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;; parallel bit deposit/extract

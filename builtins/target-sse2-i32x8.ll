@@ -298,6 +298,48 @@ define i64 @__reduce_max_uint64(<8 x i64>) nounwind readnone {
 reduce_equal(8)
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
+;; A full mask uses vector popcount. LLVM counts bits with packed byte
+;; arithmetic and uses PSADBW to sum the bytes in each 64-bit lane.
+;; For a partial mask, use scalar popcount and zero inactive lanes.
+declare <8 x i64> @llvm.ctpop.v8i64(<8 x i64>) nounwind readnone
+declare i64 @llvm.ctpop.i64(i64) nounwind readnone
+
+define <8 x i32> @__popcnt_int64_varying(<8 x i64>, <8 x i32>) nounwind readnone alwaysinline {
+  %lanemask = icmp eq <8 x i32> %1, splat (i32 -1)
+  %bits = bitcast <8 x i1> %lanemask to i8
+  %full = icmp eq i8 %bits, -1
+  br i1 %full, label %full_path, label %masked_path
+
+full_path:
+  %vc = call <8 x i64> @llvm.ctpop.v8i64(<8 x i64> %0)
+  %vt = trunc <8 x i64> %vc to <8 x i32>
+  br label %done
+
+masked_path:
+  %e0 = extractelement <8 x i64> %0, i32 0
+  forloop(lane, 1, 7, `
+  %e`'lane = extractelement <8 x i64> %0, i32 lane
+')
+  forloop(lane, 0, 7, `
+  %c`'lane = call i64 @llvm.ctpop.i64(i64 %e`'lane)
+')
+  forloop(lane, 0, 7, `
+  %t`'lane = trunc i64 %c`'lane to i32
+')
+  %i0 = insertelement <8 x i32> poison, i32 %t0, i32 0
+  forloop(lane, 1, 7, `
+  %i`'lane = insertelement <8 x i32> %i`'eval(lane-1), i32 %t`'lane, i32 lane
+')
+  %active = trunc <8 x i32> %1 to <8 x i1>
+  %sm = select <8 x i1> %active, <8 x i32> %i7, <8 x i32> zeroinitializer
+  br label %done
+
+done:
+  %r = phi <8 x i32> [ %vt, %full_path ], [ %sm, %masked_path ]
+  ret <8 x i32> %r
+}
+
+;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;; unaligned loads/loads+broadcasts
 
 
