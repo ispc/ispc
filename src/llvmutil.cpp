@@ -19,6 +19,7 @@
 
 #include <llvm/Analysis/ConstantFolding.h>
 #include <llvm/Analysis/ValueTracking.h>
+#include <llvm/Analysis/VectorUtils.h>
 #include <llvm/IR/BasicBlock.h>
 #include <llvm/IR/ConstantFold.h>
 #include <llvm/IR/DataLayout.h>
@@ -808,7 +809,61 @@ bool LLVMExtractVectorInts(llvm::Value *v, int64_t ret[], int *nElts) {
     return true;
 }
 
-static bool lVectorValuesAllEqual(llvm::Value *v, int vectorLength, std::vector<llvm::PHINode *> &seenPhis,
+/** How lVectorIsLinear() reads the lanes of a value narrower than 32 bits: zero
+    or sign extended, as the extension that it reached the value through does.
+    Values of 32 bits or more (None) are read as they are: their lanes that
+    are on are assumed not to wrap relative to each other, which the
+    no-overflow rules of addresses give for signed indices. An unsigned
+    32-bit index whose lanes straddle 2^32 isn't caught (see
+    lHasWrappingZExt() in ImproveMemoryOps.cpp for the lanes that are off).
+ */
+enum class LaneExt { None, Zero, Sign };
+
+/** The questions that the lane analyses below answer about a vector. */
+enum class LaneQuestion {
+    Uniform,        ///< lVectorValuesAllEqual(): the lanes are equal
+    Linear,         ///< lVectorIsLinear(): the lanes, read with ext, step by param
+    QuotientsEqual, ///< lAllDivBaseEqual(): the lanes divided by param are equal
+    ExactMultiple,  ///< lIsExactMultiple(): the lanes are multiples of param
+};
+
+/** A phi that a lane analysis assumes answers a question while it checks the
+    values that flow into the phi. This is an induction over the iterations of
+    the loop: if the values that flow in answer it, given that the phi did in
+    the previous iteration, then the phi does. The assumption holds for this
+    question only: a phi assumed linear with one stride isn't assumed linear
+    with another, or uniform. The analyses call each other and share the
+    assumptions, so that a cycle through several of them ends too.
+ */
+struct PhiAssumption {
+    llvm::PHINode *phi;
+    LaneQuestion question;
+    int64_t param;
+    LaneExt ext;
+};
+
+/** Returns true if the phi of a is assumed to answer its question. */
+static bool lIsAssumed(const std::vector<PhiAssumption> &assumed, const PhiAssumption &a) {
+    for (const PhiAssumption &b : assumed) {
+        if (b.phi == a.phi && b.question == a.question && b.param == a.param && b.ext == a.ext) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/** Returns true if lane i of the result of cast is computed from lane i of its
+    operand alone. A bitcast that changes the number of lanes doesn't: the
+    lanes of a <4 x i16> splat bitcast to <8 x i8> are its low and high bytes
+    in turn.
+ */
+static bool lCastKeepsLanes(llvm::CastInst *cast) {
+    llvm::FixedVectorType *from = llvm::dyn_cast<llvm::FixedVectorType>(cast->getOperand(0)->getType());
+    llvm::FixedVectorType *to = llvm::dyn_cast<llvm::FixedVectorType>(cast->getType());
+    return from != nullptr && to != nullptr && from->getNumElements() == to->getNumElements();
+}
+
+static bool lVectorValuesAllEqual(llvm::Value *v, int vectorLength, std::vector<PhiAssumption> &assumed,
                                   llvm::Value **splatValue = nullptr);
 
 /** This function checks to see if the given (scalar or vector) value is an
@@ -817,8 +872,7 @@ static bool lVectorValuesAllEqual(llvm::Value *v, int vectorLength, std::vector<
     in is required to have the same value in all elements (so that we can
     just check the first element to be a multiple of the given value.)
  */
-static bool lIsExactMultiple(llvm::Value *val, int baseValue, int vectorLength,
-                             std::vector<llvm::PHINode *> &seenPhis) {
+static bool lIsExactMultiple(llvm::Value *val, int baseValue, int vectorLength, std::vector<PhiAssumption> &assumed) {
     if (llvm::isa<llvm::VectorType>(val->getType()) == false) {
         // If we've worked down to a constant int, then the moment of truth
         // has arrived...
@@ -827,38 +881,37 @@ static bool lIsExactMultiple(llvm::Value *val, int baseValue, int vectorLength,
             return (ci->getZExtValue() % baseValue) == 0;
         }
     } else {
-        Assert(LLVMVectorValuesAllEqual(val));
+        Assert(lVectorValuesAllEqual(val, vectorLength, assumed));
     }
 
     if (llvm::isa<llvm::InsertElementInst>(val) || llvm::isa<llvm::ShuffleVectorInst>(val)) {
         llvm::Value *element = LLVMFlattenInsertChain(val, g->target->getVectorWidth());
         // We just need to check the scalar first value, since we know that
         // all elements are equal
-        return element ? lIsExactMultiple(element, baseValue, vectorLength, seenPhis) : false;
+        return element ? lIsExactMultiple(element, baseValue, vectorLength, assumed) : false;
     }
 
     llvm::PHINode *phi = llvm::dyn_cast<llvm::PHINode>(val);
     if (phi != nullptr) {
-        for (unsigned int i = 0; i < seenPhis.size(); ++i) {
-            if (phi == seenPhis[i]) {
-                return true;
-            }
+        PhiAssumption assumption = {phi, LaneQuestion::ExactMultiple, baseValue, LaneExt::None};
+        if (lIsAssumed(assumed, assumption)) {
+            return true;
         }
 
-        seenPhis.push_back(phi);
+        assumed.push_back(assumption);
         unsigned int numIncoming = phi->getNumIncomingValues();
 
         // Check all of the incoming values: if all of them pass, then
         // we're good.
         for (unsigned int i = 0; i < numIncoming; ++i) {
             llvm::Value *incoming = phi->getIncomingValue(i);
-            bool mult = lIsExactMultiple(incoming, baseValue, vectorLength, seenPhis);
+            bool mult = lIsExactMultiple(incoming, baseValue, vectorLength, assumed);
             if (mult == false) {
-                seenPhis.pop_back();
+                assumed.pop_back();
                 return false;
             }
         }
-        seenPhis.pop_back();
+        assumed.pop_back();
         return true;
     }
 
@@ -867,8 +920,8 @@ static bool lIsExactMultiple(llvm::Value *val, int baseValue, int vectorLength,
         llvm::Value *op0 = bop->getOperand(0);
         llvm::Value *op1 = bop->getOperand(1);
 
-        bool be0 = lIsExactMultiple(op0, baseValue, vectorLength, seenPhis);
-        bool be1 = lIsExactMultiple(op1, baseValue, vectorLength, seenPhis);
+        bool be0 = lIsExactMultiple(op0, baseValue, vectorLength, assumed);
+        bool be1 = lIsExactMultiple(op1, baseValue, vectorLength, assumed);
         return (be0 && be1);
     }
     // FIXME: mul? casts? ... ?
@@ -893,27 +946,32 @@ static int lRoundUpPow2(int v) {
     returns true if this can be determined to be the case, and false
     otherwise.  (This function may fail to identify some cases where it
     does in fact have this property, but should never report a given value
-    as being a multiple if it isn't!)
+    as being a multiple if it isn't!) The elements are divided as unsigned,
+    which gives the same answer for a right shift as signed (an arithmetic
+    shift): an element and its unsigned value are 2^N apart, a multiple of
+    baseValue, if it is negative, and a negative and a nonnegative element
+    have different quotients either way.
  */
-static bool lAllDivBaseEqual(llvm::Value *val, int64_t baseValue, int vectorLength,
-                             std::vector<llvm::PHINode *> &seenPhis, bool &canAdd) {
+static bool lAllDivBaseEqual(llvm::Value *val, int64_t baseValue, int vectorLength, std::vector<PhiAssumption> &assumed,
+                             bool &canAdd) {
     Assert(llvm::isa<llvm::VectorType>(val->getType()));
     // Make sure the base value is a positive power of 2
     Assert(baseValue > 0 && (baseValue & (baseValue - 1)) == 0);
 
     // The easy case
-    if (lVectorValuesAllEqual(val, vectorLength, seenPhis)) {
+    if (lVectorValuesAllEqual(val, vectorLength, assumed)) {
         return true;
     }
 
+    uint64_t base = (uint64_t)baseValue;
     int64_t vecVals[ISPC_MAX_NVEC];
     int nElts = 0;
     if (llvm::isa<llvm::VectorType>(val->getType()) && LLVMExtractVectorInts(val, vecVals, &nElts)) {
         // If we have a vector of compile-time constant integer values,
         // then go ahead and check them directly..
-        int64_t firstDiv = vecVals[0] / baseValue;
+        uint64_t firstDiv = (uint64_t)vecVals[0] / base;
         for (int i = 1; i < nElts; ++i) {
-            if ((vecVals[i] / baseValue) != firstDiv) {
+            if (((uint64_t)vecVals[i] / base) != firstDiv) {
                 return false;
             }
         }
@@ -923,13 +981,12 @@ static bool lAllDivBaseEqual(llvm::Value *val, int64_t baseValue, int vectorLeng
 
     llvm::PHINode *phi = llvm::dyn_cast<llvm::PHINode>(val);
     if (phi != nullptr) {
-        for (unsigned int i = 0; i < seenPhis.size(); ++i) {
-            if (phi == seenPhis[i]) {
-                return true;
-            }
+        PhiAssumption assumption = {phi, LaneQuestion::QuotientsEqual, baseValue, LaneExt::None};
+        if (lIsAssumed(assumed, assumption)) {
+            return true;
         }
 
-        seenPhis.push_back(phi);
+        assumed.push_back(assumption);
         unsigned int numIncoming = phi->getNumIncomingValues();
 
         // Check all of the incoming values: if all of them pass, then
@@ -937,13 +994,13 @@ static bool lAllDivBaseEqual(llvm::Value *val, int64_t baseValue, int vectorLeng
         for (unsigned int i = 0; i < numIncoming; ++i) {
             llvm::Value *incoming = phi->getIncomingValue(i);
             bool ca = canAdd;
-            bool mult = lAllDivBaseEqual(incoming, baseValue, vectorLength, seenPhis, ca);
+            bool mult = lAllDivBaseEqual(incoming, baseValue, vectorLength, assumed, ca);
             if (mult == false) {
-                seenPhis.pop_back();
+                assumed.pop_back();
                 return false;
             }
         }
-        seenPhis.pop_back();
+        assumed.pop_back();
         return true;
     }
 
@@ -969,14 +1026,14 @@ static bool lAllDivBaseEqual(llvm::Value *val, int64_t baseValue, int vectorLeng
         Assert(nElts == vectorLength);
 
         // Do all of them give the same value when divided by baseValue?
-        int64_t firstConstDiv = addConstants[0] / baseValue;
+        uint64_t firstConstDiv = (uint64_t)addConstants[0] / base;
         for (int i = 1; i < vectorLength; ++i) {
-            if ((addConstants[i] / baseValue) != firstConstDiv) {
+            if (((uint64_t)addConstants[i] / base) != firstConstDiv) {
                 return false;
             }
         }
 
-        if (lVectorValuesAllEqual(op0, vectorLength, seenPhis) == false) {
+        if (lVectorValuesAllEqual(op0, vectorLength, assumed) == false) {
             return false;
         }
 
@@ -1001,9 +1058,13 @@ static bool lAllDivBaseEqual(llvm::Value *val, int64_t baseValue, int vectorLeng
         // divided by baseValue.
         //
         // All that said, here we need to find the maximum value of any of
-        // the addConstants[], mod baseValue.  If we round that up to the
-        // next power of 2, we'll have a value that will be no greater than
-        // baseValue and sometimes less.
+        // the addConstants[], mod baseValue.  The alignment must be greater
+        // than it: a multiple of the alignment A is at most baseValue - A
+        // past a multiple of baseValue, and adding less than A doesn't reach
+        // the next one. So we take the next power of 2 above it, which is
+        // no greater than baseValue and sometimes less. For baseValue 8 and
+        // <0, 4>, a multiple of 4 isn't enough: 4 + 4 is 8, and 4 / 8 isn't
+        // 8 / 8.
         //
         // The requiredAlignment computation below is done in int; if baseValue
         // is large enough that (addConstants[i] % baseValue) could overflow
@@ -1012,14 +1073,13 @@ static bool lAllDivBaseEqual(llvm::Value *val, int64_t baseValue, int vectorLeng
         if (baseValue > INT_MAX) {
             return false;
         }
-        int maxMod = int(addConstants[0] % baseValue);
+        int maxMod = int((uint64_t)addConstants[0] % base);
         for (int i = 1; i < vectorLength; ++i) {
-            maxMod = std::max(maxMod, int(addConstants[i] % baseValue));
+            maxMod = std::max(maxMod, int((uint64_t)addConstants[i] % base));
         }
-        int requiredAlignment = lRoundUpPow2(maxMod);
+        int requiredAlignment = lRoundUpPow2(maxMod + 1);
 
-        std::vector<llvm::PHINode *> seenPhisEEM;
-        return lIsExactMultiple(op0, requiredAlignment, vectorLength, seenPhisEEM);
+        return lIsExactMultiple(op0, requiredAlignment, vectorLength, assumed);
     }
     // TODO: could handle mul by a vector of equal constant integer values
     // and the like here and adjust the 'baseValue' value when it evenly
@@ -1033,7 +1093,8 @@ static bool lAllDivBaseEqual(llvm::Value *val, int64_t baseValue, int vectorLeng
     value (i.e. whether the high bits are all equal, disregarding the low
     bits that are shifted out.)  Returns true if so, and false otherwise.
  */
-static bool lVectorShiftRightAllEqual(llvm::Value *val, llvm::Value *shift, int vectorLength) {
+static bool lVectorShiftRightAllEqual(llvm::Value *val, llvm::Value *shift, int vectorLength,
+                                      std::vector<PhiAssumption> &assumed) {
     // Are we shifting all elements by a compile-time constant amount?  If
     // not, give up.
     int64_t shiftAmount[ISPC_MAX_NVEC];
@@ -1062,12 +1123,11 @@ static bool lVectorShiftRightAllEqual(llvm::Value *val, llvm::Value *shift, int 
     }
     int64_t pow2 = (int64_t)1 << shiftAmount[0];
     bool canAdd = true;
-    std::vector<llvm::PHINode *> seenPhis;
-    bool eq = lAllDivBaseEqual(val, pow2, vectorLength, seenPhis, canAdd);
+    bool eq = lAllDivBaseEqual(val, pow2, vectorLength, assumed, canAdd);
     return eq;
 }
 
-static bool lVectorValuesAllEqual(llvm::Value *v, int vectorLength, std::vector<llvm::PHINode *> &seenPhis,
+static bool lVectorValuesAllEqual(llvm::Value *v, int vectorLength, std::vector<PhiAssumption> &assumed,
                                   llvm::Value **splatValue) {
     if (vectorLength == 1) {
         return true;
@@ -1114,15 +1174,15 @@ static bool lVectorValuesAllEqual(llvm::Value *v, int vectorLength, std::vector<
     llvm::BinaryOperator *bop = llvm::dyn_cast<llvm::BinaryOperator>(v);
     if (bop != nullptr) {
         // Easy case: both operands are all equal -> return true
-        if (lVectorValuesAllEqual(bop->getOperand(0), vectorLength, seenPhis) &&
-            lVectorValuesAllEqual(bop->getOperand(1), vectorLength, seenPhis)) {
+        if (lVectorValuesAllEqual(bop->getOperand(0), vectorLength, assumed) &&
+            lVectorValuesAllEqual(bop->getOperand(1), vectorLength, assumed)) {
             return true;
         }
 
         // If it's a shift, take a special path that tries to check if the
         // high (surviving) bits of the values are equal.
         if (bop->getOpcode() == llvm::Instruction::AShr || bop->getOpcode() == llvm::Instruction::LShr) {
-            return lVectorShiftRightAllEqual(bop->getOperand(0), bop->getOperand(1), vectorLength);
+            return lVectorShiftRightAllEqual(bop->getOperand(0), bop->getOperand(1), vectorLength, assumed);
         }
 
         return false;
@@ -1130,7 +1190,7 @@ static bool lVectorValuesAllEqual(llvm::Value *v, int vectorLength, std::vector<
 
     llvm::CastInst *cast = llvm::dyn_cast<llvm::CastInst>(v);
     if (cast != nullptr) {
-        return lVectorValuesAllEqual(cast->getOperand(0), vectorLength, seenPhis);
+        return lCastKeepsLanes(cast) && lVectorValuesAllEqual(cast->getOperand(0), vectorLength, assumed);
     }
 
     llvm::InsertElementInst *ie = llvm::dyn_cast<llvm::InsertElementInst>(v);
@@ -1140,25 +1200,24 @@ static bool lVectorValuesAllEqual(llvm::Value *v, int vectorLength, std::vector<
 
     llvm::PHINode *phi = llvm::dyn_cast<llvm::PHINode>(v);
     if (phi) {
-        for (unsigned int i = 0; i < seenPhis.size(); ++i) {
-            if (seenPhis[i] == phi) {
-                return true;
-            }
+        PhiAssumption assumption = {phi, LaneQuestion::Uniform, 0, LaneExt::None};
+        if (lIsAssumed(assumed, assumption)) {
+            return true;
         }
 
-        seenPhis.push_back(phi);
+        assumed.push_back(assumption);
 
         unsigned int numIncoming = phi->getNumIncomingValues();
         // Check all of the incoming values: if all of them are all equal,
         // then we're good.
         for (unsigned int i = 0; i < numIncoming; ++i) {
-            if (!lVectorValuesAllEqual(phi->getIncomingValue(i), vectorLength, seenPhis)) {
-                seenPhis.pop_back();
+            if (!lVectorValuesAllEqual(phi->getIncomingValue(i), vectorLength, assumed)) {
+                assumed.pop_back();
                 return false;
             }
         }
 
-        seenPhis.pop_back();
+        assumed.pop_back();
         return true;
     }
 
@@ -1177,7 +1236,7 @@ static bool lVectorValuesAllEqual(llvm::Value *v, int vectorLength, std::vector<
     if (shuffle != nullptr) {
         llvm::Value *indices = shuffle->getShuffleMaskForBitcode();
 
-        if (lVectorValuesAllEqual(indices, vectorLength, seenPhis)) {
+        if (lVectorValuesAllEqual(indices, vectorLength, assumed)) {
             // The easy case--just a smear of the same element across the
             // whole vector.
             return true;
@@ -1199,8 +1258,8 @@ bool LLVMVectorValuesAllEqual(llvm::Value *v, llvm::Value **splat) {
     Assert(vt != nullptr);
     int vectorLength = vt->getNumElements();
 
-    std::vector<llvm::PHINode *> seenPhis;
-    bool equal = lVectorValuesAllEqual(v, vectorLength, seenPhis, splat);
+    std::vector<PhiAssumption> assumed;
+    bool equal = lVectorValuesAllEqual(v, vectorLength, assumed, splat);
 
     Debug(SourcePos(), "LLVMVectorValuesAllEqual(%s) -> %s.", v->getName().str().c_str(), equal ? "true" : "false");
     if (g->debugPrint) {
@@ -1238,14 +1297,21 @@ bool IsOrEquivalentToAdd(llvm::Value *op) {
     return isEq;
 }
 
-static bool lVectorIsLinear(llvm::Value *v, int vectorLength, int stride, std::vector<llvm::PHINode *> &seenPhis);
+static bool lVectorIsLinear(llvm::Value *v, int vectorLength, int stride, LaneExt ext,
+                            std::vector<PhiAssumption> &assumed);
+
+/** The value of the constant lane c read with ext. */
+static int64_t lLaneValue(llvm::ConstantInt *c, LaneExt ext) {
+    return ext == LaneExt::Zero ? (int64_t)c->getZExtValue() : c->getSExtValue();
+}
 
 /** Given a vector of compile-time constant integer values, test to see if
     they are a linear sequence of constant integers starting from an
     arbirary value but then having a step of value "stride" between
-    elements.
+    elements. The elements are read with ext: <-4, -3, ..., 3> of i8 is
+    linear sign extended, but zero extended it is 252..255, 0..3.
  */
-static bool lVectorIsLinearConstantInts(llvm::ConstantDataVector *cv, int vectorLength, int stride) {
+static bool lVectorIsLinearConstantInts(llvm::ConstantDataVector *cv, int vectorLength, int stride, LaneExt ext) {
     // Flatten the vector out into the elements array
     llvm::SmallVector<llvm::Constant *, ISPC_MAX_NVEC> elements;
     for (int i = 0; i < (int)cv->getNumElements(); ++i) {
@@ -1259,7 +1325,7 @@ static bool lVectorIsLinearConstantInts(llvm::ConstantDataVector *cv, int vector
         return false;
     }
 
-    int64_t prevVal = ci->getSExtValue();
+    int64_t prevVal = lLaneValue(ci, ext);
 
     // For each element in the array, see if it is both a ConstantInt and
     // if the difference between it and the value of the previous element
@@ -1270,7 +1336,7 @@ static bool lVectorIsLinearConstantInts(llvm::ConstantDataVector *cv, int vector
             return false;
         }
 
-        int64_t nextVal = ci->getSExtValue();
+        int64_t nextVal = lLaneValue(ci, ext);
         if (prevVal + stride != nextVal) {
             return false;
         }
@@ -1280,11 +1346,27 @@ static bool lVectorIsLinearConstantInts(llvm::ConstantDataVector *cv, int vector
     return true;
 }
 
+/** Returns true if the lanes of bop, an add, sub, mul, shl or an or that is an
+    add, read with ext are those of its operands read with ext and combined:
+    zext(a + b) is zext(a) + zext(b) if the narrow add doesn't wrap, which nuw
+    guarantees, and sext(a + b) is sext(a) + sext(b) with nsw. A disjoint or
+    wraps neither way. The flags make the lanes that would wrap poison, which
+    lanes that are on aren't. Values of 32 bits or more need no flags.
+ */
+static bool lExtendsLaneByLane(llvm::BinaryOperator *bop, LaneExt ext) {
+    if (ext == LaneExt::None) {
+        return true;
+    }
+    return bop->getOpcode() == llvm::Instruction::Or ? IsOrEquivalentToAdd(bop)
+           : ext == LaneExt::Zero                    ? bop->hasNoUnsignedWrap()
+                                                     : bop->hasNoSignedWrap();
+}
+
 /** Checks to see if (op0 * op1) is a linear vector where the result is a
     vector with values that increase by stride.
  */
-static bool lCheckMulForLinear(llvm::Value *op0, llvm::Value *op1, int vectorLength, int stride,
-                               std::vector<llvm::PHINode *> &seenPhis) {
+static bool lCheckMulForLinear(llvm::Value *op0, llvm::Value *op1, int vectorLength, int stride, LaneExt ext,
+                               std::vector<PhiAssumption> &assumed) {
     // Is the first operand a constant integer value splatted across all of
     // the lanes? Handle both ConstantDataVector and ConstantVector.
     llvm::Constant *cv = llvm::dyn_cast<llvm::Constant>(op0);
@@ -1305,7 +1387,7 @@ static bool lCheckMulForLinear(llvm::Value *op0, llvm::Value *op1, int vectorLen
     // If the splat value doesn't evenly divide the stride we're looking
     // for, there's no way that we can get the linear sequence we're
     // looking for. Use absolute value to handle negative strides.
-    int64_t splatVal = splat->getSExtValue();
+    int64_t splatVal = lLaneValue(splat, ext);
     int64_t absStride = std::abs(stride);
     if (splatVal == 0 || splatVal > absStride || (absStride % splatVal) != 0) {
         return false;
@@ -1313,14 +1395,14 @@ static bool lCheckMulForLinear(llvm::Value *op0, llvm::Value *op1, int vectorLen
 
     // Check to see if the other operand is a linear vector with stride
     // given by stride/splatVal (preserving the sign of stride).
-    return lVectorIsLinear(op1, vectorLength, (int)(stride / splatVal), seenPhis);
+    return lVectorIsLinear(op1, vectorLength, (int)(stride / splatVal), ext, assumed);
 }
 
 /** Checks to see if (op0 << op1) is a linear vector where the result is a
     vector with values that increase by stride.
  */
-static bool lCheckShlForLinear(llvm::Value *op0, llvm::Value *op1, int vectorLength, int stride,
-                               std::vector<llvm::PHINode *> &seenPhis) {
+static bool lCheckShlForLinear(llvm::Value *op0, llvm::Value *op1, int vectorLength, int stride, LaneExt ext,
+                               std::vector<PhiAssumption> &assumed) {
     // Is the second operand a constant integer value splatted across all of
     // the lanes? Handle both ConstantDataVector and ConstantVector.
     llvm::Constant *cv = llvm::dyn_cast<llvm::Constant>(op1);
@@ -1355,7 +1437,7 @@ static bool lCheckShlForLinear(llvm::Value *op0, llvm::Value *op1, int vectorLen
 
     // Check to see if the first operand is a linear vector with stride
     // given by stride/equivalentMul (preserving the sign of stride).
-    return lVectorIsLinear(op0, vectorLength, (int)(stride / equivalentMul), seenPhis);
+    return lVectorIsLinear(op0, vectorLength, (int)(stride / equivalentMul), ext, assumed);
 }
 
 /** Given (op0 AND op1), try and see if we can determine if the result is a
@@ -1364,7 +1446,7 @@ static bool lCheckShlForLinear(llvm::Value *op0, llvm::Value *op1, int vectorLen
     data.
  */
 static bool lCheckAndForLinear(llvm::Value *op0, llvm::Value *op1, int vectorLength, int stride,
-                               std::vector<llvm::PHINode *> &seenPhis) {
+                               std::vector<PhiAssumption> &assumed) {
     // Require op1 to be a compile-time constant
     int64_t maskValue[ISPC_MAX_NVEC];
     int nElts = 0;
@@ -1390,74 +1472,82 @@ static bool lCheckAndForLinear(llvm::Value *op0, llvm::Value *op1, int vectorLen
     // The case we'll covert here is op0 being a linear vector with desired
     // stride, and where all of the values of op0, when divided by
     // maskPlusOne, have the same value.
-    if (lVectorIsLinear(op0, vectorLength, stride, seenPhis) == false) {
+    if (lVectorIsLinear(op0, vectorLength, stride, LaneExt::None, assumed) == false) {
         return false;
     }
 
     bool canAdd = true;
-    bool isMult = lAllDivBaseEqual(op0, maskPlusOne, vectorLength, seenPhis, canAdd);
+    bool isMult = lAllDivBaseEqual(op0, maskPlusOne, vectorLength, assumed, canAdd);
     return isMult;
 }
 
-static bool lVectorIsLinear(llvm::Value *v, int vectorLength, int stride, std::vector<llvm::PHINode *> &seenPhis) {
+/** Tests whether the lanes of v, read with ext, are linear with the given
+    stride. A value narrower than 32 bits is only reached through a zext or
+    sext: its lanes are read extended, and an operation on them must not wrap
+    in the narrow type, so that its extension is the operation on the
+    extended operands. For example, (uint8)(250 + programIndex) is 250..255,
+    0, 1, and its zext isn't linear. With nuw or nsw it is linear where it
+    isn't poison (lExtendsLaneByLane()).
+ */
+static bool lVectorIsLinear(llvm::Value *v, int vectorLength, int stride, LaneExt ext,
+                            std::vector<PhiAssumption> &assumed) {
     // First try the easy case: if the values are all just constant
     // integers and have the expected stride between them, then we're done.
     llvm::ConstantDataVector *cv = llvm::dyn_cast<llvm::ConstantDataVector>(v);
     if (cv != nullptr) {
-        return lVectorIsLinearConstantInts(cv, vectorLength, stride);
+        return lVectorIsLinearConstantInts(cv, vectorLength, stride, ext);
     }
 
     llvm::BinaryOperator *bop = llvm::dyn_cast<llvm::BinaryOperator>(v);
     if (bop != nullptr) {
-        // FIXME: is it right to pass the seenPhis to the all equal check as well??
         llvm::Value *op0 = bop->getOperand(0), *op1 = bop->getOperand(1);
         if ((bop->getOpcode() == llvm::Instruction::Add) || IsOrEquivalentToAdd(bop)) {
+            if (!lExtendsLaneByLane(bop, ext)) {
+                return false;
+            }
             // There are two cases to check if we have an add:
             //
             // programIndex + unif -> ascending linear seqeuence
             // unif + programIndex -> ascending linear sequence
-            bool l0 = lVectorIsLinear(op0, vectorLength, stride, seenPhis);
-            bool e1 = lVectorValuesAllEqual(op1, vectorLength, seenPhis);
-            if (l0 && e1) {
+            if (lVectorIsLinear(op0, vectorLength, stride, ext, assumed) &&
+                lVectorValuesAllEqual(op1, vectorLength, assumed)) {
                 return true;
             }
-
-            bool e0 = lVectorValuesAllEqual(op0, vectorLength, seenPhis);
-            bool l1 = lVectorIsLinear(op1, vectorLength, stride, seenPhis);
-            return (e0 && l1);
+            return lVectorValuesAllEqual(op0, vectorLength, assumed) &&
+                   lVectorIsLinear(op1, vectorLength, stride, ext, assumed);
         } else if (bop->getOpcode() == llvm::Instruction::Sub) {
+            if (!lExtendsLaneByLane(bop, ext)) {
+                return false;
+            }
             // For subtraction, we match two patterns:
             // programIndex - unif -> ascending linear sequence (positive stride)
-            if (lVectorIsLinear(op0, vectorLength, stride, seenPhis) &&
-                lVectorValuesAllEqual(op1, vectorLength, seenPhis)) {
+            if (lVectorIsLinear(op0, vectorLength, stride, ext, assumed) &&
+                lVectorValuesAllEqual(op1, vectorLength, assumed)) {
                 return true;
             }
             // unif - programIndex -> descending linear sequence (negative stride)
             // This enables optimization of backward memory access patterns like dst[size-1-i]
-            if (lVectorValuesAllEqual(op0, vectorLength, seenPhis) &&
-                lVectorIsLinear(op1, vectorLength, -stride, seenPhis)) {
-                return true;
-            }
-            return false;
+            return lVectorValuesAllEqual(op0, vectorLength, assumed) &&
+                   lVectorIsLinear(op1, vectorLength, -stride, ext, assumed);
         } else if (bop->getOpcode() == llvm::Instruction::Mul) {
+            if (!lExtendsLaneByLane(bop, ext)) {
+                return false;
+            }
             // Multiplies are a bit trickier, so are handled in a separate
             // function.
-            bool m0 = lCheckMulForLinear(op0, op1, vectorLength, stride, seenPhis);
-            if (m0) {
-                return true;
-            }
-            bool m1 = lCheckMulForLinear(op1, op0, vectorLength, stride, seenPhis);
-            return m1;
+            return lCheckMulForLinear(op0, op1, vectorLength, stride, ext, assumed) ||
+                   lCheckMulForLinear(op1, op0, vectorLength, stride, ext, assumed);
         } else if (bop->getOpcode() == llvm::Instruction::Shl) {
+            if (!lExtendsLaneByLane(bop, ext)) {
+                return false;
+            }
             // Sometimes multiplies come in as shift lefts (especially in
             // LLVM 3.4+).
-            bool linear = lCheckShlForLinear(op0, op1, vectorLength, stride, seenPhis);
-            return linear;
-        } else if (bop->getOpcode() == llvm::Instruction::And) {
+            return lCheckShlForLinear(op0, op1, vectorLength, stride, ext, assumed);
+        } else if (bop->getOpcode() == llvm::Instruction::And && ext == LaneExt::None) {
             // Special case for some AND-related patterns that come up when
             // looping over SOA data
-            bool linear = lCheckAndForLinear(op0, op1, vectorLength, stride, seenPhis);
-            return linear;
+            return lCheckAndForLinear(op0, op1, vectorLength, stride, assumed);
         } else {
             return false;
         }
@@ -1465,7 +1555,29 @@ static bool lVectorIsLinear(llvm::Value *v, int vectorLength, int stride, std::v
 
     llvm::CastInst *ci = llvm::dyn_cast<llvm::CastInst>(v);
     if (ci != nullptr) {
-        return lVectorIsLinear(ci->getOperand(0), vectorLength, stride, seenPhis);
+        if (!lCastKeepsLanes(ci)) {
+            return false;
+        }
+        llvm::Value *src = ci->getOperand(0);
+        bool isZExt = ci->getOpcode() == llvm::Instruction::ZExt;
+        bool isSExt = ci->getOpcode() == llvm::Instruction::SExt;
+        if ((isZExt || isSExt) && src->getType()->getScalarSizeInBits() < 32) {
+            // The lanes of src are read extended from here on. A zext nneg is
+            // a sext whose negative lanes are poison. A sext of a zext is the
+            // zext, as its top bit is 0, but a zext of a sext is neither.
+            if (ext == LaneExt::Zero && isSExt) {
+                return false;
+            }
+            bool isNonNeg = isZExt && ci->hasNonNeg();
+            LaneExt srcExt = (isSExt || isNonNeg) ? LaneExt::Sign : LaneExt::Zero;
+            return lVectorIsLinear(src, vectorLength, stride, srcExt, assumed);
+        }
+        // A trunc to a narrow value wraps. A wider value is assumed not to
+        // wrap across the lanes that are on (LaneExt).
+        if (ext != LaneExt::None) {
+            return false;
+        }
+        return lVectorIsLinear(src, vectorLength, stride, ext, assumed);
     }
 
     if (llvm::isa<llvm::CallInst>(v) || llvm::isa<llvm::LoadInst>(v)) {
@@ -1474,25 +1586,24 @@ static bool lVectorIsLinear(llvm::Value *v, int vectorLength, int stride, std::v
 
     llvm::PHINode *phi = llvm::dyn_cast<llvm::PHINode>(v);
     if (phi != nullptr) {
-        for (unsigned int i = 0; i < seenPhis.size(); ++i) {
-            if (seenPhis[i] == phi) {
-                return true;
-            }
+        PhiAssumption assumption = {phi, LaneQuestion::Linear, stride, ext};
+        if (lIsAssumed(assumed, assumption)) {
+            return true;
         }
 
-        seenPhis.push_back(phi);
+        assumed.push_back(assumption);
 
         unsigned int numIncoming = phi->getNumIncomingValues();
-        // Check all of the incoming values: if all of them are all equal,
-        // then we're good.
+        // Check all of the incoming values: if all of them are linear with
+        // this stride, then we're good.
         for (unsigned int i = 0; i < numIncoming; ++i) {
-            if (!lVectorIsLinear(phi->getIncomingValue(i), vectorLength, stride, seenPhis)) {
-                seenPhis.pop_back();
+            if (!lVectorIsLinear(phi->getIncomingValue(i), vectorLength, stride, ext, assumed)) {
+                assumed.pop_back();
                 return false;
             }
         }
 
-        seenPhis.pop_back();
+        assumed.pop_back();
         return true;
     }
 
@@ -1522,8 +1633,8 @@ bool LLVMVectorIsLinear(llvm::Value *v, int stride) {
     Assert(vt != nullptr);
     int vectorLength = vt->getNumElements();
 
-    std::vector<llvm::PHINode *> seenPhis;
-    bool linear = lVectorIsLinear(v, vectorLength, stride, seenPhis);
+    std::vector<PhiAssumption> assumed;
+    bool linear = lVectorIsLinear(v, vectorLength, stride, LaneExt::None, assumed);
     Debug(SourcePos(), "LLVMVectorIsLinear(%s) -> %s.", v->getName().str().c_str(), linear ? "true" : "false");
     if (g->debugPrint) {
         LLVMDumpValue(v);
@@ -1624,8 +1735,9 @@ static llvm::Value *lExtractFirstVectorElement(llvm::Value *v, std::map<llvm::PH
         }
     }
 
+    // A cast that changes the number of lanes is extracted from below.
     llvm::CastInst *cast = llvm::dyn_cast<llvm::CastInst>(v);
-    if (cast != nullptr) {
+    if (cast != nullptr && lCastKeepsLanes(cast)) {
         llvm::Value *v = lExtractFirstVectorElement(cast->getOperand(0), phiMap);
         // Similarly, the equivalent scalar cast instruction goes right
         // before the vector cast
@@ -1676,9 +1788,12 @@ static llvm::Value *lExtractFirstVectorElement(llvm::Value *v, std::map<llvm::PH
     }
 
     // If we have a chain of insertelement instructions, then we can just
-    // flatten them out and grab the value for the first one.
+    // grab the value inserted in lane 0, or that of the vector the chain
+    // starts from. If it can't be found, lane 0 is extracted below.
     if (llvm::isa<llvm::InsertElementInst>(v)) {
-        return LLVMFlattenInsertChain(v, vt->getNumElements(), false);
+        if (llvm::Value *first = llvm::findScalarElement(v, 0)) {
+            return first;
+        }
     }
 
     // Worst case, for everything else, just do a regular extract element

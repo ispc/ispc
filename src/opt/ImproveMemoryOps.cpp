@@ -9,6 +9,7 @@
 #include "MemoryPlan.h"
 
 #include <llvm/Analysis/ConstantFolding.h>
+#include <llvm/Analysis/ValueTracking.h>
 #include <llvm/Analysis/VectorUtils.h>
 
 namespace ispc {
@@ -906,6 +907,109 @@ static bool lHasWrappingZExt(llvm::Value *vec, llvm::SmallPtrSetImpl<llvm::Value
     return false;
 }
 
+/** Returns true if inst may make some lanes of its result poison but not
+    others, beyond what its operands are: a flag that holds or not depending
+    on the lane, like the nuw of an add of <0, 1, ...> that wraps in its last
+    lanes, or the exact of a shift of <65, 64, ...>. The flags that say that a
+    value of 32 bits or more doesn't overflow (nuw and nsw, the nneg of a zext)
+    are assumed to hold in every lane, by the rules of addresses, as
+    LLVMVectorIsLinear() assumes for the lanes that are on. A disjoint or
+    whose operands have no common bits never is poison. Nor do flags differ
+    between the lanes when every operand is a splat.
+ */
+static bool lMayPoisonSomeLanes(llvm::Instruction *inst) {
+    if (!inst->hasPoisonGeneratingFlags() ||
+        llvm::all_of(inst->operands(), [](llvm::Value *op) { return llvm::getSplatValue(op) != nullptr; })) {
+        return false;
+    }
+    llvm::Value *op0 = inst->getOperand(0);
+    switch (inst->getOpcode()) {
+    case llvm::Instruction::Add:
+    case llvm::Instruction::Sub:
+    case llvm::Instruction::Mul:
+    case llvm::Instruction::Shl:
+        return inst->getType()->getScalarSizeInBits() < 32;
+    case llvm::Instruction::ZExt:
+    case llvm::Instruction::Trunc:
+        return std::min(op0->getType()->getScalarSizeInBits(), inst->getType()->getScalarSizeInBits()) < 32;
+    case llvm::Instruction::Or:
+        return !llvm::haveNoCommonBitsSet(op0, inst->getOperand(1), inst->getModule()->getDataLayout());
+    default:
+        return true;
+    }
+}
+
+/** Returns true if lane 0 of the insertelement chain ie may be poison while
+    another lane isn't: unless the chain inserts one value, in lane 0 among
+    others, into a poison or undef vector.
+ */
+static bool lInsertChainMayPoisonLaneZero(llvm::InsertElementInst *ie) {
+    llvm::Value *scalar = ie->getOperand(1);
+    bool inLaneZero = false;
+    llvm::Value *v = ie;
+    while (llvm::InsertElementInst *insert = llvm::dyn_cast<llvm::InsertElementInst>(v)) {
+        llvm::ConstantInt *index = llvm::dyn_cast<llvm::ConstantInt>(insert->getOperand(2));
+        if (index == nullptr || insert->getOperand(1) != scalar) {
+            return true;
+        }
+        inLaneZero |= index->isZero();
+        v = insert->getOperand(0);
+    }
+    return !inLaneZero || !llvm::isa<llvm::UndefValue>(v);
+}
+
+/** Returns true if lane 0 of vec, offsets whose lanes are uniform or linear,
+    may be poison while a lane that is on isn't. Then the pointer of a masked
+    access can't be computed from lane 0. Poison in an operand reaches every
+    lane that uses it, so only an instruction that makes some lanes poison
+    (lMayPoisonSomeLanes()), a constant with poison in lane 0, or a vector
+    that doesn't hold one value in lane 0 and the others (an insertelement
+    chain, a shuffle that isn't a splat) does. LLVMVectorValuesAllEqual()
+    ignores the lanes that are poison, and LLVMVectorIsLinear() those whose
+    flags fail. Phis are followed; past a depth of 16, poison is assumed.
+ */
+static bool lLaneZeroMayBePoison(llvm::Value *vec, llvm::SmallPtrSetImpl<llvm::Value *> &visited, int depth = 0) {
+    if (llvm::Constant *c = llvm::dyn_cast<llvm::Constant>(vec)) {
+        llvm::Constant *laneZero = c->getAggregateElement(0u);
+        return laneZero == nullptr || llvm::isa<llvm::UndefValue>(laneZero);
+    }
+    if (!visited.insert(vec).second) {
+        return false;
+    }
+    if (depth > 16) {
+        return true;
+    }
+    if (llvm::ShuffleVectorInst *shuffle = llvm::dyn_cast<llvm::ShuffleVectorInst>(vec)) {
+        // A splat puts the same element in every lane.
+        llvm::ArrayRef<int> lanes = shuffle->getShuffleMask();
+        return lanes[0] < 0 || !llvm::all_equal(lanes);
+    }
+    if (llvm::InsertElementInst *ie = llvm::dyn_cast<llvm::InsertElementInst>(vec)) {
+        return lInsertChainMayPoisonLaneZero(ie);
+    }
+    if (llvm::PHINode *phi = llvm::dyn_cast<llvm::PHINode>(vec)) {
+        for (llvm::Value *incoming : phi->incoming_values()) {
+            if (lLaneZeroMayBePoison(incoming, visited, depth + 1)) {
+                return true;
+            }
+        }
+        return false;
+    }
+    if (llvm::isa<llvm::BinaryOperator>(vec) || llvm::isa<llvm::CastInst>(vec)) {
+        llvm::Instruction *inst = llvm::cast<llvm::Instruction>(vec);
+        if (lMayPoisonSomeLanes(inst)) {
+            return true;
+        }
+        for (llvm::Value *op : inst->operands()) {
+            if (lLaneZeroMayBePoison(op, visited, depth + 1)) {
+                return true;
+            }
+        }
+        return false;
+    }
+    return true;
+}
+
 /** Like lComputeCommonPointer(), but computes the pointer from the offset of
     the first lane that is on (or of lane 0 if none is): offsets that are
     linear with the given stride for the lanes that are on give the same
@@ -1078,14 +1182,21 @@ static std::optional<MemoryPlan> lPlanLoadStore(const MemoryAccess &access) {
         plan.offsets = fullOffsets;
         return plan;
     };
+    // Lane 0 may be off, and then its offset doesn't give the pointer if it
+    // may be poison while the lanes that are on aren't.
+    llvm::SmallPtrSet<llvm::Value *, 8> visited;
+    bool laneZeroMayBePoison =
+        GetMaskStatusFromValue(mask) != MaskStatus::all_on && lLaneZeroMayBePoison(fullOffsets, visited);
     if (LLVMVectorValuesAllEqual(fullOffsets)) {
         // If all the offsets are equal, then compute the single
         // pointer they all represent based on the first one of them
-        // (arbitrarily).
+        // (arbitrarily), or on the first lane that is on.
         if (isGather) {
             // A gather with everyone going to the same location is
             // handled as a scalar load and broadcast across the lanes.
-            return makePlan(PlanShape::Broadcast);
+            MemoryPlan plan = makePlan(PlanShape::Broadcast);
+            plan.pointer = laneZeroMayBePoison ? PlanPointer::FirstOnLane : PlanPointer::Lane0;
+            return plan;
         } else {
             // A scatter with everyone going to the same location is
             // undefined or poison (if there's more than one program instance in
@@ -1110,11 +1221,12 @@ static std::optional<MemoryPlan> lPlanLoadStore(const MemoryAccess &access) {
         // Check for positive stride (forward access pattern)
         if (step > 0 && LLVMVectorIsLinear(fullOffsets, step)) {
             // The lanes access consecutive elements. The pointer is computed
-            // from lane 0, unless lanes that are off may have offsets that
-            // wrapped: then it is computed from the first lane that is on.
-            llvm::SmallPtrSet<llvm::Value *, 4> visited;
-            bool fromOnLane =
-                GetMaskStatusFromValue(mask) != MaskStatus::all_on && lHasWrappingZExt(fullOffsets, visited);
+            // from lane 0, unless it is off and may be poison or have an
+            // offset that wrapped: then it is computed from the first lane
+            // that is on.
+            llvm::SmallPtrSet<llvm::Value *, 4> zextVisited;
+            bool fromOnLane = laneZeroMayBePoison || (GetMaskStatusFromValue(mask) != MaskStatus::all_on &&
+                                                      lHasWrappingZExt(fullOffsets, zextVisited));
             MemoryPlan plan = makePlan(isGather ? PlanShape::Load : PlanShape::Store);
             plan.pointer = fromOnLane ? PlanPointer::FirstOnLane : PlanPointer::Lane0;
             plan.stride = fromOnLane ? step : 0;
