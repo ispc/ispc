@@ -96,7 +96,10 @@ jobs:
               cd merle/
               git checkout 3eecb311ac8862c41f0c53a5d9b360be923142bb
               git submodule update --init --recursive
-              sed -i '/add_custom_command(/,/DEPENDS src\/texture.ispc/ s/--werror/--werror\n --pic/' CMakeLists.txt
+              # Its byte planes indexed by size_t keep gathers and scatters,
+              # as the 32-bit index may wrap between lanes: don't fail on the
+              # performance warnings.
+              sed -i '/add_custom_command(/,/DEPENDS src\/texture.ispc/ s/--werror/--werror\n --wno-perf\n --pic/' CMakeLists.txt
               git diff
               cmake -B build -S ./ -G Ninja
               cmake --build build

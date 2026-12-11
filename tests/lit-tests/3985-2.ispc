@@ -121,14 +121,16 @@ void masked_counter(uniform int16 a[], uniform int16 b[], uniform int n, uniform
     }
 }
 
-// A narrow unsigned index wraps in 8 or 16 bits: lane 0 of (uint8)(j - 1) is
-// 255 for b = 0 while it is off, so the address is computed from the first
-// lane that is on.
+// A narrow unsigned index may wrap in 8 or 16 bits across the lanes that
+// are on too: (uint8)(j - 1) is 249..255, 0 for b = 250. Its zext isn't a
+// contiguous sequence, so the gather stays (#4073).
 // CHECK-LABEL: @load_u8_minus_1___
-// CHECK: call {{.*}} @llvm.cttz.i4
+// CHECK-NOT: @llvm.cttz
+// CHECK-NOT: load <4 x float>
 // CHECK: {{^}}}
 // AVX2-LABEL: @load_u8_minus_1___
-// AVX2: call {{.*}} @llvm.cttz.i8
+// AVX2-NOT: @llvm.cttz
+// AVX2: @llvm.x86.avx2.gather
 // AVX2: {{^}}}
 void load_u8_minus_1(uniform float r[], uniform float p[], uniform uint8 b) {
     uint8 j = b + (uint8)programIndex;
@@ -139,11 +141,14 @@ void load_u8_minus_1(uniform float r[], uniform float p[], uniform uint8 b) {
     r[programIndex] = v;
 }
 
+// And the scatter.
 // CHECK-LABEL: @store_u16_minus_1___
-// CHECK: call {{.*}} @llvm.cttz.i4
+// CHECK-NOT: @llvm.cttz
+// CHECK-NOT: store <4 x float>
 // CHECK: {{^}}}
 // AVX2-LABEL: @store_u16_minus_1___
-// AVX2: call {{.*}} @llvm.cttz.i8
+// AVX2-NOT: @llvm.cttz
+// AVX2-NOT: store <8 x float>
 // AVX2: {{^}}}
 void store_u16_minus_1(uniform float p[], uniform uint16 b) {
     uint16 j = b + (uint16)programIndex;
