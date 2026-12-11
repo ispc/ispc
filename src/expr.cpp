@@ -9252,7 +9252,9 @@ Expr *AddressOfExpr::TypeCheck() {
         return this;
     }
 
-    if (expr->GetLValueType() != nullptr) {
+    // A cast to a pointer type has an lvalue type so it can be indexed or
+    // dereferenced, but the pointer it produces has no storage of its own.
+    if (expr->GetLValueType() != nullptr && !llvm::isa<TypeCastExpr>(expr)) {
         return this;
     }
 

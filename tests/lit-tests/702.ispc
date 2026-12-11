@@ -2,6 +2,7 @@
 // The operand of unary '*' and '&' can be a type cast, as in C.
 
 // RUN: %{ispc} %s --target=host --nostdlib --nowrap -O2 --emit-llvm-text -o - 2>&1 | FileCheck %s
+// RUN: not %{ispc} %s -DERROR --target=host --nostdlib --nowrap -o %t.o 2>&1 | FileCheck %s --check-prefix=CHECK-ERROR
 
 // CHECK-NOT: Error
 
@@ -36,3 +37,16 @@ uniform int neg_deref_cast(uniform int8 *uniform p) { return -*(uniform int *)p;
 
 // CHECK-LABEL: @addr_deref_cast
 uniform int *uniform addr_deref_cast(uniform int8 *uniform p) { return &*(uniform int *)p; }
+
+// The address of a reference cast is the address of the referenced variable.
+// CHECK-LABEL: @addr_ref_cast
+// CHECK: ret ptr %r
+uniform unsigned int *uniform addr_ref_cast(uniform int &r) { return &(uniform unsigned int &)r; }
+
+#ifdef ERROR
+// A pointer cast produces a value with no storage, so its address can't be taken.
+// CHECK-ERROR: 702.ispc:[[@LINE+1]]:{{[0-9]+}}: Error: Illegal to take address of non-lvalue or function.
+uniform int *uniform addr_ptr_cast(uniform int *uniform p) { return &(uniform int *uniform)p; }
+// CHECK-ERROR: 702.ispc:[[@LINE+1]]:{{[0-9]+}}: Error: Illegal to take address of non-lvalue or function.
+uniform int *uniform addr_paren_ptr_cast(uniform int *uniform p) { return &((uniform int *uniform)p); }
+#endif
