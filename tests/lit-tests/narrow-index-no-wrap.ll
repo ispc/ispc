@@ -99,3 +99,113 @@ define void @nuw_scatter(ptr %b, i8 %s, <8 x i32> %val) {
   call void @__pseudo_scatter_base_offsets64_i32(ptr %b, i32 4, <8 x i64> %o, <8 x i32> %val, <8 x i32> splat (i32 -1))
   ret void
 }
+
+; The constant lanes are read as the extension reads them: zero extended,
+; <-4, -3, ..., 3> is 252..255, 0..3. The gather stays.
+; CHECK-LABEL: define <8 x i32> @nuw_zext_negative_constant(
+; CHECK: call <8 x i32> @__pseudo_gather_base_offsets64_i32
+; CHECK: ret <8 x i32>
+define <8 x i32> @nuw_zext_negative_constant(ptr %b, i8 %s) {
+  %i = insertelement <8 x i8> poison, i8 %s, i64 0
+  %u = shufflevector <8 x i8> %i, <8 x i8> poison, <8 x i32> zeroinitializer
+  %x = add nuw <8 x i8> %u, <i8 -4, i8 -3, i8 -2, i8 -1, i8 0, i8 1, i8 2, i8 3>
+  %o = zext <8 x i8> %x to <8 x i64>
+  %v = call <8 x i32> @__pseudo_gather_base_offsets64_i32(ptr %b, i32 4, <8 x i64> %o, <8 x i32> splat (i32 -1))
+  ret <8 x i32> %v
+}
+
+; Sign extended, <-4, -3, ..., 3> is linear: a vector load.
+; CHECK-LABEL: define <8 x i32> @nsw_sext_negative_constant(
+; CHECK: load <8 x i32>
+; CHECK: ret <8 x i32>
+define <8 x i32> @nsw_sext_negative_constant(ptr %b, i8 %s) {
+  %i = insertelement <8 x i8> poison, i8 %s, i64 0
+  %u = shufflevector <8 x i8> %i, <8 x i8> poison, <8 x i32> zeroinitializer
+  %x = add nsw <8 x i8> %u, <i8 -4, i8 -3, i8 -2, i8 -1, i8 0, i8 1, i8 2, i8 3>
+  %o = sext <8 x i8> %x to <8 x i64>
+  %v = call <8 x i32> @__pseudo_gather_base_offsets64_i32(ptr %b, i32 4, <8 x i64> %o, <8 x i32> splat (i32 -1))
+  ret <8 x i32> %v
+}
+
+; With nsw, the lanes that would wrap are poison: for s = -126, lanes 0 and 1.
+; When they are off, the pointer is computed from the first lane that is on.
+; CHECK-LABEL: define <8 x i32> @nsw_sext_masked(
+; CHECK: @llvm.cttz
+; CHECK: call <8 x i32> @__masked_load_i32
+; CHECK: ret <8 x i32>
+define <8 x i32> @nsw_sext_masked(ptr %b, i8 %s, <8 x i32> %mask) {
+  %i = insertelement <8 x i8> poison, i8 %s, i64 0
+  %u = shufflevector <8 x i8> %i, <8 x i8> poison, <8 x i32> zeroinitializer
+  %x = add nsw <8 x i8> %u, <i8 -4, i8 -3, i8 -2, i8 -1, i8 0, i8 1, i8 2, i8 3>
+  %o = sext <8 x i8> %x to <8 x i64>
+  %v = call <8 x i32> @__pseudo_gather_base_offsets64_i32(ptr %b, i32 4, <8 x i64> %o, <8 x i32> %mask)
+  ret <8 x i32> %v
+}
+
+; Without flags, no lane is poison: the bits of the or are known to be
+; disjoint. The operand of the zext isn't a broadcast plus lane constants
+; that is known not to wrap in lane 0, so the pointer is computed from the
+; first lane that is on.
+; CHECK-LABEL: define <8 x i32> @or_zext_masked(
+; CHECK: @llvm.cttz
+; CHECK: call <8 x i32> @__masked_load_i32
+; CHECK: ret <8 x i32>
+define <8 x i32> @or_zext_masked(ptr %b, i8 %s, <8 x i32> %mask) {
+  %i = insertelement <8 x i8> poison, i8 %s, i64 0
+  %u = shufflevector <8 x i8> %i, <8 x i8> poison, <8 x i32> zeroinitializer
+  %a = and <8 x i8> %u, splat (i8 -8)
+  %x = or <8 x i8> %a, <i8 0, i8 1, i8 2, i8 3, i8 4, i8 5, i8 6, i8 7>
+  %o = zext <8 x i8> %x to <8 x i64>
+  %v = call <8 x i32> @__pseudo_gather_base_offsets64_i32(ptr %b, i32 4, <8 x i64> %o, <8 x i32> %mask)
+  ret <8 x i32> %v
+}
+
+; Only lane 2 is inserted: the other lanes of %u are poison, lane 0 too. The
+; pointer is computed from the first lane that is on.
+; CHECK-LABEL: define <8 x i32> @partial_uniform_masked(
+; CHECK: @llvm.cttz
+; CHECK: call <8 x i32> @__masked_load_i32
+; CHECK: ret <8 x i32>
+define <8 x i32> @partial_uniform_masked(ptr %b, i8 %s) {
+  %u = insertelement <8 x i8> poison, i8 %s, i32 2
+  %a = and <8 x i8> %u, splat (i8 -8)
+  %x = or <8 x i8> %a, <i8 0, i8 1, i8 2, i8 3, i8 4, i8 5, i8 6, i8 7>
+  %o = zext <8 x i8> %x to <8 x i64>
+  %v = call <8 x i32> @__pseudo_gather_base_offsets64_i32(ptr %b, i32 4, <8 x i64> %o, <8 x i32> <i32 0, i32 0, i32 -1, i32 0, i32 0, i32 0, i32 0, i32 0>)
+  ret <8 x i32> %v
+}
+
+; A zext of a sext isn't an extension of the narrow value: -1 is 0xFFFF.
+; CHECK-LABEL: define <8 x i32> @zext_of_sext(
+; CHECK: call <8 x i32> @__pseudo_gather_base_offsets64_i32
+; CHECK: ret <8 x i32>
+define <8 x i32> @zext_of_sext(ptr %b, i8 %s) {
+  %i = insertelement <8 x i8> poison, i8 %s, i64 0
+  %u = shufflevector <8 x i8> %i, <8 x i8> poison, <8 x i32> zeroinitializer
+  %x = add nsw <8 x i8> %u, <i8 0, i8 1, i8 2, i8 3, i8 4, i8 5, i8 6, i8 7>
+  %w = sext <8 x i8> %x to <8 x i16>
+  %o = zext <8 x i16> %w to <8 x i64>
+  %v = call <8 x i32> @__pseudo_gather_base_offsets64_i32(ptr %b, i32 4, <8 x i64> %o, <8 x i32> splat (i32 -1))
+  ret <8 x i32> %v
+}
+
+; The trunc in a loop wraps: 248..255 + 4 is 252..255, 0..3 in the second
+; iteration. The phi assumed linear isn't assumed uniform when the trunc is
+; checked.
+; CHECK-LABEL: define <8 x i32> @trunc_in_loop(
+; CHECK: call <8 x i32> @__pseudo_gather_base_offsets64_i32
+; CHECK: ret <8 x i32>
+define <8 x i32> @trunc_in_loop(ptr %b) {
+entry:
+  br label %loop
+loop:
+  %o = phi <8 x i64> [<i64 248, i64 249, i64 250, i64 251, i64 252, i64 253, i64 254, i64 255>, %entry], [%next, %loop]
+  %again = phi i1 [true, %entry], [false, %loop]
+  %v = call <8 x i32> @__pseudo_gather_base_offsets64_i32(ptr %b, i32 4, <8 x i64> %o, <8 x i32> splat (i32 -1))
+  %inc = add <8 x i64> %o, splat (i64 4)
+  %wrap = trunc <8 x i64> %inc to <8 x i8>
+  %next = zext <8 x i8> %wrap to <8 x i64>
+  br i1 %again, label %loop, label %exit
+exit:
+  ret <8 x i32> %v
+}
