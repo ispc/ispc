@@ -1399,6 +1399,47 @@ static bool lCheckAndForLinear(llvm::Value *op0, llvm::Value *op1, int vectorLen
     return isMult;
 }
 
+/** Returns true if the lanes of v are computed without wrapping in the type of
+    v, unsigned for a zext of v or signed for a sext, so that the extension of
+    a linear v is linear too. A uniform value or a constant doesn't wrap across
+    lanes; an add, sub, mul or shl needs the nuw or nsw flag and operands that
+    don't wrap; a trunc wraps by definition. For example, (uint8)(250 +
+    programIndex) is 250..255, 0, 1, and its zext isn't linear.
+ */
+static bool lNarrowSequenceNoWrap(llvm::Value *v, bool isSigned, int vectorLength,
+                                  std::vector<llvm::PHINode *> &seenPhis, int depth = 0) {
+    if (llvm::isa<llvm::Constant>(v) || lVectorValuesAllEqual(v, vectorLength, seenPhis)) {
+        return true;
+    }
+    if (depth > 8) {
+        return false;
+    }
+    if (llvm::BinaryOperator *bop = llvm::dyn_cast<llvm::BinaryOperator>(v)) {
+        // A disjoint or adds without carries, so wraps neither way.
+        bool noWrap = IsOrEquivalentToAdd(bop);
+        switch (bop->getOpcode()) {
+        case llvm::Instruction::Add:
+        case llvm::Instruction::Sub:
+        case llvm::Instruction::Mul:
+        case llvm::Instruction::Shl:
+            noWrap = isSigned ? bop->hasNoSignedWrap() : bop->hasNoUnsignedWrap();
+            break;
+        default:
+            break;
+        }
+        return noWrap && lNarrowSequenceNoWrap(bop->getOperand(0), isSigned, vectorLength, seenPhis, depth + 1) &&
+               lNarrowSequenceNoWrap(bop->getOperand(1), isSigned, vectorLength, seenPhis, depth + 1);
+    }
+    // An extension from a narrower type: its values fit in this type, and a
+    // zext's are non-negative. That its own operand doesn't wrap is checked
+    // where lVectorIsLinear() reaches it.
+    if (llvm::CastInst *cast = llvm::dyn_cast<llvm::CastInst>(v)) {
+        return cast->getOpcode() == llvm::Instruction::ZExt ||
+               (cast->getOpcode() == llvm::Instruction::SExt && isSigned);
+    }
+    return false;
+}
+
 static bool lVectorIsLinear(llvm::Value *v, int vectorLength, int stride, std::vector<llvm::PHINode *> &seenPhis) {
     // First try the easy case: if the values are all just constant
     // integers and have the expected stride between them, then we're done.
@@ -1465,7 +1506,19 @@ static bool lVectorIsLinear(llvm::Value *v, int vectorLength, int stride, std::v
 
     llvm::CastInst *ci = llvm::dyn_cast<llvm::CastInst>(v);
     if (ci != nullptr) {
-        return lVectorIsLinear(ci->getOperand(0), vectorLength, stride, seenPhis);
+        // The extension of an index narrower than 32 bits is linear only if
+        // the narrow lanes don't wrap. A wider index follows the no-overflow
+        // rules of addresses.
+        llvm::Value *src = ci->getOperand(0);
+        bool isExt = ci->getOpcode() == llvm::Instruction::ZExt || ci->getOpcode() == llvm::Instruction::SExt;
+        if (isExt && src->getType()->getScalarSizeInBits() < 32) {
+            // A zext nneg is a sext.
+            bool isSigned = ci->getOpcode() == llvm::Instruction::SExt || ci->hasNonNeg();
+            if (!lNarrowSequenceNoWrap(src, isSigned, vectorLength, seenPhis)) {
+                return false;
+            }
+        }
+        return lVectorIsLinear(src, vectorLength, stride, seenPhis);
     }
 
     if (llvm::isa<llvm::CallInst>(v) || llvm::isa<llvm::LoadInst>(v)) {
