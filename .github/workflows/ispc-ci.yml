@@ -885,7 +885,7 @@ jobs:
 
     - name: Unpack examples
       run: |
-        for %%f in (ispc-examples-*.zip) do unzip "%%f"
+        for %%f in (ispc-examples-*.zip) do 7z x "%%f"
       working-directory: examples-package
       shell: cmd
 
