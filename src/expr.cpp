@@ -8533,6 +8533,23 @@ Expr *TypeCastExpr::TypeCheck() {
 
     const ReferenceType *fromRef = CastType<ReferenceType>(fromType);
     const ReferenceType *toRef = CastType<ReferenceType>(toType);
+    const PointerType *lvalueType = CastType<PointerType>(expr->GetLValueType());
+    if (fromRef == nullptr && toRef != nullptr && lvalueType != nullptr && lvalueType->IsUniformType() &&
+        !lvalueType->IsSlice() && lvalueType->GetAddressSpace() == toRef->GetAddressSpace()) {
+        // Casting an lvalue at a single address to a reference to an
+        // unrelated type of the same variability and no less constness: take
+        // a reference to the lvalue and cast between the reference types
+        // below. Issue #703
+        const Type *toTarget = toRef->GetReferenceTarget();
+        if (!Type::EqualIgnoringConst(fromType, toTarget) && fromType->IsUniformType() == toTarget->IsUniformType() &&
+            fromType->IsVaryingType() == toTarget->IsVaryingType() &&
+            (!expr->GetType()->IsConstType() || type->IsConstType()) &&
+            (CastType<ArrayType>(fromType) == nullptr || CastType<ArrayType>(toTarget) == nullptr)) {
+            expr = new ReferenceExpr(expr, pos);
+            fromType = lDeconstifyType(expr->GetType());
+            fromRef = CastType<ReferenceType>(fromType);
+        }
+    }
     if (fromRef != nullptr && toRef != nullptr) {
         // allow explicit typecasts between any two different reference types
         // Issues #721
