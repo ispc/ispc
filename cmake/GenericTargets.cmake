@@ -82,7 +82,7 @@ function (generate_generic_builtins ispc_name)
         endif()
     endif()
 
-    if (RISCV_ENABLED AND ISPC_LINUX_TARGET)
+    if (RISCV_ENABLED AND ISPC_LINUX_TARGET OR ISPC_FREEBSD_TARGET)
         list(APPEND ARCH_LIST
             "riscv64,64"
         )
