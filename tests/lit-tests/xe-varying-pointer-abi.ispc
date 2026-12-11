@@ -111,3 +111,41 @@ int64 to_generic(AS2 const uniform int *uniform c, AS4 const uniform int *unifor
 uniform int64 to_constant(AS2 const uniform int *uniform c, AS4 const uniform int *uniform g) {
     return (uniform int64)requalify(c, g);
 }
+
+// The pseudo gathers and scatters take vectors of pointers also on Xe: they
+// are replaced before code generation, and only functions keep the integers.
+// The gather and scatter through the pointer that the function takes as
+// integers become the Xe gather and scatter of the pointer integers.
+// O2-LABEL: define {{.*}}@add_through___
+// O2-SAME: <16 x i64> %p
+// O2-NOT: __pseudo_
+// O2: @llvm.genx.svm.gather.v16i32.v16i1.v16i64(<16 x i1> %__mask, i32 0, <16 x i64> %p,
+// O2-NOT: __pseudo_
+// O2: @llvm.genx.svm.scatter.v16i1.v16i64.v16i32(<16 x i1> %__mask, i32 0, <16 x i64> %p,
+// O2: {{^}}}
+noinline void add_through(uniform int *varying p, int v) { *p += v; }
+
+// A gather through pointers of the global or the local space takes their
+// integers: SPIR-V casts these spaces only to the generic one, not to the
+// private one of the pseudo gathers.
+// CHECK-LABEL: @read_global___
+// CHECK-NOT: addrspacecast
+// CHECK: @llvm.genx.svm.gather
+// CHECK-LABEL: @read_local___
+// CHECK-NOT: addrspacecast
+// CHECK: @llvm.genx.svm.gather
+#define AS3 __attribute__((address_space(3)))
+int read_global(AS1 uniform int *varying p) { return *p; }
+int read_local(AS3 uniform int *uniform p, int i) { return p[i]; }
+
+// A gather or scatter through generic pointers takes their integers too: a
+// cast to the private space of the pseudo gathers would say that they point
+// to private memory, while they may point to global memory.
+// CHECK-LABEL: @read_generic___
+// CHECK-NOT: addrspacecast
+// CHECK: @llvm.genx.svm.gather
+// CHECK-LABEL: @write_generic___
+// CHECK-NOT: addrspacecast
+// CHECK: @llvm.genx.svm.scatter
+int read_generic(AS4 uniform int *varying p) { return *p; }
+void write_generic(AS4 uniform int *varying p, int v) { *p = v; }

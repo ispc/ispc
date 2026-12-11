@@ -2205,82 +2205,45 @@ llvm::Value *lExtendIntTo64(FunctionEmitContext *ctx, llvm::Value *value, const 
     }
 }
 
-/** Returns how the offset index * scale of an index of the given type may
-    wrap. The offset of an unsigned index is computed with nuw if it is then
-    zero-extended (32-bit addressing on a 64-bit target; nsw would make
-    offsets above INT32_MAX poison) or if the index was zero-extended to 64
-    bits; otherwise it may wrap, like the pointer it is added to.
- */
-static WrapSemantics lOffsetWrapSemantics(const Type *indexType, bool zeroExtended) {
-    if (indexType == nullptr || !indexType->IsUnsignedType()) {
-        return WrapSemantics::NSW;
-    }
-    return zeroExtended ? WrapSemantics::NUW : WrapSemantics::None;
-}
-
 /** Utility routine used by the GetElementPtrInst() methods; given a
     pointer to some type (either uniform or varying) and an index (also
     either uniform or varying), this returns the new pointer (varying if
     appropriate) given by offsetting the base pointer by the index times
     the size of the object that the pointer points to.
  */
+/** The type of a GEP that steps by n bytes: i8 or [n x i8]. */
+static llvm::Type *lBytesType(uint64_t n) {
+    return n == 1 ? LLVMTypes::Int8Type : llvm::ArrayType::get(LLVMTypes::Int8Type, n);
+}
+
+/** The largest of 8, 4, 2 and 1 that divides n. */
+static uint64_t lHardwareScale(uint64_t n) {
+    for (uint64_t h : {8, 4, 2}) {
+        if (n % h == 0) {
+            return h;
+        }
+    }
+    return 1;
+}
+
 llvm::Value *FunctionEmitContext::applyVaryingGEP(llvm::Value *basePtr, llvm::Value *index, const Type *ptrType,
                                                   const Type *indexType) {
-    // Find the scale factor for the index (i.e. the size of the object
-    // that the pointer(s) point(s) to.
+    // Find the scale factor for the index (i.e. the size in memory of the
+    // object that the pointer(s) point(s) to; a varying bool is stored as one
+    // byte per lane, but its register type is the mask type).
     const Type *scaleType = ptrType->GetBaseType();
-    llvm::Type *llvmScaleType = scaleType->LLVMType(g->ctx);
+    llvm::Type *llvmScaleType = scaleType->LLVMStorageType(g->ctx);
     Assert(llvmScaleType != nullptr);
-    llvm::Value *scale = g->target->SizeOf(llvmScaleType, bblock);
-
-    // Whether the offset or the index is extended to 64 bits, zero-extended if
-    // it is unsigned, see lOffsetWrapSemantics().
-    bool zeroExtended = g->target->is32Bit() == false && g->opt.force32BitAddressing == true;
+    const uint64_t scaleBytes = g->target->getDataLayout()->getTypeStoreSize(llvmScaleType);
+    const bool isUnsigned = indexType != nullptr && indexType->IsUnsignedType();
 
     bool indexIsVarying = llvm::isa<llvm::VectorType>(index->getType());
-    llvm::Value *offset = nullptr;
-    if (indexIsVarying == false) {
-        // Truncate or sign extend the index as appropriate to a 32 or
-        // 64-bit type.
-        if ((g->target->is32Bit() || g->opt.force32BitAddressing) && index->getType() == LLVMTypes::Int64Type) {
-            index = TruncInst(index, LLVMTypes::Int32Type);
-        } else if ((!g->target->is32Bit() && !g->opt.force32BitAddressing) &&
-                   index->getType() == LLVMTypes::Int32Type) {
-            index = lExtendIntTo64(this, index, indexType);
-            zeroExtended = true;
-        }
-
-        // do a scalar multiply to get the offset as index * scale and then
-        // smear the result out to be a vector; this is more efficient than
-        // first promoting both the scale and the index to vectors and then
-        // multiplying.
-        offset = BinaryOperator(llvm::Instruction::Mul, scale, index, scaleType,
-                                lOffsetWrapSemantics(indexType, zeroExtended));
-        offset = SmearUniform(offset);
-    } else {
-        // Similarly, truncate or sign extend the index to be a 32 or 64
-        // bit vector type
-        if ((g->target->is32Bit() || g->opt.force32BitAddressing) && index->getType() == LLVMTypes::Int64VectorType) {
-            index = TruncInst(index, LLVMTypes::Int32VectorType);
-        } else if ((!g->target->is32Bit() && !g->opt.force32BitAddressing) &&
-                   index->getType() == LLVMTypes::Int32VectorType) {
-            index = lExtendIntTo64(this, index, indexType);
-            zeroExtended = true;
-        }
-
-        scale = SmearUniform(scale);
-        Assert(index != nullptr);
-        // offset = index * scale
-        offset = BinaryOperator(llvm::Instruction::Mul, scale, index, scaleType,
-                                lOffsetWrapSemantics(indexType, zeroExtended),
-                                ((llvm::Twine("mul_") + scale->getName()) + "_") + index->getName());
-    }
-
-    // For 64-bit targets, if we've been doing our offset calculations in
-    // 32 bits, we still have to convert to a 64-bit value before we
-    // actually add the offset to the pointer.
-    if (g->target->is32Bit() == false && g->opt.force32BitAddressing == true) {
-        offset = lExtendIntTo64(this, offset, indexType, llvm::Twine(offset->getName()) + "_to_64");
+    llvm::Type *int32Type = indexIsVarying ? LLVMTypes::Int32VectorType : LLVMTypes::Int32Type;
+    llvm::Type *int64Type = indexIsVarying ? LLVMTypes::Int64VectorType : LLVMTypes::Int64Type;
+    // With 32-bit addressing, and on a 32-bit target, the index is truncated
+    // to 32 bits.
+    if ((g->target->is32Bit() || g->opt.force32BitAddressing) && index->getType() == int64Type) {
+        index = TruncInst(index, int32Type);
     }
 
     // Either the base pointer or the index must be varying for this method
@@ -2288,8 +2251,61 @@ llvm::Value *FunctionEmitContext::applyVaryingGEP(llvm::Value *basePtr, llvm::Va
     bool baseIsUniform = (llvm::isa<llvm::PointerType>(basePtr->getType()));
     AssertPos(currentPos, baseIsUniform == false || indexIsVarying == true);
 
-    // newPtr = ptr + offset
-    return VaryingByteGEP(basePtr, offset, llvm::Twine(basePtr->getName()) + "_offset");
+    // The GEP steps by the element (or by a part of it, see below) for each
+    // unit of its index, at the index width of the pointers. The index is
+    // the one of the program, extended as its type says:
+    //   64-bit addressing:           gep [S x i8], base, ext(i)
+    //   32-bit target:               gep [S x i8], base, i (wraps at 32 bits)
+    //   32-bit addressing on a 64-bit target, where the manual guarantees
+    //   that the byte offset i * S fits in 32 bits:
+    //     S = h * r, h the largest of 8, 4, 2, 1 that divides S:
+    //                                gep [h x i8], base, sext(mul i32 i, r)
+    //     unsigned i:                gep [h x i8], base, zext(mul i32 i, r)
+    //     --wrap-signed-int:         gep i8, base, ext(mul i32 i, S), which
+    //                                wraps at 32 bits by definition, also
+    //                                for an element of 2^31 bytes or more
+    //     an element of 2^31 bytes or more: gep [S x i8], base, ext(i)
+    // The split states the 32-bit rule in the IR: i * r fits in 32 bits as a
+    // signed value, and h is a hardware scale.
+    llvm::Type *elementType = lBytesType(scaleBytes);
+    llvm::Value *gepIndex = index;
+    if (g->target->is32Bit()) {
+        // The GEP index is 32 bits wide.
+    } else if (!g->opt.force32BitAddressing) {
+        if (index->getType() == int32Type) {
+            gepIndex = lExtendIntTo64(this, index, indexType);
+        }
+    } else if (g->wrapSignedInt) {
+        // The size is taken modulo 2^32, as the product wraps.
+        llvm::Value *offset = BinaryOperator(
+            llvm::Instruction::Mul, index, LLVMIntAsType((int32_t)(uint32_t)scaleBytes, int32Type), scaleType,
+            isUnsigned ? WrapSemantics::NUW : WrapSemantics::NSW, llvm::Twine("mul_") + index->getName());
+        gepIndex = lExtendIntTo64(this, offset, indexType, llvm::Twine(offset->getName()) + "_to_64");
+        elementType = LLVMTypes::Int8Type;
+    } else if (scaleBytes > (uint64_t)INT32_MAX) {
+        if (index->getType() == int32Type) {
+            gepIndex = lExtendIntTo64(this, index, indexType);
+        }
+    } else {
+        const uint64_t h = lHardwareScale(scaleBytes);
+        const uint64_t r = scaleBytes / h;
+        llvm::Value *part = index;
+        if (r != 1) {
+            part = BinaryOperator(llvm::Instruction::Mul, index, LLVMIntAsType((int64_t)r, int32Type), scaleType,
+                                  isUnsigned ? WrapSemantics::NUW : WrapSemantics::NSW,
+                                  llvm::Twine("mul_") + index->getName());
+        }
+        // An unsigned index is zero extended, as before: its loop counters
+        // then widen to 64 bits (i * r is below 2^31, but a sign extension
+        // of a counter incremented without nsw would stay in the loop).
+        gepIndex = lExtendIntTo64(this, part, indexType, llvm::Twine(part->getName()) + "_to_64");
+        elementType = lBytesType(h);
+    }
+
+    llvm::Instruction *inst = llvm::GetElementPtrInst::Create(elementType, basePtr, {gepIndex},
+                                                              llvm::Twine(basePtr->getName()) + "_offset", bblock);
+    AddDebugPos(inst);
+    return inst;
 }
 
 llvm::Value *FunctionEmitContext::VaryingByteGEP(llvm::Value *basePtr, llvm::Value *offsets, const llvm::Twine &name) {
@@ -2297,7 +2313,6 @@ llvm::Value *FunctionEmitContext::VaryingByteGEP(llvm::Value *basePtr, llvm::Val
         AssertPos(currentPos, m->errorCount > 0);
         return nullptr;
     }
-    AssertPos(currentPos, llvm::isa<llvm::VectorType>(offsets->getType()));
     AssertPos(currentPos, offsets->getType()->getScalarType() == LLVMTypes::PointerIntType);
     llvm::Instruction *inst = llvm::GetElementPtrInst::Create(LLVMTypes::Int8Type, basePtr, {offsets}, name, bblock);
     AddDebugPos(inst);
@@ -2586,36 +2601,33 @@ llvm::Value *FunctionEmitContext::AddElementOffset(AddressInfo *fullBasePtrInfo,
         resultPtr = llvm::GetElementPtrInst::Create(fullBasePtrInfo->getElementType(), basePtr, arrayRef,
                                                     name.isTriviallyEmpty() ? "struct_offset" : name, bblock);
     } else {
-        // Otherwise do the math to find the offset and add it to the given
-        // varying pointers
+        // Otherwise add the offset in bytes of the member or element, which
+        // is a constant, to the varying pointers.
         const StructType *st = CastType<StructType>(ptrType->GetBaseType());
-        llvm::Value *offset = nullptr;
+        const llvm::DataLayout *DL = g->target->getDataLayout();
+        uint64_t offsetBytes = 0;
         if (st != nullptr) {
-            // If the pointer is to a structure, Target::StructOffset() gives
-            // us the offset in bytes to the given element of the structure
-            offset = g->target->StructOffset(st->LLVMType(g->ctx), elementNum, bblock);
+            llvm::StructType *llvmStructType = llvm::dyn_cast_or_null<llvm::StructType>(st->LLVMType(g->ctx));
+            if (llvmStructType == nullptr || !llvmStructType->isSized()) {
+                AssertPos(currentPos, m->errorCount > 0);
+                return nullptr;
+            }
+            offsetBytes = DL->getStructLayout(llvmStructType)->getElementOffset(elementNum).getFixedValue();
         } else {
             // Otherwise we should have a vector or array here and the offset
-            // is given by the element number times the size of the element
-            // type of the vector.
+            // is given by the element number times the size in memory of the
+            // element type of the vector.
             const SequentialType *st = CastType<SequentialType>(ptrType->GetBaseType());
             AssertPos(currentPos, st != nullptr);
-            llvm::Type *elemLLVMType = st->GetElementType()->LLVMType(g->ctx);
+            llvm::Type *elemLLVMType = st->GetElementType()->LLVMStorageType(g->ctx);
             Assert(elemLLVMType);
-            llvm::Value *size = g->target->SizeOf(elemLLVMType, bblock);
-            llvm::Value *scale =
-                (g->target->is32Bit() || g->opt.force32BitAddressing) ? LLVMInt32(elementNum) : LLVMInt64(elementNum);
-            offset = BinaryOperator(llvm::Instruction::Mul, size, scale, nullptr, WrapSemantics::NSW);
+            offsetBytes = DL->getTypeStoreSize(elemLLVMType) * (uint64_t)elementNum;
         }
 
-        offset = SmearUniform(offset, "offset_smear");
-
-        if (g->target->is32Bit() == false && g->opt.force32BitAddressing == true) {
-            // If we're doing 32 bit addressing with a 64 bit target, although
-            // we did the math above in 32 bit, we need to go to 64 bit before
-            // we add the offset to the varying pointers.
-            offset = SExtInst(offset, LLVMTypes::Int64VectorType, "offset_to_64");
-        }
+        // The varying pointers are 64-bit on a 64-bit target, also with
+        // 32-bit addressing, so the offset is added at 64 bits there; on a
+        // 32-bit target the address wraps at 2^32.
+        llvm::Value *offset = g->target->is32Bit() ? LLVMInt32((int32_t)offsetBytes) : LLVMInt64((int64_t)offsetBytes);
 
         resultPtr = VaryingByteGEP(basePtr, offset, "struct_ptr_offset");
     }
@@ -2972,6 +2984,25 @@ void FunctionEmitContext::sliceSlots(llvm::Value *ptr, const PointerType *sliceP
     *offsetSlots = VaryingByteGEP(ptr, llvm::ConstantVector::get(offsetLanes), "slice_offset_slots");
 }
 
+/** The vector of pointers ptrs as the pointer operand of a pseudo gather or
+    scatter of type type, which takes only the addresses: in its address
+    space, with an addrspacecast if it is in another one. On Xe the pointers
+    keep their integers, as a varying pointer did as a vector of integers: a
+    cast of a generic pointer to the private space of the operand would say
+    that it points to private memory, while it may point to global memory. */
+static llvm::Value *lCastToAddressSpaceOf(FunctionEmitContext *ctx, llvm::Value *ptrs, llvm::Type *type) {
+    if (ptrs == nullptr || ptrs->getType() == type) {
+        return ptrs;
+    }
+    if (g->target->isXeTarget()) {
+        llvm::Type *intType = g->target->getDataLayout()->getIntPtrType(ptrs->getType());
+        llvm::Value *address =
+            ctx->CastInst(llvm::Instruction::PtrToInt, ptrs, intType, llvm::Twine(ptrs->getName()) + "_ptr2int");
+        return ctx->CastInst(llvm::Instruction::IntToPtr, address, type, llvm::Twine(ptrs->getName()) + "_cast");
+    }
+    return ctx->CastInst(llvm::Instruction::AddrSpaceCast, ptrs, type, llvm::Twine(ptrs->getName()) + "_cast");
+}
+
 llvm::Value *FunctionEmitContext::gather(llvm::Value *ptr, const PointerType *ptrType, llvm::Value *mask,
                                          const llvm::Twine &name) {
     // We should have a varying pointer if we get here...
@@ -3045,26 +3076,26 @@ llvm::Value *FunctionEmitContext::gather(llvm::Value *ptr, const PointerType *pt
     }
     const char *funcName = nullptr;
     if (pt != nullptr) {
-        funcName = g->target->is32Bit() ? builtin::__pseudo_gather32_i32 : builtin::__pseudo_gather64_i64;
+        funcName = g->target->is32Bit() ? builtin::__pseudo_gather_i32 : builtin::__pseudo_gather_i64;
     }
     // bool type is stored as i8.
     else if (returnType->IsBoolType()) {
-        funcName = g->target->is32Bit() ? builtin::__pseudo_gather32_i8 : builtin::__pseudo_gather64_i8;
+        funcName = builtin::__pseudo_gather_i8;
     } else if (llvmReturnType == LLVMTypes::DoubleVectorType) {
-        funcName = g->target->is32Bit() ? builtin::__pseudo_gather32_double : builtin::__pseudo_gather64_double;
+        funcName = builtin::__pseudo_gather_double;
     } else if (llvmReturnType == LLVMTypes::Int64VectorType) {
-        funcName = g->target->is32Bit() ? builtin::__pseudo_gather32_i64 : builtin::__pseudo_gather64_i64;
+        funcName = builtin::__pseudo_gather_i64;
     } else if (llvmReturnType == LLVMTypes::FloatVectorType) {
-        funcName = g->target->is32Bit() ? builtin::__pseudo_gather32_float : builtin::__pseudo_gather64_float;
+        funcName = builtin::__pseudo_gather_float;
     } else if (llvmReturnType == LLVMTypes::Float16VectorType) {
-        funcName = g->target->is32Bit() ? builtin::__pseudo_gather32_half : builtin::__pseudo_gather64_half;
+        funcName = builtin::__pseudo_gather_half;
     } else if (llvmReturnType == LLVMTypes::Int32VectorType) {
-        funcName = g->target->is32Bit() ? builtin::__pseudo_gather32_i32 : builtin::__pseudo_gather64_i32;
+        funcName = builtin::__pseudo_gather_i32;
     } else if (llvmReturnType == LLVMTypes::Int16VectorType) {
-        funcName = g->target->is32Bit() ? builtin::__pseudo_gather32_i16 : builtin::__pseudo_gather64_i16;
+        funcName = builtin::__pseudo_gather_i16;
     } else {
         AssertPos(currentPos, llvmReturnType == LLVMTypes::Int8VectorType);
-        funcName = g->target->is32Bit() ? builtin::__pseudo_gather32_i8 : builtin::__pseudo_gather64_i8;
+        funcName = builtin::__pseudo_gather_i8;
     }
 
     llvm::Function *gatherFunc = m->module->getFunction(funcName);
@@ -3077,8 +3108,9 @@ llvm::Value *FunctionEmitContext::gather(llvm::Value *ptr, const PointerType *pt
     }
 #endif
 
-    // The pseudo gathers take the addresses as integers.
-    llvm::Value *gatherCall = CallInst(gatherFunc, nullptr, PtrToIntInst(ptr), mask, name);
+    // The pseudo gathers take pointers of one address space.
+    ptr = lCastToAddressSpaceOf(this, ptr, gatherFunc->getFunctionType()->getParamType(0));
+    llvm::Value *gatherCall = CallInst(gatherFunc, nullptr, ptr, mask, name);
     addMemoryAccessId(gatherCall);
 
     // Add metadata about the source file location so that the
@@ -3487,23 +3519,23 @@ void FunctionEmitContext::scatter(llvm::Value *value, llvm::Value *ptr, const Ty
     }
     const char *funcName = nullptr;
     if (pt != nullptr) {
-        funcName = g->target->is32Bit() ? builtin::__pseudo_scatter32_i32 : builtin::__pseudo_scatter64_i64;
+        funcName = g->target->is32Bit() ? builtin::__pseudo_scatter_i32 : builtin::__pseudo_scatter_i64;
         // Pointers are scattered as integers.
         value = PtrToIntInst(value);
     } else if (llvmStorageType == LLVMTypes::DoubleVectorType) {
-        funcName = g->target->is32Bit() ? builtin::__pseudo_scatter32_double : builtin::__pseudo_scatter64_double;
+        funcName = builtin::__pseudo_scatter_double;
     } else if (llvmStorageType == LLVMTypes::Int64VectorType) {
-        funcName = g->target->is32Bit() ? builtin::__pseudo_scatter32_i64 : builtin::__pseudo_scatter64_i64;
+        funcName = builtin::__pseudo_scatter_i64;
     } else if (llvmStorageType == LLVMTypes::FloatVectorType) {
-        funcName = g->target->is32Bit() ? builtin::__pseudo_scatter32_float : builtin::__pseudo_scatter64_float;
+        funcName = builtin::__pseudo_scatter_float;
     } else if (llvmStorageType == LLVMTypes::Float16VectorType) {
-        funcName = g->target->is32Bit() ? builtin::__pseudo_scatter32_half : builtin::__pseudo_scatter64_half;
+        funcName = builtin::__pseudo_scatter_half;
     } else if (llvmStorageType == LLVMTypes::Int32VectorType) {
-        funcName = g->target->is32Bit() ? builtin::__pseudo_scatter32_i32 : builtin::__pseudo_scatter64_i32;
+        funcName = builtin::__pseudo_scatter_i32;
     } else if (llvmStorageType == LLVMTypes::Int16VectorType) {
-        funcName = g->target->is32Bit() ? builtin::__pseudo_scatter32_i16 : builtin::__pseudo_scatter64_i16;
+        funcName = builtin::__pseudo_scatter_i16;
     } else if (llvmStorageType == LLVMTypes::Int8VectorType) {
-        funcName = g->target->is32Bit() ? builtin::__pseudo_scatter32_i8 : builtin::__pseudo_scatter64_i8;
+        funcName = builtin::__pseudo_scatter_i8;
     }
 
     llvm::Function *scatterFunc = m->module->getFunction(funcName);
@@ -3517,9 +3549,8 @@ void FunctionEmitContext::scatter(llvm::Value *value, llvm::Value *ptr, const Ty
         mask = XeSimdCFPredicate(mask);
     }
 #endif
-    // The pseudo scatters take the addresses as integers.
     std::vector<llvm::Value *> args;
-    args.push_back(PtrToIntInst(ptr));
+    args.push_back(lCastToAddressSpaceOf(this, ptr, scatterFunc->getFunctionType()->getParamType(0)));
     args.push_back(value);
     args.push_back(mask);
     llvm::Value *inst = CallInst(scatterFunc, nullptr, args);
@@ -3875,7 +3906,12 @@ llvm::Value *FunctionEmitContext::CallInst(llvm::Value *func, const FunctionType
     // passed arguments if needed
     if (g->target->isXeTarget() && funcType) {
 #ifdef ISPC_XE_ENABLED
-        llvm::FunctionType *llvmFuncType = funcType->LLVMFunctionType(g->ctx, disableMask);
+        // The signature of a known function as it was declared: the pseudo
+        // memory operations keep vectors of pointers
+        // (FunctionType::CreateLLVMFunction()).
+        llvm::Function *callee = llvm::dyn_cast<llvm::Function>(func);
+        llvm::FunctionType *llvmFuncType =
+            callee != nullptr ? callee->getFunctionType() : funcType->LLVMFunctionType(g->ctx, disableMask);
         Assert(args.size() <= llvmFuncType->getFunctionNumParams());
         for (size_t i = 0; i < args.size(); i++) {
             llvm::Value *adrCast = args[i];
@@ -4329,24 +4365,14 @@ llvm::Value *FunctionEmitContext::addVaryingOffsetsIfNeeded(llvm::Value *ptr, co
     // Find the size of a uniform element of the varying type
     llvm::Type *llvmBaseUniformType = baseType->GetAsUniformType()->LLVMType(g->ctx);
     Assert(llvmBaseUniformType);
-    llvm::Value *unifSize = g->target->SizeOf(llvmBaseUniformType, bblock);
-    unifSize = SmearUniform(unifSize);
+    uint64_t unifSize = g->target->getDataLayout()->getTypeStoreSize(llvmBaseUniformType);
 
-    // Compute offset = <0, 1, .. > * unifSize
-    bool is32bits = g->target->is32Bit() || g->opt.force32BitAddressing;
-    llvm::Value *varyingOffsets = ProgramIndexVector(is32bits);
-
-    llvm::Value *offset =
-        BinaryOperator(llvm::Instruction::Mul, unifSize, varyingOffsets, nullptr, WrapSemantics::None);
-
-    if (g->opt.force32BitAddressing == true && g->target->is32Bit() == false) {
-        // On 64-bit targets where we're doing 32-bit addressing
-        // calculations, we need to convert to an i64 vector before adding
-        // to the pointer
-        offset = SExtInst(offset, LLVMTypes::Int64VectorType, "offset_to_64");
+    // The byte offsets <0, 1, ...> * unifSize, constants at the pointer width.
+    llvm::SmallVector<llvm::Constant *, ISPC_MAX_NVEC> offsets;
+    for (int i = 0; i < g->target->getVectorWidth(); ++i) {
+        offsets.push_back(llvm::ConstantInt::get(LLVMTypes::PointerIntType, i * unifSize));
     }
-
-    return VaryingByteGEP(ptr, offset, llvm::Twine(ptr->getName()) + "_lane_offset");
+    return VaryingByteGEP(ptr, llvm::ConstantVector::get(offsets), llvm::Twine(ptr->getName()) + "_lane_offset");
 }
 
 CFInfo *FunctionEmitContext::popCFState() {

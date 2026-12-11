@@ -192,9 +192,27 @@ static bool lReplacePseudoGS(llvm::CallInst *callInst) {
     bool gotPosition = LLVMGetSourcePosFromMetadata(callInst, &pos);
 
     llvm::Module *M = callInst->getModule();
+    // The general pseudo forms take a vector of pointers, their lowerings
+    // integers: of the pointer width for gathers and scatters, of 64 bits
+    // for prefetches.
+    llvm::Value *ints = nullptr;
+    if (op->form() == MemoryOpForm::General && op->offsetBits() == 0) {
+        llvm::Value *ptrs = callInst->getArgOperand(op->layout.addresses);
+        const llvm::DataLayout &DL = M->getDataLayout();
+        unsigned bits = isPrefetch ? 64 : DL.getPointerSizeInBits(ptrs->getType()->getPointerAddressSpace());
+        lowered.offsetBits = bits;
+        llvm::Type *intType =
+            llvm::FixedVectorType::get(llvm::IntegerType::get(M->getContext(), bits),
+                                       llvm::cast<llvm::FixedVectorType>(ptrs->getType())->getNumElements());
+        ints = new llvm::PtrToIntInst(ptrs, intType, llvm::Twine(ptrs->getName()) + "_ptr2int",
+                                      ISPC_INSERTION_POINT_INSTRUCTION(callInst));
+    }
     llvm::Function *target = GetMemoryOpFunction(M, lowered);
     Assert(target != nullptr);
     callInst->setCalledFunction(target);
+    if (ints != nullptr) {
+        callInst->setArgOperand(op->layout.addresses, ints);
+    }
     // Check for alloca and if not alloca - generate __gather and change arguments
     if (gotPosition && (g->target->getVectorWidth() > 1) && (g->opt.level > 0)) {
         if (isGather) {
@@ -313,18 +331,16 @@ static llvm::Value *lExtendTo64(llvm::IRBuilder<> &B, llvm::Value *v, bool nonNe
 }
 
 /** The address base + offset * scale + delta of one lane of a gather or
-    scatter, computed as the builtin it replaces did (lHasGenericIspcBuiltin()).
-    The builtins of generic.ispc and the base+offsets gathers of util.m4 and
-    util-xe.m4 compute offset * scale + delta at the width of the offsets and
-    sign extend it; with 64-bit offsets, generic.ispc sign extends the scale
-    and util.m4 and util-xe.m4 zero extend it. generic.ispc then adds the
-    result to the base as integers: the address is not based on the base,
+    scatter, computed as the builtin it replaces did (lHasGenericIspcBuiltin()):
+    the offset, the scale and the delta are sign extended to 64 bits and the
+    offset is scaled after the extension, so the address doesn't wrap where
+    the 32-bit product would. The builtins of util.m4 and util-xe.m4 add the
+    offset and the delta to the base with getelementptr. Those of generic.ispc
+    add them to the base as integers: the address is not based on the base,
     which ImproveMemoryOps may have recovered from integer arithmetic that
     reaches another object (#3983), so alias analysis doesn't take it as an
-    access of the base. The other builtins of util.m4 sign
-    extend each operand and scale after the extension, as the hardware does.
-    With vectors of offsets and deltas, it is the vector of the addresses of
-    all lanes. */
+    access of the base. With vectors of offsets and deltas, it is the vector
+    of the addresses of all lanes. */
 static llvm::Value *lOffsetAddress(llvm::IRBuilder<> &B, llvm::CallInst *call, const MemoryOp *op, llvm::Value *offset,
                                    llvm::Value *delta, bool offsetNonNegative = false, bool deltaNonNegative = false) {
     const MemoryOpLayout &L = op->layout;
@@ -335,29 +351,22 @@ static llvm::Value *lOffsetAddress(llvm::IRBuilder<> &B, llvm::CallInst *call, c
         scale = B.CreateVectorSplat(vt->getNumElements(), scale);
     }
     llvm::Type *offset64 = offset->getType()->getWithNewBitWidth(64);
-    bool generic = lHasGenericIspcBuiltin(op);
-    if (generic || (op->kind() == MemoryOpKind::Gather && op->form() == MemoryOpForm::BaseOffsets)) {
-        llvm::Value *bytes = B.CreateMul(offset, generic ? B.CreateSExtOrTrunc(scale, offset->getType())
-                                                         : B.CreateZExtOrTrunc(scale, offset->getType()));
-        if (delta != nullptr) {
-            bytes = B.CreateAdd(bytes, delta);
-        }
-        bytes = B.CreateSExt(bytes, offset64);
-        if (!generic) {
-            return B.CreateGEP(B.getInt8Ty(), base, bytes);
-        }
-        llvm::Value *address = B.CreatePtrToInt(base, B.getInt64Ty());
-        llvm::Type *ptrType = base->getType();
-        if (vt != nullptr) {
-            address = B.CreateVectorSplat(vt->getNumElements(), address);
-            ptrType = llvm::FixedVectorType::get(ptrType, vt->getNumElements());
-        }
-        return B.CreateIntToPtr(B.CreateAdd(address, bytes), ptrType);
-    }
     llvm::Value *offsetBytes = lExtendTo64(B, offset, offsetNonNegative);
     offsetBytes = B.CreateMul(offsetBytes, B.CreateSExt(scale, offset64));
-    llvm::Value *ptr = B.CreateGEP(B.getInt8Ty(), base, offsetBytes);
-    return delta == nullptr ? ptr : B.CreateGEP(B.getInt8Ty(), ptr, lExtendTo64(B, delta, deltaNonNegative));
+    if (!lHasGenericIspcBuiltin(op)) {
+        llvm::Value *ptr = B.CreateGEP(B.getInt8Ty(), base, offsetBytes);
+        return delta == nullptr ? ptr : B.CreateGEP(B.getInt8Ty(), ptr, lExtendTo64(B, delta, deltaNonNegative));
+    }
+    if (delta != nullptr) {
+        offsetBytes = B.CreateAdd(offsetBytes, lExtendTo64(B, delta, deltaNonNegative));
+    }
+    llvm::Value *address = B.CreatePtrToInt(base, B.getInt64Ty());
+    llvm::Type *ptrType = base->getType();
+    if (vt != nullptr) {
+        address = B.CreateVectorSplat(vt->getNumElements(), address);
+        ptrType = llvm::FixedVectorType::get(ptrType, vt->getNumElements());
+    }
+    return B.CreateIntToPtr(B.CreateAdd(address, offsetBytes), ptrType);
 }
 
 /** True if v is a vector constant whose elements are all non-negative

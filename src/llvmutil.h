@@ -428,10 +428,9 @@ extern void FixFunctionAttribute(llvm::Function &Fn, llvm::Attribute::AttrKind a
     pointers to the same layout with vectors of pointer-sized integers, and
     their initializers to match. LLVM 23 and later can't emit the
     initializer of a global vector of null pointers (the AsmPrinter asserts
-    on it), and the optimizer, which sees varying addresses as integers,
-    folds loads from the globals only when they hold integers: called before
-    optimization, once the IR is generated and the standard library is
-    linked. */
+    on it), and LLVM folds loads of pointers from the globals only when they
+    hold pointers: called once optimization is done, before the outputs are
+    written. */
 extern void LLVMStorePointerVectorGlobalsAsIntegers(llvm::Module *M);
 
 /** Whether a pointer can be converted from address space fromAS to toAS

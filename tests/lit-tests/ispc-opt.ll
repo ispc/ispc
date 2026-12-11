@@ -2,7 +2,6 @@
 
 ; CHECK-PRINT: Module passes:
 ; CHECK-PRINT-NEXT:   remove-persistent-funcs
-; CHECK-PRINT-NEXT:   lower-varying-geps
 ; CHECK-PRINT-NEXT: Function passes:
 ; CHECK-PRINT-NEXT:   gather-coalesce
 ; CHECK-PRINT-NEXT:   improve-memory-ops
@@ -12,10 +11,13 @@
 ; CHECK-PRINT-NEXT:   is-compile-time-constant
 ; CHECK-PRINT-NEXT:   lower-ispc-intrinsics
 ; CHECK-PRINT-NEXT:   lower-amx-builtins
+; CHECK-PRINT-NEXT:   lower-pointer-vectors
 ; CHECK-PRINT-NEXT:   peephole
 ; CHECK-PRINT-NEXT:   replace-masked-memory-ops
 ; CHECK-PRINT-NEXT:   replace-pseudo-memory-ops
 ; CHECK-PRINT-NEXT:   replace-stdlib-shift
+; CHECK-PRINT-NEXT:   scalarize
+; CHECK-PRINT-NEXT:   split-uniform-lanes
 
 ; RUN: not %{ispc-opt} --passes=unknown %s -o - 2>&1 | FileCheck --check-prefix=CHECK-UNKNOWN %s
 ; CHECK-UNKNOWN: Error: Unknown pass: unknown

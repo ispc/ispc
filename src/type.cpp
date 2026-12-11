@@ -13,6 +13,7 @@
 #include "func.h"
 #include "llvmutil.h"
 #include "module.h"
+#include "opt/MemoryOpRegistry.h"
 #include "sym.h"
 
 #include <cstring>
@@ -3230,7 +3231,8 @@ static llvm::Type *lPointersAsIntegers(const Type *type, llvm::Type *llvmType, l
     return llvmType;
 }
 
-std::vector<llvm::Type *> FunctionType::LLVMFunctionArgTypes(llvm::LLVMContext *ctx, bool removeMask) const {
+std::vector<llvm::Type *> FunctionType::LLVMFunctionArgTypes(llvm::LLVMContext *ctx, bool removeMask,
+                                                             bool xePointersAsIntegers) const {
     // Get the LLVM Type *s for the function arguments
     std::vector<llvm::Type *> llvmArgTypes;
     for (unsigned int i = 0; i < paramTypes.size(); ++i) {
@@ -3269,7 +3271,7 @@ std::vector<llvm::Type *> FunctionType::LLVMFunctionArgTypes(llvm::LLVMContext *
         // (FunctionEmitContext::XeUpdateAddrSpaceForParam()); the function
         // entry stores the integers to the memory of the parameter, which
         // has the layout of the pointers.
-        if (g->target->isXeTarget() && argType->IsPointerType()) {
+        if (g->target->isXeTarget() && xePointersAsIntegers && argType->IsPointerType()) {
             castedArgType = lPointersAsIntegers(argType, castedArgType, ctx);
         }
 
@@ -3299,12 +3301,13 @@ std::vector<llvm::Type *> FunctionType::LLVMFunctionArgTypes(llvm::LLVMContext *
     return llvmArgTypes;
 }
 
-llvm::FunctionType *FunctionType::LLVMFunctionType(llvm::LLVMContext *ctx, bool removeMask) const {
+llvm::FunctionType *FunctionType::LLVMFunctionType(llvm::LLVMContext *ctx, bool removeMask,
+                                                   bool xePointersAsIntegers) const {
     if (!g->target->isXeTarget() && IsTask() == true) {
         Assert(removeMask == false);
     }
 
-    std::vector<llvm::Type *> llvmArgTypes = LLVMFunctionArgTypes(ctx, removeMask);
+    std::vector<llvm::Type *> llvmArgTypes = LLVMFunctionArgTypes(ctx, removeMask, xePointersAsIntegers);
 
     std::vector<llvm::Type *> callTypes;
     if (IsTask() && (!g->target->isXeTarget())) {
@@ -3348,7 +3351,9 @@ llvm::FunctionType *FunctionType::LLVMFunctionType(llvm::LLVMContext *ctx, bool 
         // varying slice pointer, as integers: the device compiler doesn't
         // take a vector of pointers as a return value, and the SYCL backend
         // and the external ABI return them so.
-        llvmReturnType = lPointersAsIntegers(retType, llvmReturnType, ctx);
+        if (xePointersAsIntegers) {
+            llvmReturnType = lPointersAsIntegers(retType, llvmReturnType, ctx);
+        }
     }
     if (llvmReturnType == nullptr) {
         return nullptr;
@@ -3358,7 +3363,11 @@ llvm::FunctionType *FunctionType::LLVMFunctionType(llvm::LLVMContext *ctx, bool 
 
 llvm::Function *FunctionType::CreateLLVMFunction(const std::string &name, llvm::LLVMContext *ctx,
                                                  bool disableMask) const {
-    llvm::FunctionType *llvmFunctionType = LLVMFunctionType(ctx, disableMask);
+    // The pseudo memory operations take varying addresses as vectors of
+    // pointers also on Xe: they don't reach the device compiler.
+    const MemoryOp *op = LookupMemoryOp(name);
+    bool xePointersAsIntegers = op == nullptr || op->flavor() != MemoryOpFlavor::Pseudo;
+    llvm::FunctionType *llvmFunctionType = LLVMFunctionType(ctx, disableMask, xePointersAsIntegers);
     if (llvmFunctionType == nullptr) {
         return nullptr;
     }

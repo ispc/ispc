@@ -10,13 +10,13 @@ struct S {
 S v;
 
 // CHECK-LABEL: @foo1
-// CHECK: __pseudo_gather64_i32
+// CHECK: __pseudo_gather_i32
 // CHECK: __pseudo_masked_store_i32
 uint32 foo1(int i) {
     return ((S*)(&v) + i)->a;
 }
 // CHECK-LABEL: @foo2
-// CHECK: __pseudo_gather64_i32
+// CHECK: __pseudo_gather_i32
 // CHECK: __pseudo_masked_store_i32
 uint32 foo2(int i) {
     return (*((S*)(&v) + i)).a;

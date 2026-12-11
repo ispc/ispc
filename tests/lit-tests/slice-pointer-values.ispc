@@ -18,11 +18,11 @@ struct B {
 // 8 bytes after its pointer, then both parts of the first lane that is on are
 // taken.
 // CHECK-LABEL: @load_bound___
-// CHECK: %slice_offset_slots = add <4 x i64> %{{.*}}, {{.*}}8
+// CHECK: %slice_offset_slots = getelementptr i8, <4 x ptr> %{{.*}}, <4 x i64> splat (i64 8)
 // CHECK: %_slice_ptr = insertvalue { <4 x ptr>, <4 x i32> } poison, <4 x ptr> %{{.*}}, 0
 // CHECK: insertvalue { <4 x ptr>, <4 x i32> } %_slice_ptr, <4 x i32> %{{.*}}, 1
 // CHECK: [[LANE:%.*]] = call i64 @llvm.cttz.i64
-// CHECK: %umasked_slice_elem = extractelement <4 x i64> %{{.*}}, i64 [[LANE]]
+// CHECK: %umasked_slice_elem = extractelement <4 x ptr> %{{.*}}, i64 [[LANE]]
 // CHECK: %umasked_slice_elem{{[0-9]+}} = extractelement <4 x i32> %{{.*}}, i64 [[LANE]]
 // CHECK: ret
 uniform int load_bound(uniform B *varying q) {
@@ -39,12 +39,12 @@ bool null_cmp() { return t[programIndex] == NULL; }
 
 // A gather of two entries of a table indexed by lane & 1 isn't a broadcast:
 // the lanes differ although a bitcast makes it look so.
-// Both entries are read.
+// Both entries are read, by one 8-byte load.
 // CHECK-LABEL: @two_entries___
 // CHECK: ret <4 x i32>
 // O2-LABEL: @two_entries___
-// O2: load i32, ptr %{{.*}}
-// O2: add i64 %a, 4
-// O2: load i32, ptr %{{.*}}
+// O2: load i64, ptr %{{.*}}
+// O2: bitcast <2 x i64> %{{.*}} to <4 x i32>
+// O2-COUNT-4: extractelement <4 x i32>
 // O2: ret <4 x i32>
 unmasked int two_entries(uniform int p[], uniform uintptr_t a) { return p[((uniform int *uniform)a)[programIndex & 1]]; }

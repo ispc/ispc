@@ -1353,7 +1353,7 @@ static inline void prefetch_l1(const void *varying ptr) {
     if (__have_xe_prefetch) {
         __prefetch_read_sized_varying_1((int64)ptr, (uniform int8)PREFETCH_DATASIZE_DEFAULT, (IntMaskType)__mask);
     } else {
-        __pseudo_prefetch_read_varying_1((int64)ptr, (IntMaskType)__mask);
+        __pseudo_prefetch_read_varying_1((void *varying)ptr, (IntMaskType)__mask);
     }
 }
 
@@ -1361,7 +1361,7 @@ static inline void prefetch_l1(const void *varying ptr, uniform int8 size) {
     if (__have_xe_prefetch) {
         __prefetch_read_sized_varying_1((int64)ptr, size, (IntMaskType)__mask);
     } else {
-        __pseudo_prefetch_read_varying_1((int64)ptr, (IntMaskType)__mask);
+        __pseudo_prefetch_read_varying_1((void *varying)ptr, (IntMaskType)__mask);
     }
 }
 
@@ -1369,7 +1369,7 @@ static inline void prefetch_l2(const void *varying ptr) {
     if (__have_xe_prefetch) {
         __prefetch_read_sized_varying_2((int64)ptr, (uniform int8)PREFETCH_DATASIZE_DEFAULT, (IntMaskType)__mask);
     } else {
-        __pseudo_prefetch_read_varying_2((int64)ptr, (IntMaskType)__mask);
+        __pseudo_prefetch_read_varying_2((void *varying)ptr, (IntMaskType)__mask);
     }
 }
 
@@ -1377,7 +1377,7 @@ static inline void prefetch_l2(const void *varying ptr, uniform int8 size) {
     if (__have_xe_prefetch) {
         __prefetch_read_sized_varying_2((int64)ptr, size, (IntMaskType)__mask);
     } else {
-        __pseudo_prefetch_read_varying_2((int64)ptr, (IntMaskType)__mask);
+        __pseudo_prefetch_read_varying_2((void *varying)ptr, (IntMaskType)__mask);
     }
 }
 
@@ -1385,7 +1385,7 @@ static inline void prefetch_l3(const void *varying ptr) {
     if (__have_xe_prefetch) {
         __prefetch_read_sized_varying_3((int64)ptr, (uniform int8)PREFETCH_DATASIZE_DEFAULT, (IntMaskType)__mask);
     } else {
-        __pseudo_prefetch_read_varying_3((int64)ptr, (IntMaskType)__mask);
+        __pseudo_prefetch_read_varying_3((void *varying)ptr, (IntMaskType)__mask);
     }
 }
 
@@ -1393,7 +1393,7 @@ static inline void prefetch_l3(const void *varying ptr, uniform int8 size) {
     if (__have_xe_prefetch) {
         __prefetch_read_sized_varying_3((int64)ptr, size, (IntMaskType)__mask);
     } else {
-        __pseudo_prefetch_read_varying_3((int64)ptr, (IntMaskType)__mask);
+        __pseudo_prefetch_read_varying_3((void *varying)ptr, (IntMaskType)__mask);
     }
 }
 
@@ -1401,7 +1401,7 @@ static inline void prefetch_nt(const void *varying ptr) {
     if (__have_xe_prefetch) {
         __prefetch_read_sized_varying_nt((int64)ptr, (uniform int8)PREFETCH_DATASIZE_DEFAULT, (IntMaskType)__mask);
     } else {
-        __pseudo_prefetch_read_varying_nt((int64)ptr, (IntMaskType)__mask);
+        __pseudo_prefetch_read_varying_nt((void *varying)ptr, (IntMaskType)__mask);
     }
 }
 
@@ -1409,20 +1409,20 @@ static inline void prefetch_nt(const void *varying ptr, uniform int8 size) {
     if (__have_xe_prefetch) {
         __prefetch_read_sized_varying_nt((int64)ptr, size, (IntMaskType)__mask);
     } else {
-        __pseudo_prefetch_read_varying_nt((int64)ptr, (IntMaskType)__mask);
+        __pseudo_prefetch_read_varying_nt((void *varying)ptr, (IntMaskType)__mask);
     }
 }
 
 __declspec(safe, cost1) static inline void prefetchw_l1(const void *varying ptr) {
-    __pseudo_prefetch_write_varying_1((int64)ptr, (IntMaskType)__mask);
+    __pseudo_prefetch_write_varying_1((void *varying)ptr, (IntMaskType)__mask);
 }
 
 __declspec(safe, cost1) static inline void prefetchw_l2(const void *varying ptr) {
-    __pseudo_prefetch_write_varying_2((int64)ptr, (IntMaskType)__mask);
+    __pseudo_prefetch_write_varying_2((void *varying)ptr, (IntMaskType)__mask);
 }
 
 __declspec(safe, cost1) static inline void prefetchw_l3(const void *varying ptr) {
-    __pseudo_prefetch_write_varying_3((int64)ptr, (IntMaskType)__mask);
+    __pseudo_prefetch_write_varying_3((void *varying)ptr, (IntMaskType)__mask);
 }
 
 ///////////////////////////////////////////////////////////////////////////

@@ -508,9 +508,9 @@ list(APPEND OPT_SOURCES
     src/opt/LowerISPCIntrinsics.cpp
     src/opt/LowerISPCIntrinsics.h
     src/opt/LowerAMXBuiltinsPass.cpp
-    src/opt/LowerVaryingGEPs.cpp
-    src/opt/LowerVaryingGEPs.h
     src/opt/LowerAMXBuiltinsPass.h
+    src/opt/LowerPointerVectors.cpp
+    src/opt/LowerPointerVectors.h
     src/opt/MangleOpenCLBuiltins.cpp
     src/opt/MangleOpenCLBuiltins.h
     src/opt/MemoryAccess.cpp
@@ -531,6 +531,8 @@ list(APPEND OPT_SOURCES
     src/opt/ReplaceStdlibShiftPass.h
     src/opt/ScalarizePass.cpp
     src/opt/ScalarizePass.h
+    src/opt/SplitUniformLanes.cpp
+    src/opt/SplitUniformLanes.h
     src/opt/FastMath.cpp
     src/opt/FastMath.h
     src/opt/XeGatherCoalescePass.cpp

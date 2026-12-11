@@ -387,6 +387,9 @@ typedef uniform int8 *uniform opaque_ptr_t;
 // Macros for attributes
 #define ISPC_NOESCAPE __attribute__((noescape))
 #define ISPC_ADDRSPACE(N) __attribute__((address_space(N)))
+// The gathers that take a vector of pointers read any memory: an
+// argmem-only effect would let LLVM delete a store that they read, since its
+// alias analysis doesn't look into vectors of pointers.
 #define ISPC_READONLY __attribute__((memory("read")))
 #define ISPC_READNONE __attribute__((memory("none")))
 #define ISPC_BUILTINS_ATTRS __attribute__((unmangled)) __attribute__((cdecl)) unmasked
@@ -426,36 +429,22 @@ ISPC_BUILTINS_ATTRS noinline void __pseudo_masked_store_i64(ISPC_NOESCAPE varyin
 ISPC_BUILTINS_ATTRS noinline void __pseudo_masked_store_double(ISPC_NOESCAPE varying double *uniform, varying double,
                                                                UIntMaskType);
 
-// Declare the pseudo-gather functions.  When the ispc front-end needs
-// to perform a gather, it generates a call to one of these functions,
-// which ideally have these signatures:
+// Declare the pseudo-gather functions. When the ispc front-end needs to
+// perform a gather, it generates a call to one of these functions with the
+// addresses of the lanes, a vector of pointers.
 //
-// varying int8  __pseudo_gather_i8(varying int8 *, mask)
-// varying int16 __pseudo_gather_i16(varying int16 *, mask)
-// varying float16 __pseudo_gather_half(varying float16 *, mask)
-// varying int32 __pseudo_gather_i32(varying int32 *, mask)
-// varying float __pseudo_gather_float(varying float *, mask)
-// varying int64 __pseudo_gather_i64(varying int64 *, mask)
-// varying double __pseudo_gather_double(varying double *, mask)
-//
-// However, vectors of pointers weren not legal in LLVM until recently, so
-// instead, it emits calls to functions that either take vectors of int32s
-// or int64s, depending on the compilation target.
+// They read memory but take no pointer argument, so they must not be
+// declared to access only their arguments (memory(argmem: read)): LLVM's
+// alias analysis doesn't look into vectors of pointers, and would let a store
+// that a gather reads be removed.
 
-ISPC_BUILTINS_ATTRS ISPC_READONLY varying int8 __pseudo_gather32_i8(varying int32, UIntMaskType);
-ISPC_BUILTINS_ATTRS ISPC_READONLY varying int16 __pseudo_gather32_i16(varying int32, UIntMaskType);
-ISPC_BUILTINS_ATTRS ISPC_READONLY varying float16 __pseudo_gather32_half(varying int32, UIntMaskType);
-ISPC_BUILTINS_ATTRS ISPC_READONLY varying int32 __pseudo_gather32_i32(varying int32, UIntMaskType);
-ISPC_BUILTINS_ATTRS ISPC_READONLY varying float __pseudo_gather32_float(varying int32, UIntMaskType);
-ISPC_BUILTINS_ATTRS ISPC_READONLY varying int64 __pseudo_gather32_i64(varying int32, UIntMaskType);
-ISPC_BUILTINS_ATTRS ISPC_READONLY varying double __pseudo_gather32_double(varying int32, UIntMaskType);
-ISPC_BUILTINS_ATTRS ISPC_READONLY varying int8 __pseudo_gather64_i8(varying int64, UIntMaskType);
-ISPC_BUILTINS_ATTRS ISPC_READONLY varying int16 __pseudo_gather64_i16(varying int64, UIntMaskType);
-ISPC_BUILTINS_ATTRS ISPC_READONLY varying float16 __pseudo_gather64_half(varying int64, UIntMaskType);
-ISPC_BUILTINS_ATTRS ISPC_READONLY varying int32 __pseudo_gather64_i32(varying int64, UIntMaskType);
-ISPC_BUILTINS_ATTRS ISPC_READONLY varying float __pseudo_gather64_float(varying int64, UIntMaskType);
-ISPC_BUILTINS_ATTRS ISPC_READONLY varying int64 __pseudo_gather64_i64(varying int64, UIntMaskType);
-ISPC_BUILTINS_ATTRS ISPC_READONLY varying double __pseudo_gather64_double(varying int64, UIntMaskType);
+ISPC_BUILTINS_ATTRS ISPC_READONLY varying int8 __pseudo_gather_i8(void *varying, UIntMaskType);
+ISPC_BUILTINS_ATTRS ISPC_READONLY varying int16 __pseudo_gather_i16(void *varying, UIntMaskType);
+ISPC_BUILTINS_ATTRS ISPC_READONLY varying float16 __pseudo_gather_half(void *varying, UIntMaskType);
+ISPC_BUILTINS_ATTRS ISPC_READONLY varying int32 __pseudo_gather_i32(void *varying, UIntMaskType);
+ISPC_BUILTINS_ATTRS ISPC_READONLY varying float __pseudo_gather_float(void *varying, UIntMaskType);
+ISPC_BUILTINS_ATTRS ISPC_READONLY varying int64 __pseudo_gather_i64(void *varying, UIntMaskType);
+ISPC_BUILTINS_ATTRS ISPC_READONLY varying double __pseudo_gather_double(void *varying, UIntMaskType);
 
 // The ImproveMemoryOps optimization pass finds these calls and then
 // tries to convert them to be calls to gather functions that take a uniform
@@ -551,30 +540,15 @@ ISPC_BUILTINS_ATTRS ISPC_READONLY varying double
 __pseudo_gather_base_offsets64_double(ISPC_NOESCAPE uniform int8 *uniform, uniform int32, varying int64, UIntMaskType);
 
 // Similarly to the pseudo-gathers defined above, we also declare undefined
-// pseudo-scatter instructions with signatures:
-//
-// void __pseudo_scatter_i8 (varying int8 *, varying int8 values, mask)
-// void __pseudo_scatter_i16(varying int16 *, varying int16 values, mask)
-// void __pseudo_scatter_half(varying float16 *, varying float16 values, mask)
-// void __pseudo_scatter_i32(varying int32 *, varying int32 values, mask)
-// void __pseudo_scatter_float(varying float *, varying float values, mask)
-// void __pseudo_scatter_i64(varying int64 *, varying int64 values, mask)
-// void __pseudo_scatter_double(varying double *, varying double values, mask)
+// pseudo-scatter instructions that take the addresses of the lanes.
 
-ISPC_BUILTINS_ATTRS void __pseudo_scatter32_i8(varying int32, varying int8, UIntMaskType);
-ISPC_BUILTINS_ATTRS void __pseudo_scatter32_i16(varying int32, varying int16, UIntMaskType);
-ISPC_BUILTINS_ATTRS void __pseudo_scatter32_half(varying int32, varying float16, UIntMaskType);
-ISPC_BUILTINS_ATTRS void __pseudo_scatter32_i32(varying int32, varying int32, UIntMaskType);
-ISPC_BUILTINS_ATTRS void __pseudo_scatter32_float(varying int32, varying float, UIntMaskType);
-ISPC_BUILTINS_ATTRS void __pseudo_scatter32_i64(varying int32, varying int64, UIntMaskType);
-ISPC_BUILTINS_ATTRS void __pseudo_scatter32_double(varying int32, varying double, UIntMaskType);
-ISPC_BUILTINS_ATTRS void __pseudo_scatter64_i8(varying int64, varying int8, UIntMaskType);
-ISPC_BUILTINS_ATTRS void __pseudo_scatter64_i16(varying int64, varying int16, UIntMaskType);
-ISPC_BUILTINS_ATTRS void __pseudo_scatter64_half(varying int64, varying float16, UIntMaskType);
-ISPC_BUILTINS_ATTRS void __pseudo_scatter64_i32(varying int64, varying int32, UIntMaskType);
-ISPC_BUILTINS_ATTRS void __pseudo_scatter64_float(varying int64, varying float, UIntMaskType);
-ISPC_BUILTINS_ATTRS void __pseudo_scatter64_i64(varying int64, varying int64, UIntMaskType);
-ISPC_BUILTINS_ATTRS void __pseudo_scatter64_double(varying int64, varying double, UIntMaskType);
+ISPC_BUILTINS_ATTRS void __pseudo_scatter_i8(void *varying, varying int8, UIntMaskType);
+ISPC_BUILTINS_ATTRS void __pseudo_scatter_i16(void *varying, varying int16, UIntMaskType);
+ISPC_BUILTINS_ATTRS void __pseudo_scatter_half(void *varying, varying float16, UIntMaskType);
+ISPC_BUILTINS_ATTRS void __pseudo_scatter_i32(void *varying, varying int32, UIntMaskType);
+ISPC_BUILTINS_ATTRS void __pseudo_scatter_float(void *varying, varying float, UIntMaskType);
+ISPC_BUILTINS_ATTRS void __pseudo_scatter_i64(void *varying, varying int64, UIntMaskType);
+ISPC_BUILTINS_ATTRS void __pseudo_scatter_double(void *varying, varying double, UIntMaskType);
 
 // And the ImproveMemoryOps optimization pass also finds these and
 // either transforms them to scatters like:
@@ -662,13 +636,13 @@ ISPC_BUILTINS_ATTRS void __pseudo_scatter_base_offsets64_i64(ISPC_NOESCAPE unifo
 ISPC_BUILTINS_ATTRS void __pseudo_scatter_base_offsets64_double(ISPC_NOESCAPE uniform int8 *uniform, uniform int32,
                                                                 varying int64, varying double, UIntMaskType);
 
-ISPC_BUILTINS_ATTRS void __pseudo_prefetch_read_varying_1(varying int64, UIntMaskType);
-ISPC_BUILTINS_ATTRS void __pseudo_prefetch_read_varying_2(varying int64, UIntMaskType);
-ISPC_BUILTINS_ATTRS void __pseudo_prefetch_read_varying_3(varying int64, UIntMaskType);
-ISPC_BUILTINS_ATTRS void __pseudo_prefetch_read_varying_nt(varying int64, UIntMaskType);
-ISPC_BUILTINS_ATTRS void __pseudo_prefetch_write_varying_1(varying int64, UIntMaskType);
-ISPC_BUILTINS_ATTRS void __pseudo_prefetch_write_varying_2(varying int64, UIntMaskType);
-ISPC_BUILTINS_ATTRS void __pseudo_prefetch_write_varying_3(varying int64, UIntMaskType);
+ISPC_BUILTINS_ATTRS void __pseudo_prefetch_read_varying_1(void *varying, UIntMaskType);
+ISPC_BUILTINS_ATTRS void __pseudo_prefetch_read_varying_2(void *varying, UIntMaskType);
+ISPC_BUILTINS_ATTRS void __pseudo_prefetch_read_varying_3(void *varying, UIntMaskType);
+ISPC_BUILTINS_ATTRS void __pseudo_prefetch_read_varying_nt(void *varying, UIntMaskType);
+ISPC_BUILTINS_ATTRS void __pseudo_prefetch_write_varying_1(void *varying, UIntMaskType);
+ISPC_BUILTINS_ATTRS void __pseudo_prefetch_write_varying_2(void *varying, UIntMaskType);
+ISPC_BUILTINS_ATTRS void __pseudo_prefetch_write_varying_3(void *varying, UIntMaskType);
 
 ISPC_BUILTINS_ATTRS inline varying int8 __masked_load_i8(ISPC_NOESCAPE varying int8 *uniform, UIntMaskType);
 ISPC_BUILTINS_ATTRS inline varying int16 __masked_load_i16(ISPC_NOESCAPE varying int16 *uniform, UIntMaskType);

@@ -8,6 +8,7 @@
 #include "AddressDecoder.h"
 
 #include <llvm/Analysis/ValueTracking.h>
+#include <llvm/IR/Operator.h>
 
 namespace ispc {
 
@@ -423,20 +424,71 @@ void lPrintRecipe(llvm::raw_ostream &os, const BaseOffsetsRecipe &recipe) {
 
 } // namespace
 
+namespace {
+
+/** The integers that the vector of pointers ptrs was made of with an inttoptr
+    at the pointer width: the operand of an inttoptr instruction or constant
+    expression, or a constant vector of such constants and null pointers.
+    nullptr for anything else. */
+llvm::Value *lIntegerAddresses(llvm::Value *ptrs, const llvm::DataLayout &DL) {
+    llvm::FixedVectorType *vt = llvm::dyn_cast<llvm::FixedVectorType>(ptrs->getType());
+    if (vt == nullptr) {
+        return nullptr;
+    }
+    llvm::IntegerType *intType = llvm::cast<llvm::IntegerType>(DL.getIntPtrType(vt->getElementType()));
+    if (llvm::Operator::getOpcode(ptrs) == llvm::Instruction::IntToPtr) {
+        llvm::Value *ints = llvm::cast<llvm::Operator>(ptrs)->getOperand(0);
+        return ints->getType()->getScalarType() == intType ? ints : nullptr;
+    }
+    llvm::Constant *c = llvm::dyn_cast<llvm::Constant>(ptrs);
+    if (c == nullptr || c->containsUndefOrPoisonElement()) {
+        return nullptr;
+    }
+    llvm::SmallVector<llvm::Constant *, ISPC_MAX_NVEC> lanes;
+    for (unsigned i = 0; i < vt->getNumElements(); ++i) {
+        llvm::Constant *lane = c->getAggregateElement(i);
+        if (lane == nullptr) {
+            return nullptr;
+        }
+        if (lane->isNullValue()) {
+            lanes.push_back(llvm::ConstantInt::get(intType, 0));
+            continue;
+        }
+        llvm::ConstantExpr *ce = llvm::dyn_cast<llvm::ConstantExpr>(lane);
+        if (ce == nullptr || ce->getOpcode() != llvm::Instruction::IntToPtr ||
+            ce->getOperand(0)->getType() != intType) {
+            return nullptr;
+        }
+        lanes.push_back(ce->getOperand(0));
+    }
+    return llvm::ConstantVector::get(lanes);
+}
+
+} // namespace
+
 std::optional<BaseOffsetsRecipe> RecoverBaseOffsets(const MemoryAccess &access) {
     if (access.form() != MemoryOpForm::General) {
         return std::nullopt;
     }
+    // The recovery reads integer addresses: a vector of pointers made from
+    // integers with an inttoptr is read as those integers.
+    llvm::Value *addresses = access.addresses();
+    if (addresses->getType()->getScalarType()->isPointerTy()) {
+        addresses = lIntegerAddresses(addresses, access.call->getModule()->getDataLayout());
+        if (addresses == nullptr) {
+            return std::nullopt;
+        }
+    }
     if (g->debugPrint) {
         fprintf(stderr, "RecoverBaseOffsets\n");
-        LLVMDumpValue(access.addresses());
+        LLVMDumpValue(addresses);
     }
     BaseOffsetsRecipe recipe;
     BaseOffsetsRecovery recovery(access.laneCount());
-    if (!recovery.recover(access.addresses(), recipe)) {
+    if (!recovery.recover(addresses, recipe)) {
         return std::nullopt;
     }
-    recipe.offsetsType = llvm::cast<llvm::FixedVectorType>(access.addresses()->getType());
+    recipe.offsetsType = llvm::cast<llvm::FixedVectorType>(addresses->getType());
     return recipe;
 }
 
@@ -601,6 +653,12 @@ LanePattern QueryLanePattern(const MemoryAccess &access) {
     if (access.form() == MemoryOpForm::General) {
         v = access.addresses();
         pattern.operand = "addresses";
+        // Pointers made from integers: the pattern of the integers.
+        if (v->getType()->getScalarType()->isPointerTy()) {
+            if (llvm::Value *ints = lIntegerAddresses(v, access.call->getModule()->getDataLayout())) {
+                v = ints;
+            }
+        }
     } else if (access.form() == MemoryOpForm::BaseOffsets || access.form() == MemoryOpForm::Factored) {
         v = access.offsets();
         pattern.operand = "offsets";
@@ -682,6 +740,8 @@ void MemoryAccess::print(llvm::raw_ostream &os) const {
     os << ", " << laneCount() << " lanes";
     if (offsetBits() != 0) {
         os << ", " << offsetBits() << "-bit " << (form() == MemoryOpForm::General ? "addresses" : "offsets");
+    } else if (form() == MemoryOpForm::General) {
+        os << ", pointer addresses";
     }
     os << "\n";
     if (!call->getType()->isVoidTy()) {
