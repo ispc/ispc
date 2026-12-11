@@ -2788,7 +2788,15 @@ int Module::CompileSingleTarget(Arch arch, const char *cpu, ISPCTarget target) {
     return errorCount;
 }
 
-int lValidateMultiTargetInputs(const char *srcFile, std::string &outFileName, const char *cpu) {
+int lValidateMultiTargetInputs(const char *srcFile, std::string &outFileName, const char *cpu,
+                               const std::vector<ISPCTarget> &targets) {
+    for (auto target : targets) {
+        if (ISPCTargetIsGeneric(target)) {
+            Error(SourcePos(), "Generic target \"%s\" can't be used when compiling for multiple targets.",
+                  ISPCTargetToString(target).c_str());
+            return 1;
+        }
+    }
     if (IsStdin(srcFile)) {
         Error(SourcePos(), "Compiling programs from standard input isn't "
                            "supported when compiling for multiple targets.  Please use "
@@ -3071,7 +3079,7 @@ int Module::CompileMultipleTargets(const char *srcFile, Arch arch, const char *c
     // The user supplied multiple targets
     Assert(targets.size() > 1);
 
-    if (lValidateMultiTargetInputs(srcFile, output.out, cpu)) {
+    if (lValidateMultiTargetInputs(srcFile, output.out, cpu, targets)) {
         return 1;
     }
 
