@@ -262,7 +262,7 @@ struct ForeachDimension {
 %token TOKEN_INT TOKEN_SIGNED TOKEN_UNSIGNED TOKEN_FLOAT16 TOKEN_FLOAT TOKEN_DOUBLE
 %token TOKEN_INT8 TOKEN_INT16 TOKEN_INT64 TOKEN_CONST TOKEN_VOID TOKEN_BOOL
 %token TOKEN_UINT8 TOKEN_UINT16 TOKEN_UINT TOKEN_UINT64
-%token TOKEN_ENUM TOKEN_STRUCT TOKEN_TRUE TOKEN_FALSE
+%token TOKEN_ENUM TOKEN_STRUCT TOKEN_UNION TOKEN_TRUE TOKEN_FALSE
 
 %token TOKEN_CASE TOKEN_DEFAULT TOKEN_IF TOKEN_ELSE TOKEN_SWITCH
 %token TOKEN_WHILE TOKEN_DO TOKEN_LAUNCH TOKEN_FOREACH TOKEN_FOREACH_TILED
@@ -1664,6 +1664,11 @@ struct_or_union_specifier
 
 struct_or_union
     : TOKEN_STRUCT
+    | TOKEN_UNION
+      {
+          // Unions are parsed as structs to recover from the error.
+          Error(@1, "\"union\" types are not supported yet.");
+      }
     ;
 
 struct_declaration_list
@@ -2970,6 +2975,8 @@ function_definition
     : declaration_specifiers declarator
     {
         lAddDeclaration($1, $2);
+        if ($2 != nullptr && $2->type != nullptr && CastType<FunctionType>($2->type) == nullptr)
+            Error(@2, "Declaration with a body is not a function.");
         m->symbolTable->PushScope();
         lAddFunctionParams($2);
         lAddMaskToSymbolTable(@2);
@@ -3690,6 +3697,18 @@ lAddTemplateDeclaration(TemplateParms *templateParmList, DeclSpecs *ds, Declarat
 
     const FunctionType *ft = CastType<FunctionType>(decl->type);
     if (ft != nullptr) {
+        // A function type that comes from a typedef has no DK_FUNCTION
+        // declarator, so there are no parameter declarations to use.
+        Declarator *funcDecl = decl;
+        while (funcDecl && funcDecl->kind != DK_FUNCTION) {
+            funcDecl = funcDecl->child;
+        }
+        if (funcDecl == nullptr) {
+            Error(decl->pos, "Declaring function \"%s\" with a typedef'd function type is not supported.",
+                  decl->name.c_str());
+            return;
+        }
+
         bool isInline = (ds->typeQualifiers & TYPEQUAL_INLINE);
         bool isNoInline = (ds->typeQualifiers & TYPEQUAL_NOINLINE);
         m->AddFunctionTemplateDeclaration(templateParmList, decl->name, ft, ds->storageClass,

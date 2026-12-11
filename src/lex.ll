@@ -118,6 +118,7 @@ void ParserInit() {
     tokenToName[TOKEN_TYPEDEF] = "typedef";
     tokenToName[TOKEN_TYPENAME] = "typename";
     tokenToName[TOKEN_UNIFORM] = "uniform";
+    tokenToName[TOKEN_UNION] = "union";
     tokenToName[TOKEN_UNMASKED] = "unmasked";
     tokenToName[TOKEN_UNSIGNED] = "unsigned";
     tokenToName[TOKEN_VARYING] = "varying";
@@ -248,6 +249,7 @@ void ParserInit() {
     tokenNameRemap["TOKEN_TYPEDEF"] = "\'typedef\'";
     tokenNameRemap["TOKEN_TYPENAME"] = "\'typename\'";
     tokenNameRemap["TOKEN_UNIFORM"] = "\'uniform\'";
+    tokenNameRemap["TOKEN_UNION"] = "\'union\'";
     tokenNameRemap["TOKEN_UNMASKED"] = "\'unmasked\'";
     tokenNameRemap["TOKEN_UNSIGNED"] = "\'unsigned\'";
     tokenNameRemap["TOKEN_VARYING"] = "\'varying\'";
@@ -392,6 +394,7 @@ true { return TOKEN_TRUE; }
 typedef { return TOKEN_TYPEDEF; }
 typename { return TOKEN_TYPENAME; }
 uniform { return TOKEN_UNIFORM; }
+union { return TOKEN_UNION; }
 unmasked { return TOKEN_UNMASKED; }
 unsigned { return TOKEN_UNSIGNED; }
 varying { return TOKEN_VARYING; }
@@ -602,7 +605,6 @@ void ParseString(const char *str) {
 /*signed { return TOKEN_SIGNED; }*/
 /*volatile { return TOKEN_VOLATILE; }*/
 /*"long"[ \t\v\f\n]+"long" { return TOKEN_LONGLONG; }*/
-/*union { return TOKEN_UNION; }*/
 /*"..." { return TOKEN_ELLIPSIS; }*/
 
 /** Return the integer version of a binary constant from a string.
