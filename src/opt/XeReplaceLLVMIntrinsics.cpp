@@ -1,5 +1,5 @@
 /*
-  Copyright (c) 2022-2025, Intel Corporation
+  Copyright (c) 2022-2026, Intel Corporation
 
   SPDX-License-Identifier: BSD-3-Clause
 */
@@ -8,7 +8,51 @@
 
 #ifdef ISPC_XE_ENABLED
 
+#include <llvm/IR/IRBuilder.h>
+
 namespace ispc {
+
+static llvm::Value *lLowerSaturatingArithmetic(llvm::CallInst &call) {
+    const auto operation = call.getIntrinsicID();
+    switch (operation) {
+    case llvm::Intrinsic::sadd_sat:
+    case llvm::Intrinsic::ssub_sat:
+    case llvm::Intrinsic::uadd_sat:
+    case llvm::Intrinsic::usub_sat:
+        break;
+    default:
+        return nullptr;
+    }
+
+    llvm::IRBuilder<> builder(&call);
+    llvm::Type *type = call.getType();
+    llvm::Value *lhs = call.getArgOperand(0);
+    llvm::Value *rhs = call.getArgOperand(1);
+    const bool isSigned = operation == llvm::Intrinsic::sadd_sat || operation == llvm::Intrinsic::ssub_sat;
+    const auto genxAdd = isSigned ? llvm::GenXIntrinsic::genx_ssadd_sat : llvm::GenXIntrinsic::genx_uuadd_sat;
+    llvm::Function *saturatingAdd =
+        llvm::GenXIntrinsic::getGenXDeclaration(call.getModule(), genxAdd, {type, lhs->getType()});
+    FixFunctionAttribute(*saturatingAdd, llvm::Attribute::ReadNone, llvm::MemoryEffects::none());
+
+    if (operation == llvm::Intrinsic::sadd_sat || operation == llvm::Intrinsic::uadd_sat) {
+        return builder.CreateCall(saturatingAdd, {lhs, rhs});
+    }
+    if (operation == llvm::Intrinsic::usub_sat) {
+        // Complementing around saturating addition avoids the Xe compare/select miscompile.
+        llvm::Value *sum = builder.CreateCall(saturatingAdd, {builder.CreateNot(lhs), rhs});
+        return builder.CreateNot(sum);
+    }
+
+    llvm::Value *negatedRhs =
+        builder.CreateCall(saturatingAdd, {builder.CreateNot(rhs), llvm::ConstantInt::get(type, 1)});
+    llvm::Value *sum = builder.CreateCall(saturatingAdd, {lhs, negatedRhs});
+    // Saturating negation maps MIN to MAX. The sum is one short for a negative lhs.
+    llvm::Constant *minimum = llvm::ConstantInt::get(type, llvm::APInt::getSignedMinValue(type->getScalarSizeInBits()));
+    llvm::Value *rhsIsMin = builder.CreateICmpEQ(rhs, minimum);
+    llvm::Value *lhsIsNegative = builder.CreateICmpSLT(lhs, llvm::Constant::getNullValue(type));
+    llvm::Value *correction = builder.CreateZExt(builder.CreateAnd(rhsIsMin, lhsIsNegative), type);
+    return builder.CreateAdd(sum, correction);
+}
 
 bool ReplaceLLVMIntrinsics::replaceUnspportedIntrinsics(llvm::BasicBlock &bb) {
     DEBUG_START_BB("LLVM intrinsics replacement");
@@ -25,7 +69,12 @@ restart:
             if (func == nullptr || !func->isIntrinsic())
                 continue;
 
-            if (func->getName() == "llvm.trap") {
+            if (llvm::Value *result = lLowerSaturatingArithmetic(*ci)) {
+                ci->replaceAllUsesWith(result);
+                ci->eraseFromParent();
+                modifiedAny = true;
+                goto restart;
+            } else if (func->getName() == "llvm.trap") {
                 llvm::Type *argTypes[] = {LLVMTypes::Int1VectorType, LLVMTypes::Int16VectorType};
                 // Description of parameters for genx_raw_send_noresult can be found in target-genx.ll
                 auto Fn =

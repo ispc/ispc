@@ -102,6 +102,7 @@ typedef std::pair<Declarator *, TemplateArgs *> SimpleTemplateIDType;
 %{
 
 #include "decl.h"
+#include "constexpr.h"
 #include "expr.h"
 #include "func.h"
 #include "ispc.h"
@@ -148,7 +149,9 @@ static void lAddMaskToSymbolTable(SourcePos pos);
 static void lAddThreadIndexCountToSymbolTable(SourcePos pos);
 static std::string lGetAlternates(std::vector<std::string> &alternates);
 static Expr *lNegate(Expr *expr, SourcePos pos);
-static bool lGetConstantIntOrSymbol(Expr *expr, std::variant<std::monostate, int, Symbol*> *value, SourcePos pos, const char *usage);
+static bool lGetConstantIntOrSymbol(Expr *expr, std::variant<std::monostate, int, Symbol*> *value, SourcePos pos,
+                                    const char *usage, bool requireUniform);
+static bool lIsDependentTemplateArgument(Expr *expr);
 static StructType *lCreateStructType(const std::string &name, const Type *declType,
                                      const std::vector<StructDeclaration *> *decl, AttributeList *attrs,
                                      SourcePos pos);
@@ -165,18 +168,18 @@ static void lFinalizeEnumeratorSymbols(std::vector<Symbol *> &enums,
 
 static const char *lBuiltinTokens[] = {
     "assert", "alloca", "bool", "break", "case", "cdo",
-    "cfor", "cif", "cwhile", "const", "continue", "default",
+    "cfor", "cif", "cwhile", "const", "constexpr", "continue", "default",
     "do", "delete", "double", "else", "enum", "export", "extern", "false",
     "float16", "float", "for", "foreach", "foreach_active", "foreach_tiled",
     "foreach_unique", "goto", "if", "in", "inline",
     "int", "int8", "int16", "int32", "int64", "invoke_sycl", "launch", "new", "NULL",
-    "print", "return", "signed", "sizeof", "static", "struct", "switch",
+    "print", "return", "signed", "sizeof", "static", "static_assert", "struct", "switch",
     "sync", "task", "true", "typedef", "uniform", "unmasked", "unsigned",
     "varying", "void", "while", "__attribute__", NULL
 };
 
 static const char *lParamListTokens[] = {
-    "bool", "const", "double", "enum", "false", "float16", "float", "int",
+    "bool", "const", "constexpr", "double", "enum", "false", "float16", "float", "int",
     "int8", "int16", "int32", "int64", "signed", "struct", "true",
     "uniform", "unsigned", "varying", "void", "__attribute__", NULL
 };
@@ -260,7 +263,7 @@ struct ForeachDimension {
 %token TOKEN_EXTERN TOKEN_EXPORT TOKEN_STATIC TOKEN_INLINE TOKEN_NOINLINE TOKEN_VECTORCALL TOKEN_REGCALL TOKEN_TASK TOKEN_DECLSPEC
 %token TOKEN_UNIFORM TOKEN_VARYING TOKEN_TYPEDEF TOKEN_SOA TOKEN_UNMASKED
 %token TOKEN_INT TOKEN_SIGNED TOKEN_UNSIGNED TOKEN_FLOAT16 TOKEN_FLOAT TOKEN_DOUBLE
-%token TOKEN_INT8 TOKEN_INT16 TOKEN_INT64 TOKEN_CONST TOKEN_VOID TOKEN_BOOL
+%token TOKEN_INT8 TOKEN_INT16 TOKEN_INT64 TOKEN_CONST TOKEN_CONSTEXPR TOKEN_VOID TOKEN_BOOL
 %token TOKEN_UINT8 TOKEN_UINT16 TOKEN_UINT TOKEN_UINT64
 %token TOKEN_ENUM TOKEN_STRUCT TOKEN_TRUE TOKEN_FALSE
 
@@ -269,7 +272,7 @@ struct ForeachDimension {
 %token TOKEN_FOREACH_UNIQUE TOKEN_FOREACH_ACTIVE TOKEN_DOTDOTDOT
 %token TOKEN_FOR TOKEN_GOTO TOKEN_CONTINUE TOKEN_BREAK TOKEN_RETURN
 %token TOKEN_CIF TOKEN_CDO TOKEN_CFOR TOKEN_CWHILE
-%token TOKEN_SYNC TOKEN_PRINT TOKEN_ASSERT TOKEN_INVOKE_SYCL
+%token TOKEN_SYNC TOKEN_PRINT TOKEN_ASSERT TOKEN_STATIC_ASSERT TOKEN_INVOKE_SYCL
 %token TOKEN_ATTRIBUTE
 
 %type <expr> primary_expression postfix_expression integer_dotdotdot
@@ -279,6 +282,10 @@ struct ForeachDimension {
 %type <expr> exclusive_or_expression inclusive_or_expression
 %type <expr> invoke_sycl_expression
 %type <expr> logical_and_expression logical_or_expression new_expression
+%type <expr> relational_expression_no_gt equality_expression_no_gt and_expression_no_gt
+%type <expr> exclusive_or_expression_no_gt inclusive_or_expression_no_gt
+%type <expr> logical_and_expression_no_gt logical_or_expression_no_gt
+%type <expr> conditional_expression_no_gt constant_expression_no_gt
 %type <expr> conditional_expression assignment_expression expression
 %type <expr> initializer constant_expression for_test
 %type <exprList> argument_expression_list initializer_list
@@ -286,7 +293,7 @@ struct ForeachDimension {
 %type <stmt> attributed_statement labeled_statement compound_statement for_init_statement statement
 %type <stmt> expression_statement selection_statement iteration_statement
 %type <stmt> jump_statement statement_list declaration_statement print_statement
-%type <stmt> assert_statement sync_statement delete_statement unmasked_statement
+%type <stmt> assert_statement static_assert_declaration sync_statement delete_statement unmasked_statement
 
 %type <declaration> declaration parameter_declaration
 %type <declarators> init_declarator_list
@@ -311,7 +318,7 @@ struct ForeachDimension {
 %type <typeList> type_specifier_list
 %type <type> atomic_var_type_specifier int_constant_type template_int_constant_type
 
-%type <typeQualifier> type_qualifier type_qualifier_list
+%type <typeQualifier> declaration_type_qualifier type_qualifier type_qualifier_list
 %type <storageClass> storage_class_specifier
 %type <declSpecs> declaration_specifiers
 
@@ -547,8 +554,7 @@ primary_expression
     | TOKEN_FLOAT16_CONSTANT {
          std::string sval = *$1;
          lCleanUpString($1);
-         llvm::Type *hType = llvm::Type::getHalfTy(*g->ctx);
-         const llvm::fltSemantics &FS = hType->getFltSemantics();
+         const llvm::fltSemantics &FS = AtomicType::UniformFloat16->GetFloatSemantics();
          llvm::APFloat f16(FS, sval);
          $$ = new ConstExpr(AtomicType::UniformFloat16->GetAsConstType(),
                            f16, @1);
@@ -750,20 +756,15 @@ intrincall_expression
       {
           std::string *name = $1;
           name->erase(0, 1);
-          Symbol* sym = m->AddLLVMIntrinsicDecl(*name, nullptr, Union(@1,@3));
-          const char *fname = name->c_str();
-          const std::vector<Symbol *> funcs{sym};
-          FunctionSymbolExpr *fSym = nullptr;
-          if (sym != nullptr)
-              fSym = new FunctionSymbolExpr(fname, funcs, {}, TemplateArgs(), @1);
-          $$ = new FunctionCallExpr(fSym, new ExprList(Union(@1,@2)), Union(@1,@3));
+          $$ = CreateLLVMIntrinsicCall(*name, new ExprList(Union(@1,@2)), @1, Union(@1,@3), false);
           delete name;
       }
     | intrinsic_name '(' argument_expression_list ')'
       {
           std::string *name = $1;
           name->erase(0, 1);
-          $$ = CreateLLVMIntrinsicCall(*name, $3, @1, Union(@1,@4));
+          const bool dependsOnTemplate = m->symbolTable->HasTemplateParameterScope() && lIsDependentTemplateArgument($3);
+          $$ = CreateLLVMIntrinsicCall(*name, $3, @1, Union(@1,@4), dependsOnTemplate);
           delete name;
       }
     ;
@@ -992,6 +993,62 @@ logical_or_expression
     : logical_and_expression
     | logical_or_expression TOKEN_OR_OP logical_and_expression
       { $$ = new BinaryExpr(BinaryExpr::LogicalOr, $1, $3, Union(@1, @3)); }
+    ;
+
+relational_expression_no_gt
+    : shift_expression
+    | relational_expression_no_gt '<' shift_expression
+      { $$ = new BinaryExpr(BinaryExpr::Lt, $1, $3, Union(@1, @3)); }
+    | relational_expression_no_gt TOKEN_LE_OP shift_expression
+      { $$ = new BinaryExpr(BinaryExpr::Le, $1, $3, Union(@1, @3)); }
+    ;
+
+equality_expression_no_gt
+    : relational_expression_no_gt
+    | equality_expression_no_gt TOKEN_EQ_OP relational_expression_no_gt
+      { $$ = new BinaryExpr(BinaryExpr::Equal, $1, $3, Union(@1,@3)); }
+    | equality_expression_no_gt TOKEN_NE_OP relational_expression_no_gt
+      { $$ = new BinaryExpr(BinaryExpr::NotEqual, $1, $3, Union(@1,@3)); }
+    ;
+
+and_expression_no_gt
+    : equality_expression_no_gt
+    | and_expression_no_gt '&' equality_expression_no_gt
+      { $$ = new BinaryExpr(BinaryExpr::BitAnd, $1, $3, Union(@1, @3)); }
+    ;
+
+exclusive_or_expression_no_gt
+    : and_expression_no_gt
+    | exclusive_or_expression_no_gt '^' and_expression_no_gt
+      { $$ = new BinaryExpr(BinaryExpr::BitXor, $1, $3, Union(@1, @3)); }
+    ;
+
+inclusive_or_expression_no_gt
+    : exclusive_or_expression_no_gt
+    | inclusive_or_expression_no_gt '|' exclusive_or_expression_no_gt
+      { $$ = new BinaryExpr(BinaryExpr::BitOr, $1, $3, Union(@1, @3)); }
+    ;
+
+logical_and_expression_no_gt
+    : inclusive_or_expression_no_gt
+    | logical_and_expression_no_gt TOKEN_AND_OP inclusive_or_expression_no_gt
+      { $$ = new BinaryExpr(BinaryExpr::LogicalAnd, $1, $3, Union(@1, @3)); }
+    ;
+
+logical_or_expression_no_gt
+    : logical_and_expression_no_gt
+    | logical_or_expression_no_gt TOKEN_OR_OP logical_and_expression_no_gt
+      { $$ = new BinaryExpr(BinaryExpr::LogicalOr, $1, $3, Union(@1, @3)); }
+    ;
+
+conditional_expression_no_gt
+    : logical_or_expression_no_gt
+    | logical_or_expression_no_gt '?' expression ':' conditional_expression_no_gt
+      { $$ = new SelectExpr($1, $3, $5, Union(@1,@5)); }
+    ;
+
+constant_expression_no_gt
+    : conditional_expression_no_gt
     ;
 
 conditional_expression
@@ -1278,28 +1335,20 @@ declaration_specifiers
           ds->numTypeSpecifiers = 1;
           $$ = ds;
       }
-    | type_specifier '<' int_constant '>'
-    {
-          DeclSpecs *ds = new DeclSpecs($1);
-          ds->numTypeSpecifiers = 1;
-          ds->vectorSize = (int32_t)$3;
-          ds->hasVectorSize = true;
-          $$ = ds;
-    }
-    | type_specifier '<' TOKEN_IDENTIFIER '>'
+    | type_specifier '<' constant_expression_no_gt '>'
     {
           DeclSpecs *ds = new DeclSpecs($1);
           ds->numTypeSpecifiers = 1;
           ds->hasVectorSize = true;
-          const char *name = $3->c_str();
-          Symbol *s = m->symbolTable->LookupVariable(name);
-          if (s) {
-            ds->vectorSize = s;
-          } else {
-            Error(@3, "Unknown identifier \"%s\" is used to specify the size of a vector type.", name);
+          std::variant<std::monostate, int, Symbol*> size;
+          if ($3 != nullptr && lGetConstantIntOrSymbol($3, &size, @3, "Vector size", true)) {
+            if (std::holds_alternative<int>(size)) {
+              ds->vectorSize = std::get<int>(size);
+            } else if (std::holds_alternative<Symbol*>(size)) {
+              ds->vectorSize = std::get<Symbol*>(size);
+            }
           }
           $$ = ds;
-          lCleanUpString($3);
     }
     | type_specifier declaration_specifiers
       {
@@ -1323,11 +1372,11 @@ declaration_specifiers
           }
           $$ = ds;
       }
-    | type_qualifier
+    | declaration_type_qualifier
       {
           $$ = new DeclSpecs(nullptr, StorageClass::NONE, $1);
       }
-    | type_qualifier declaration_specifiers
+    | declaration_type_qualifier declaration_specifiers
       {
           DeclSpecs *ds = (DeclSpecs *)$2;
           if (ds != nullptr) {
@@ -1795,6 +1844,11 @@ specifier_qualifier_list
             $$ = nullptr;
         }
     }
+    | TOKEN_CONSTEXPR specifier_qualifier_list
+    {
+        Error(@1, "\"constexpr\" qualifier is illegal in type names and struct member declarations.");
+        $$ = $2;
+    }
     | soa_width_specifier specifier_qualifier_list
     {
         if ($2 == nullptr)
@@ -1959,7 +2013,7 @@ enumerator
       {
           std::variant<std::monostate, int, Symbol*> value;
           if ($1 != nullptr && $3 != nullptr &&
-              lGetConstantIntOrSymbol($3, &value, @3, "Enumerator value")) {
+              lGetConstantIntOrSymbol($3, &value, @3, "Enumerator value", true)) {
               Symbol *sym = new Symbol($1, @1, Symbol::SymbolKind::Enumerator);
 
               // Check if value holds an int
@@ -1980,6 +2034,11 @@ enumerator
           // allocated by strdup in enum_identifier
           free((char*)$1);
       }
+    ;
+
+declaration_type_qualifier
+    : type_qualifier       { $$ = $1; }
+    | TOKEN_CONSTEXPR      { $$ = TYPEQUAL_CONSTEXPR; }
     ;
 
 type_qualifier
@@ -2071,7 +2130,7 @@ direct_declarator
     | direct_declarator '[' constant_expression ']'
     {
         std::variant<std::monostate, int, Symbol*> size;
-        if ($1 != nullptr && lGetConstantIntOrSymbol($3, &size, @3, "Array dimension")) {
+        if ($1 != nullptr && lGetConstantIntOrSymbol($3, &size, @3, "Array size", true)) {
             // Check if size holds an int
             if (std::holds_alternative<int>(size)) {
                 int intValue = std::get<int>(size);
@@ -2309,7 +2368,7 @@ direct_abstract_declarator
     | '[' constant_expression ']'
       {
         std::variant<std::monostate, int, Symbol*> size;
-        if ($2 != nullptr && lGetConstantIntOrSymbol($2, &size, @2, "Array dimension")) {
+        if ($2 != nullptr && lGetConstantIntOrSymbol($2, &size, @2, "Array size", true)) {
             // Check if size holds an int
             if (std::holds_alternative<int>(size)) {
                 int intValue = std::get<int>(size);
@@ -2349,7 +2408,7 @@ direct_abstract_declarator
     | direct_abstract_declarator '[' constant_expression ']'
       {
           std::variant<std::monostate, int, Symbol*> size;
-          if ($1 != nullptr && $3 != nullptr && lGetConstantIntOrSymbol($3, &size, @3, "Array dimension")) {
+          if ($1 != nullptr && $3 != nullptr && lGetConstantIntOrSymbol($3, &size, @3, "Array size", true)) {
               // Check if size holds an int
               if (std::holds_alternative<int>(size)) {
                   int intValue = std::get<int>(size);
@@ -2469,6 +2528,7 @@ statement
     | declaration_statement
     | print_statement
     | assert_statement
+    | static_assert_declaration
     | sync_statement
     | delete_statement
     | unmasked_statement
@@ -2490,7 +2550,7 @@ labeled_statement
       {
           std::variant<std::monostate, int, Symbol*> value;
           if ($2 != nullptr &&
-              lGetConstantIntOrSymbol($2, &value, @2, "Case statement value")) {
+              lGetConstantIntOrSymbol($2, &value, @2, "Case statement value", true)) {
               // Check if value holds an int
               if (std::holds_alternative<int>(value)) {
                   int intValue = std::get<int>(value);
@@ -2918,6 +2978,16 @@ assert_statement
       }
     ;
 
+static_assert_declaration
+    : TOKEN_STATIC_ASSERT '(' assignment_expression ')' ';'
+      { $$ = new StaticAssertStmt("", $3, @1); }
+    | TOKEN_STATIC_ASSERT '(' assignment_expression ',' string_constant ')' ';'
+      {
+          $$ = new StaticAssertStmt(*$5, $3, @1);
+          lCleanUpString($5);
+      }
+    ;
+
 translation_unit
     : external_declaration
     | translation_unit external_declaration
@@ -2929,6 +2999,7 @@ external_declaration
     | template_function_declaration_or_definition
     | template_function_specialization
     | template_function_instantiation
+    | static_assert_declaration { TypeCheck($1); }
     | TOKEN_EXTERN TOKEN_STRING_C_LITERAL '{' declaration '}'
     | TOKEN_EXTERN TOKEN_STRING_SYCL_LITERAL '{' declaration '}'
     | TOKEN_EXPORT '{' type_specifier_list '}' ';'
@@ -3183,65 +3254,19 @@ template_argument
     {
         $$ = new TemplateArg($1, @1);
     }
-    // Ideally we should use here constant_expression, however, there is grammar ambiguitiy between
-    // template_identifier '<' template_argument_list '>' in simple_template_id and
-    // relational_expression '<' shift_expression in relational_expression (part of constant_expression).
-    | TOKEN_INT8_CONSTANT {
-        $$ = new TemplateArg(new ConstExpr(AtomicType::UniformInt8->GetAsConstType(),
-                           (int8_t)yylval.intVal, @1), @1);
-    }
-    | TOKEN_UINT8_CONSTANT {
-        $$ = new TemplateArg(new ConstExpr(AtomicType::UniformUInt8->GetAsConstType(),
-                           (uint8_t)yylval.intVal, @1), @1);
-    }
-    | TOKEN_INT16_CONSTANT {
-        $$ = new TemplateArg(new ConstExpr(AtomicType::UniformInt16->GetAsConstType(),
-                           (int16_t)yylval.intVal, @1), @1);
-    }
-    | TOKEN_UINT16_CONSTANT {
-        $$ = new TemplateArg(new ConstExpr(AtomicType::UniformUInt16->GetAsConstType(),
-                           (uint16_t)yylval.intVal, @1), @1);
-    }
-    | TOKEN_INT32_CONSTANT {
-        $$ = new TemplateArg(new ConstExpr(AtomicType::UniformInt32->GetAsConstType(),
-                           (int32_t)yylval.intVal, @1), @1);
-    }
-    | TOKEN_UINT32_CONSTANT {
-        $$ = new TemplateArg(new ConstExpr(AtomicType::UniformUInt32->GetAsConstType(),
-                           (uint32_t)yylval.intVal, @1), @1);
-    }
-    | TOKEN_INT64_CONSTANT {
-        $$ = new TemplateArg(new ConstExpr(AtomicType::UniformInt64->GetAsConstType(),
-                           (int64_t)yylval.intVal, @1), @1);
-    }
-    | TOKEN_UINT64_CONSTANT {
-        $$ = new TemplateArg(new ConstExpr(AtomicType::UniformUInt64->GetAsConstType(),
-                           (uint64_t)yylval.intVal, @1), @1);
-    }
-    | TOKEN_TRUE {
-        $$ = new TemplateArg(new ConstExpr(AtomicType::UniformBool->GetAsConstType(), true, @1), @1);
-    }
-    | TOKEN_FALSE {
-        $$ = new TemplateArg(new ConstExpr(AtomicType::UniformBool->GetAsConstType(), false, @1), @1);
-    }
-    // Enums and nested templates case:
-    | TOKEN_IDENTIFIER
+    | constant_expression_no_gt
     {
-        const char *name = $1->c_str();
-        Symbol *s = m->symbolTable->LookupVariable(name);
-        if (s) {
-            if (s->GetSymbolKind() == Symbol::SymbolKind::Enumerator ||
-                s->GetSymbolKind() == Symbol::SymbolKind::TemplateNonTypeParm) {
-                $$ = new TemplateArg(new SymbolExpr(s, @1), @1);
-            } else {
-                Error(@1, "Only integral, enum types and non-type template parameters are allowed as template arguments.");
-                $$ = nullptr;
+        Expr *expr = $1;
+        const bool inTemplate = m->symbolTable->HasTemplateParameterScope();
+        bool deferred = !m->symbolTable->IsGlobalScope() && lIsDependentTemplateArgument(expr);
+        if (!deferred) {
+            expr = TypeCheckAndOptimize(expr);
+            deferred = inTemplate && lIsDependentTemplateArgument(expr);
+            if (!deferred) {
+                expr = TemplateArg::EvaluateNonType(expr, @1);
             }
-        } else {
-            Error(@1, "Unknown identifier");
-            $$ = nullptr;
         }
-        lCleanUpString($1);
+        $$ = expr ? new TemplateArg(expr, @1, deferred && inTemplate) : nullptr;
     }
     ;
 
@@ -3622,8 +3647,9 @@ lAddDeclaration(DeclSpecs *ds, Declarator *decl) {
                                       isInline, isNoInline, isVectorCall, isRegCall, decl->pos);
         }
         else {
-            bool isConst = (ds->typeQualifiers & TYPEQUAL_CONST) != 0;
-            m->AddGlobalVariable(decl, isConst);
+            bool isConstexpr = (ds->typeQualifiers & TYPEQUAL_CONSTEXPR) != 0;
+            bool isConst = (ds->typeQualifiers & (TYPEQUAL_CONST | TYPEQUAL_CONSTEXPR)) != 0;
+            m->AddGlobalVariable(decl, isConst, isConstexpr);
         }
     }
 }
@@ -3862,13 +3888,49 @@ static std::string lGetAlternates(std::vector<std::string> &alternates) {
 }
 
 
+/** Check for dependencies hidden by a concrete result type, such as N in
+    N + 1 or T in sizeof(T). A local constexpr initializer may also need
+    to be evaluated during function body type checking. */
+static bool
+lIsDependentTemplateArgument(Expr *expr) {
+    bool dependent = false;
+    WalkAST(expr, [](ASTNode *node, void *data) {
+        bool &found = *static_cast<bool *>(data);
+        if (found) {
+            return false;
+        }
+        if (auto *symbolExpr = llvm::dyn_cast<SymbolExpr>(node)) {
+            const Symbol *sym = symbolExpr->GetBaseSymbol();
+            if (sym && !sym->constValue &&
+                (sym->GetSymbolKind() == Symbol::SymbolKind::TemplateNonTypeParm || sym->isConstexpr)) {
+                found = true;
+                return false;
+            }
+        }
+
+        const Type *type = nullptr;
+        if (auto *sizeOf = llvm::dyn_cast<SizeOfExpr>(node); sizeOf && sizeOf->type) {
+            type = sizeOf->type;
+        } else if (auto *func = llvm::dyn_cast<FunctionSymbolExpr>(node)) {
+            found = func->HasPendingNonTypeTemplateArgs();
+            return !found;
+        } else if (node->IsTypeChecked() && !llvm::isa<ExprList>(node)) {
+            type = llvm::cast<Expr>(node)->GetTypeUnsafe();
+        }
+        found = type && type->IsDependent();
+        return !found;
+    }, nullptr, &dependent);
+    return dependent;
+}
+
 /** Given an expression, see if it is equal to a compile-time constant
     integer value.  If so, return true and return the value in *value.
     If the expression isn't a compile-time constant or isn't an integer
     type, return false.
 */
 static bool
-lGetConstantIntOrSymbol(Expr *expr, std::variant<std::monostate, int, Symbol*> *value, SourcePos pos, const char *usage) {
+lGetConstantIntOrSymbol(Expr *expr, std::variant<std::monostate, int, Symbol*> *value, SourcePos pos,
+                        const char *usage, bool requireUniform) {
     if (expr == nullptr)
         return false;
     expr = TypeCheckAndOptimize(expr);
@@ -3882,27 +3944,50 @@ lGetConstantIntOrSymbol(Expr *expr, std::variant<std::monostate, int, Symbol*> *
             return true;
         }
     }
-    std::pair<llvm::Constant *, bool> cValPair = expr->GetConstant(expr->GetType());
-    llvm::Constant *cval = cValPair.first;
-    if (cval == nullptr) {
+    ConstExpr *ce = ConstexprEvaluate(expr, expr->GetType());
+    if (ce == nullptr) {
         Error(pos, "%s must be a compile-time constant or template non-type parameter.", usage);
         return false;
     }
-    else {
-        llvm::ConstantInt *ci = llvm::dyn_cast<llvm::ConstantInt>(cval);
-        if (ci == nullptr) {
+
+    const Type *type = ce->GetType();
+    if (requireUniform && type->IsVaryingType()) {
+        Error(pos, "%s must be a uniform compile-time constant.", usage);
+        return false;
+    }
+    if (type->IsIntType() == false) {
+        Error(pos, "%s must be a compile-time integer constant.", usage);
+        return false;
+    }
+
+    int resultValue = 0;
+    if (type->IsUnsignedType()) {
+        uint64_t uv[ISPC_MAX_NVEC];
+        int count = ce->GetValues(uv);
+        if (count < 1) {
             Error(pos, "%s must be a compile-time integer constant.", usage);
             return false;
         }
-        if ((int64_t)((int32_t)ci->getSExtValue()) != ci->getSExtValue()) {
+        if ((uint64_t)((uint32_t)uv[0]) != uv[0]) {
             Error(pos, "%s must be representable with a 32-bit integer.", usage);
             return false;
         }
-        const Type *type = expr->GetType();
-        int resultValue = type->IsUnsignedType() ? (int)ci->getZExtValue() : (int)ci->getSExtValue();
-        value->emplace<int>(resultValue);
-        return true;
+        resultValue = (int)(uint32_t)uv[0];
+    } else {
+        int64_t iv[ISPC_MAX_NVEC];
+        int count = ce->GetValues(iv);
+        if (count < 1) {
+            Error(pos, "%s must be a compile-time integer constant.", usage);
+            return false;
+        }
+        if ((int64_t)((int32_t)iv[0]) != iv[0]) {
+            Error(pos, "%s must be representable with a 32-bit integer.", usage);
+            return false;
+        }
+        resultValue = (int)(int32_t)iv[0];
     }
+    value->emplace<int>(resultValue);
+    return true;
 }
 
 

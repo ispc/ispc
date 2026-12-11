@@ -1,5 +1,5 @@
 /*
-  Copyright (c) 2024-2025, Intel Corporation
+  Copyright (c) 2024-2026, Intel Corporation
 
   SPDX-License-Identifier: BSD-3-Clause
 */
@@ -37,6 +37,11 @@ llvm::StringRef getCoreISPHRef() {
 
 llvm::StringRef getStdlibISPHRef() {
     Assert(0 && "getStdlibISPHRef() should not be called for slim binaries");
+    return llvm::StringRef();
+}
+
+llvm::StringRef getConstexprBuiltinsISPHRef() {
+    Assert(0 && "getConstexprBuiltinsISPHRef() should not be called for slim binaries");
     return llvm::StringRef();
 }
 

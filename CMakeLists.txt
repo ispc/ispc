@@ -462,6 +462,8 @@ list(APPEND FRONTEND_SOURCES
     src/ast.h
     src/builtins.cpp
     src/builtins.h
+    src/constexpr.cpp
+    src/constexpr.h
     src/ctx.cpp
     src/ctx.h
     src/decl.cpp
@@ -539,11 +541,12 @@ list(APPEND OPT_SOURCES
     src/opt/XeReplaceLLVMIntrinsics.h
 )
 
-set(STDLIB_HEADERS amx.isph core.isph short_vec.isph stdlib.isph)
+set(STDLIB_HEADERS amx.isph core.isph constexpr_builtins.isph short_vec.isph stdlib.isph)
 set(ALL_STDLIB_HEADERS
   amx.isph
   builtins.isph
   core.isph
+  constexpr_builtins.isph
   short_vec.isph
   stdlib.isph
   svml.isph
