@@ -40,7 +40,7 @@ exit:
   ret <4 x i8> %v
 }
 
-; %x is <0,1,2,3>, then <0,2,4,6>: not uniform, so the first lane that is on.
+; %x is <0,1,2,3>, then <4,5,6,7>: not uniform, so the first lane that is on.
 ; CHECK-LABEL: @varying_phi(
 ; CHECK: call {{.*}} @llvm.cttz
 define i8 @varying_phi(ptr %base) {
@@ -51,7 +51,7 @@ loop:
   %k = phi i32 [ 0, %entry ], [ %knext, %loop ]
   %off = zext <4 x i32> %x to <4 x i64>
   %v = call <4 x i8> @__pseudo_gather_factored_base_offsets64_i8(ptr %base, <4 x i64> %off, i32 1, <4 x i64> zeroinitializer, <4 x i32> <i32 0, i32 -1, i32 0, i32 0>)
-  %next = add nuw <4 x i32> %x, %x
+  %next = add nuw <4 x i32> %x, <i32 4, i32 4, i32 4, i32 4>
   %knext = add i32 %k, 1
   %again = icmp ult i32 %knext, 2
   br i1 %again, label %loop, label %exit
