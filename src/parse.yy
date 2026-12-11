@@ -2970,6 +2970,8 @@ function_definition
     : declaration_specifiers declarator
     {
         lAddDeclaration($1, $2);
+        if ($2 != nullptr && $2->type != nullptr && CastType<FunctionType>($2->type) == nullptr)
+            Error(@2, "Declaration with a body is not a function.");
         m->symbolTable->PushScope();
         lAddFunctionParams($2);
         lAddMaskToSymbolTable(@2);
