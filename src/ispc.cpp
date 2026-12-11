@@ -27,6 +27,8 @@
 #include <unistd.h>
 #endif // ISPC_HOST_IS_WINDOWS
 
+#include <llvm/ADT/StringExtras.h>
+#include <llvm/ADT/StringSet.h>
 #include <llvm/BinaryFormat/Dwarf.h>
 #include <llvm/CodeGen/TargetLowering.h>
 #include <llvm/CodeGen/TargetSubtargetInfo.h>
@@ -46,7 +48,6 @@
 #include <llvm/Target/TargetOptions.h>
 #include <llvm/TargetParser/Host.h>
 #if defined(ISPC_ARM_ENABLED)
-#include <llvm/ADT/StringExtras.h>
 #include <llvm/TargetParser/AArch64TargetParser.h>
 #include <llvm/TargetParser/ARMTargetParser.h>
 #endif // ISPC_ARM_ENABLED
@@ -217,6 +218,13 @@ static ISPCTarget lGetARMSystemISA() {
 #endif
 #endif // defined(ISPC_HOST_IS_ARM) || defined(ISPC_HOST_IS_AARCH64)
 
+#if defined(ISPC_HOST_IS_X86)
+static bool lHostRunsISA(Target::ISA isa);
+static Target::ISA lGetBaseISA(Target::ISA isa);
+#else
+static std::vector<std::string> lGetHostLackedISAFeatures(Target::ISA isa);
+#endif
+
 static ISPCTarget lGetSystemISA() {
     if (g->mockHostTarget != ISPCTarget::none) {
         return g->mockHostTarget;
@@ -224,11 +232,24 @@ static ISPCTarget lGetSystemISA() {
 #if defined(ISPC_HOST_IS_ARM) || defined(ISPC_HOST_IS_AARCH64)
     return lGetARMSystemISA();
 #elif defined(ISPC_HOST_IS_RISCV)
+#if defined(ISPC_RISCV_ENABLED)
+    // The vector extension is optional, and without it the host runs the
+    // generic targets.
+    if (!lGetHostLackedISAFeatures(Target::RV64GCV).empty()) {
+        return ISPCTarget::generic_i32x4;
+    }
+#endif
     return ISPCTarget::rvv_x4;
 #elif defined(ISPC_HOST_IS_PPC64LE)
     return ISPCTarget::vsx_i32x4;
 #elif defined(ISPC_HOST_IS_X86)
     enum Target::ISA isa = (enum Target::ISA)dispatch::get_x86_isa();
+    // The CPU may lack a feature that the detection does not check, e.g.
+    // AVX512VBMI, or one that LLVM needs for the ISA's, e.g. F16C for AVX-512.
+    // Then the host runs the ISA that this one extends.
+    while (!lHostRunsISA(isa) && lGetBaseISA(isa) != isa) {
+        isa = lGetBaseISA(isa);
+    }
     switch (isa) {
     case Target::ISA::SSE2:
         return ISPCTarget::sse2_i32x4;
@@ -286,7 +307,265 @@ static bool lHostOSHasAPX() {
     }
     return dispatch::get_x86_os_has_apx();
 }
+
+// The enabled features that the host does not have, as a "-feature" list
+// sorted by name, e.g. POPCNT hidden by a hypervisor, or AVX-512 implied by
+// AVX10.2 of a --cpu model newer than the host. Features that LLVM cannot
+// detect on the host are kept.
+static std::string lGetHostMissingFeatures(const llvm::StringSet<> &enabled) {
+    auto hostFeatures = llvm::sys::getHostCPUFeatures();
+    std::vector<std::string> missing;
+    for (const auto &feature : enabled) {
+        auto it = hostFeatures.find(feature.getKey());
+        if (it != hostFeatures.end() && !it->second) {
+            missing.push_back("-" + feature.getKey().str());
+        }
+    }
+    std::sort(missing.begin(), missing.end());
+    return llvm::join(missing, ",");
+}
 #endif
+
+// Adds the CPU features that code of the ISA uses without a fallback: the
+// instruction sets of the ISA and of the ISAs it extends, by which
+// dispatch::get_x86_isa() selects an x86 ISA, BMI2, which the AVX2 and AVX-512
+// builtins use (LLVM before 23 cannot lower PDEP and PEXT without it), and
+// AVX512VBMI, which the Ice Lake builtins use. The other features of the CPU
+// model of an x86 ISA are optional, as the target disables the ones the host
+// lacks, e.g. POPCNT, FMA, F16C and RDRAND (which have fallbacks) and APX. RVV
+// needs V.
+static void lAddISAFeatures(Target::ISA isa, std::vector<llvm::StringRef> &features) {
+#if ISPC_LLVM_VERSION >= ISPC_LLVM_22_0
+    const char *avx10_2 = "avx10.2";
+#else
+    const char *avx10_2 = "avx10.2-512";
+#endif
+    switch (isa) {
+    case Target::SSE2:
+        features.insert(features.end(), {"sse2"});
+        break;
+    case Target::SSE41:
+        lAddISAFeatures(Target::SSE2, features);
+        features.insert(features.end(), {"sse3", "ssse3", "sse4.1"});
+        break;
+    case Target::SSE42:
+        lAddISAFeatures(Target::SSE41, features);
+        features.insert(features.end(), {"sse4.2"});
+        break;
+    case Target::AVX:
+    case Target::AVX11:
+        lAddISAFeatures(Target::SSE42, features);
+        features.insert(features.end(), {"avx"});
+        break;
+    case Target::AVX2:
+        lAddISAFeatures(Target::AVX, features);
+        features.insert(features.end(), {"avx2", "bmi2"});
+        break;
+    case Target::AVX2VNNI:
+        lAddISAFeatures(Target::AVX2, features);
+        features.insert(features.end(), {"avxvnni"});
+        break;
+    case Target::SKX_AVX512:
+        lAddISAFeatures(Target::AVX2, features);
+        features.insert(features.end(), {"avx512f", "avx512cd", "avx512dq", "avx512bw", "avx512vl"});
+        break;
+    case Target::ICL_AVX512:
+        lAddISAFeatures(Target::SKX_AVX512, features);
+        features.insert(features.end(), {"avx512vnni", "avx512vbmi", "avx512vbmi2", "avx512bitalg", "avx512vpopcntdq"});
+        break;
+    case Target::SPR_AVX512:
+        lAddISAFeatures(Target::ICL_AVX512, features);
+        features.insert(features.end(), {"avxvnni", "avx512bf16", "avx512fp16", "amx-tile", "amx-int8", "amx-bf16"});
+        break;
+    case Target::GNR_AVX512:
+        lAddISAFeatures(Target::SPR_AVX512, features);
+        features.insert(features.end(), {"amx-fp16", "prefetchi"});
+        break;
+    case Target::NVL_AVX10_2:
+        lAddISAFeatures(Target::ICL_AVX512, features);
+        features.insert(features.end(),
+                        {avx10_2, "avx512fp16", "avxvnniint8", "avxvnniint16", "avxifma", "avxneconvert", "cmpccxadd"});
+        break;
+    case Target::DMR_AVX10_2:
+        lAddISAFeatures(Target::GNR_AVX512, features);
+        lAddISAFeatures(Target::NVL_AVX10_2, features);
+        features.insert(features.end(), {"amx-complex"});
+        break;
+#ifdef ISPC_RISCV_ENABLED
+    case Target::RV64GCV:
+        features.insert(features.end(), {"v"});
+        break;
+#endif
+    default:
+        break;
+    }
+}
+
+// The features that code of the ISA uses without a fallback and that are not
+// available, sorted by name.
+static std::vector<std::string> lGetMissingISAFeatures(Target::ISA isa, const llvm::StringSet<> &available) {
+    std::vector<llvm::StringRef> required;
+    lAddISAFeatures(isa, required);
+    std::vector<std::string> missing;
+    for (llvm::StringRef feature : required) {
+        if (!available.contains(feature)) {
+            missing.push_back(feature.str());
+        }
+    }
+    std::sort(missing.begin(), missing.end());
+    missing.erase(std::unique(missing.begin(), missing.end()), missing.end());
+    return missing;
+}
+
+#if defined(ISPC_HOST_IS_X86)
+// The ISA that the x86 ISA extends, or the ISA itself for SSE2 and the ISAs
+// that are not x86.
+static Target::ISA lGetBaseISA(Target::ISA isa) {
+    switch (isa) {
+    case Target::SSE41:
+        return Target::SSE2;
+    case Target::SSE42:
+        return Target::SSE41;
+    case Target::AVX:
+        return Target::SSE42;
+    case Target::AVX11:
+    case Target::AVX2:
+        return Target::AVX;
+    case Target::AVX2VNNI:
+    case Target::SKX_AVX512:
+        return Target::AVX2;
+    case Target::ICL_AVX512:
+        return Target::SKX_AVX512;
+    case Target::SPR_AVX512:
+    case Target::NVL_AVX10_2:
+        return Target::ICL_AVX512;
+    case Target::GNR_AVX512:
+        return Target::SPR_AVX512;
+    case Target::DMR_AVX10_2:
+        return Target::GNR_AVX512;
+    default:
+        return isa;
+    }
+}
+
+// The features of a mocked host: those of its ISA.
+static llvm::StringSet<> lGetMockHostFeatures() {
+    std::vector<llvm::StringRef> features;
+    lAddISAFeatures(Target::TargetToISA(g->mockHostTarget), features);
+    llvm::StringSet<> available;
+    for (llvm::StringRef feature : features) {
+        available.insert(feature);
+    }
+    return available;
+}
+#else
+// The features that code of the ISA uses without a fallback and that the host
+// does not have, sorted by name. Features that LLVM cannot detect on the host
+// are taken as available.
+static std::vector<std::string> lGetHostLackedISAFeatures(Target::ISA isa) {
+    std::vector<llvm::StringRef> required;
+    lAddISAFeatures(isa, required);
+    auto hostFeatures = llvm::sys::getHostCPUFeatures();
+    llvm::StringSet<> available;
+    for (llvm::StringRef feature : required) {
+        auto it = hostFeatures.find(feature);
+        if (it == hostFeatures.end() || it->second) {
+            available.insert(feature);
+        }
+    }
+    return lGetMissingISAFeatures(isa, available);
+}
+#endif
+
+// The features of the host as a "+feature,-feature" list, as ORC's
+// JITTargetMachineBuilder::detectHost() gets them.
+static std::string lGetHostFeatureString() {
+    std::vector<std::string> features;
+    for (const auto &feature : llvm::sys::getHostCPUFeatures()) {
+        features.push_back((feature.getValue() ? "+" : "-") + feature.getKey().str());
+    }
+    std::sort(features.begin(), features.end());
+    return llvm::join(features, ",");
+}
+
+// Whether code for the target triple can run in a process of the host triple.
+// ARM and Thumb code interwork, so they are compatible if their byte order
+// matches. The OS must match, as the builtins are selected for it: Android is
+// a Linux environment of its own, and macOS has two OS names (darwin, macosx).
+static bool lIsJitCompatibleTriple(const llvm::Triple &target, const llvm::Triple &host) {
+    bool archOK = target.getArch() == host.getArch();
+    if ((target.isARM() || target.isThumb()) && (host.isARM() || host.isThumb())) {
+        archOK = target.isLittleEndian() == host.isLittleEndian();
+    }
+    bool osOK = target.getOS() == host.getOS() || (target.isMacOSX() && host.isMacOSX());
+    return archOK && osOK && target.isAndroid() == host.isAndroid();
+}
+
+// The features that the backend enables for the CPU and the feature string,
+// including the implied ones, e.g. AVX-512 for AVX10.2.
+static llvm::StringSet<> lGetEnabledFeatures(const llvm::Target *target, const llvm::Triple &triple,
+                                             const std::string &cpu, const std::string &features) {
+#if ISPC_LLVM_VERSION >= ISPC_LLVM_22_0
+    std::unique_ptr<llvm::MCSubtargetInfo> sti(target->createMCSubtargetInfo(triple, cpu, features));
+#else
+    std::unique_ptr<llvm::MCSubtargetInfo> sti(target->createMCSubtargetInfo(triple.str(), cpu, features));
+#endif
+    llvm::StringSet<> enabled;
+    for (const llvm::SubtargetFeatureKV &feature : sti->getAllProcessorFeatures()) {
+        if (sti->getFeatureBits().test(feature.Value)) {
+#if ISPC_LLVM_VERSION >= ISPC_LLVM_23_0
+            enabled.insert(feature.key());
+#else
+            enabled.insert(feature.Key);
+#endif
+        }
+    }
+    return enabled;
+}
+
+#if defined(ISPC_HOST_IS_X86)
+// Disables in the feature string the enabled features that the host does not
+// have, even if the CPU model implies them, and returns the features that stay
+// enabled. LLVM also disables the features that need a disabled one, e.g.
+// AVX-512 without F16C.
+static llvm::StringSet<> lRestrictToHost(const llvm::Target *target, const llvm::Triple &triple, const std::string &cpu,
+                                         std::string &features) {
+    llvm::StringSet<> enabled = lGetEnabledFeatures(target, triple, cpu, features);
+    std::string missing = lGetHostMissingFeatures(enabled);
+    if (missing.empty()) {
+        return enabled;
+    }
+    features = features.empty() ? missing : features + "," + missing;
+    return lGetEnabledFeatures(target, triple, cpu, features);
+}
+
+// Whether the host has the features that code of the x86 ISA needs, once the
+// ones it lacks are disabled.
+static bool lHostRunsISA(Target::ISA isa) {
+    std::vector<llvm::StringRef> required;
+    lAddISAFeatures(isa, required);
+    const llvm::Target *target = nullptr;
+    for (const llvm::Target &t : llvm::TargetRegistry::targets()) {
+        if (llvm::StringRef(t.getName()) == "x86-64") {
+            target = &t;
+        }
+    }
+    if (required.empty() || !target) {
+        return true;
+    }
+    std::string features = "+" + llvm::join(required, ",+");
+    llvm::StringSet<> enabled = lRestrictToHost(target, llvm::Triple(llvm::sys::getProcessTriple()), "", features);
+    return lGetMissingISAFeatures(isa, enabled).empty();
+}
+#endif
+
+// x86 capabilities that need a feature which the detection of the host ISA
+// does not check. They hold only if the backend enables the feature.
+static const std::pair<TargetCapability, const char *> lX86FeatureCapabilities[] = {
+    {TargetCapability::Rand, "rdrnd"},       {TargetCapability::HalfConverts, "f16c"},
+    {TargetCapability::AmxTile, "amx-tile"}, {TargetCapability::AmxInt8, "amx-int8"},
+    {TargetCapability::AmxBf16, "amx-bf16"}, {TargetCapability::AmxFp16, "amx-fp16"},
+};
 
 static bool lIsTargetValidforArch(ISPCTarget target, Arch arch) {
     bool ret = true;
@@ -460,98 +739,50 @@ std::unordered_map<std::string, std::string> X86IntrinsicToFeature = {
     {"vpdpbusd", "avx512_vnni"},
     {"vpdpbusds", "avx512_vnni"},
     {"vpdpwssd", "avx512_vnni"},
-    {"vpdpwssds", "avx512_vnni"}};
+    {"vpdpwssds", "avx512_vnni"},
+    // AVX-512 extensions that Skylake Server does not have (llvm.x86.avx512.*)
+    {"pmultishift", "avx512_vbmi"},
+    {"permvar.qi", "avx512_vbmi"},
+    {"vpermi2var.qi", "avx512_vbmi"},
+    {"vpmadd52h", "avx512_ifma"},
+    {"vpmadd52l", "avx512_ifma"},
+    {"vpshufbitqmb", "avx512_bitalg"},
+    {"vp2intersect", "avx512_vp2intersect"}};
 
-// This map is used to verify features available for supported CPUs
-// and is used to filter target dependent intrisics and report an error.
-// This mechanism is not precise and doesn't take into account flavors
-// of AVX512, for example.
-// The following LLVM files were used as reference:
-// CPU Features: <llvm>/lib/Support/X86TargetParser.cpp
-// X86 Intrinsics: <llvm>/include/llvm/IR/IntrinsicsX86.td
-std::map<DeviceType, std::set<std::string>> CPUFeatures = {
-    {CPU_x86_64, {"mmx", "sse", "sse2"}},
-    {CPU_Bonnell, {"mmx", "sse", "sse2", "ssse3"}},
-    {CPU_Core2, {"mmx", "sse", "sse2", "ssse3"}},
-    {CPU_Penryn, {"mmx", "sse", "sse2", "ssse3", "sse41"}},
-    {CPU_Nehalem, {"mmx", "sse", "sse2", "ssse3", "sse41", "sse42"}},
-    {CPU_PS4, {"mmx", "sse", "sse2", "ssse3", "sse41", "sse42", "avx"}},
-    {CPU_SandyBridge, {"mmx", "sse", "sse2", "ssse3", "sse41", "sse42", "avx"}},
-    {CPU_IvyBridge, {"mmx", "sse", "sse2", "ssse3", "sse41", "sse42", "avx"}},
-    {CPU_Haswell, {"mmx", "sse", "sse2", "ssse3", "sse41", "sse42", "avx", "avx2"}},
-    {CPU_Broadwell, {"mmx", "sse", "sse2", "ssse3", "sse41", "sse42", "avx", "avx2"}},
-    {CPU_Skylake, {"mmx", "sse", "sse2", "ssse3", "sse41", "sse42", "avx", "avx2"}},
-    {CPU_SKX, {"mmx", "sse", "sse2", "ssse3", "sse41", "sse42", "avx", "avx2", "avx512"}},
-    {CPU_ICL, {"mmx", "sse", "sse2", "ssse3", "sse41", "sse42", "avx", "avx2", "avx512", "avx512_vnni"}},
-    {CPU_Silvermont, {"mmx", "sse", "sse2", "ssse3", "sse41", "sse42"}},
-    {CPU_ICX, {"mmx", "sse", "sse2", "ssse3", "sse41", "sse42", "avx", "avx2", "avx512", "avx512_vnni"}},
-    {CPU_TGL, {"mmx", "sse", "sse2", "ssse3", "sse41", "sse42", "avx", "avx2", "avx512", "avx512_vnni"}},
-    {CPU_ADL, {"mmx", "sse", "sse2", "ssse3", "sse41", "sse42", "avx", "avx2", "avx_vnni"}},
-    {CPU_MTL, {"mmx", "sse", "sse2", "ssse3", "sse41", "sse42", "avx", "avx2", "avx_vnni"}},
-    {CPU_SPR,
-     {"mmx", "sse", "sse2", "ssse3", "sse41", "sse42", "avx", "avx2", "avx512", "avx512fp16", "avx_vnni", "avx512_vnni",
-      "amxtile", "amxint8"}},
-    {CPU_GNR,
-     {"mmx", "sse", "sse2", "ssse3", "sse41", "sse42", "avx", "avx2", "avx512", "avx512fp16", "avx_vnni", "avx512_vnni",
-      "amxtile", "amxint8", "amxfp16"}},
-    {CPU_DMR,
-     {"mmx", "sse", "sse2", "ssse3", "sse41", "sse42", "avx", "avx2", "avx512", "avx512fp16", "avx10", "avx_vnni",
-      "avx512_vnni", "amxtile", "amxint8", "amxfp16"}},
-    {CPU_ARL, {"mmx", "sse", "sse2", "ssse3", "sse41", "sse42", "avx", "avx2", "avx_vnni"}},
-    {CPU_LNL, {"mmx", "sse", "sse2", "ssse3", "sse41", "sse42", "avx", "avx2", "avx_vnni"}},
+// The LLVM name of a feature in X86IntrinsicToFeature or of the prefix of an
+// x86 intrinsic, or nullptr for an unknown one, whose intrinsics are rejected.
+// The intrinsics are verified against the features that the backend enables
+// for the target.
+static const char *lGetLLVMX86FeatureName(const std::string &feature) {
+    static const std::unordered_map<std::string, const char *> names = {
+        {"mmx", "mmx"},
+        {"sse", "sse"},
+        {"sse2", "sse2"},
+        {"ssse3", "ssse3"},
+        {"sse41", "sse4.1"},
+        {"sse42", "sse4.2"},
+        {"avx", "avx"},
+        {"avx2", "avx2"},
+        {"avx512", "avx512f"},
+        {"avx512_vnni", "avx512vnni"},
+        {"avx512_vbmi", "avx512vbmi"},
+        {"avx512_ifma", "avx512ifma"},
+        {"avx512_bitalg", "avx512bitalg"},
+        {"avx512_vp2intersect", "avx512vp2intersect"},
+        {"avx_vnni", "avxvnni"},
+        {"avx512fp16", "avx512fp16"},
 #if ISPC_LLVM_VERSION >= ISPC_LLVM_22_0
-    {CPU_NVL,
-     {"mmx", "sse", "sse2", "ssse3", "sse41", "sse42", "avx", "avx2", "avx512", "avx512fp16", "avx10", "avx_vnni",
-      "avx512_vnni"}},
+        {"avx10", "avx10.1"},
+#else
+        {"avx10", "avx10.1-512"},
 #endif
-    {CPU_ZNVER1, {"mmx", "sse", "sse2", "ssse3", "sse41", "sse42", "avx", "avx2"}},
-    {CPU_ZNVER2, {"mmx", "sse", "sse2", "ssse3", "sse41", "sse42", "avx", "avx2"}},
-    {CPU_ZNVER3, {"mmx", "sse", "sse2", "ssse3", "sse41", "sse42", "avx", "avx2"}},
-    {CPU_ZNVER4, {"mmx", "sse", "sse2", "ssse3", "sse41", "sse42", "avx", "avx2", "avx512", "avx512_vnni"}},
-    {CPU_ZNVER5, {"mmx", "sse", "sse2", "ssse3", "sse41", "sse42", "avx", "avx2", "avx512", "avx_vnni", "avx512_vnni"}},
-#if ISPC_LLVM_VERSION >= ISPC_LLVM_23_0
-    {CPU_ZNVER6,
-     {"mmx", "sse", "sse2", "ssse3", "sse41", "sse42", "avx", "avx2", "avx512", "avx512fp16", "avx_vnni",
-      "avx512_vnni"}},
-#endif
-// TODO: Add features for remaining CPUs if valid.
-#ifdef ISPC_ARM_ENABLED
-    {CPU_CortexA35, {}},
-    {CPU_CortexA53, {}},
-    {CPU_CortexA57, {}},
-    {CPU_CortexA55, {}},
-    {CPU_CortexA78, {}},
-    {CPU_CortexA510, {}},
-    {CPU_CortexA520, {}},
-    {CPU_AppleA7, {}},
-    {CPU_AppleA10, {}},
-    {CPU_AppleA11, {}},
-    {CPU_AppleA12, {}},
-    {CPU_AppleA13, {}},
-    {CPU_AppleA14, {}},
-    {CPU_AppleA15, {}},
-    {CPU_AppleA16, {}},
-    {CPU_AppleA17, {}},
-#endif
-#ifdef ISPC_RISCV_ENABLED
-    {CPU_Generic_RV64GCV, {}},
-    {CPU_SpacemiT_X60, {}},
-#endif // ISPC_RISCV_ENABLED
-#ifdef ISPC_PPC64_ENABLED
-    {CPU_PPC64LE_Pwr8, {}},
-#endif
-#ifdef ISPC_XE_ENABLED
-    {GPU_TGLLP, {}},
-    {GPU_ACM_G10, {}},
-    {GPU_ACM_G11, {}},
-    {GPU_ACM_G12, {}},
-    {GPU_PVC, {}},
-    {GPU_MTL_U, {}},
-    {GPU_MTL_H, {}},
-    {GPU_BMG_G21, {}},
-    {GPU_LNL_M, {}},
-#endif
-};
+        {"amxtile", "amx-tile"},
+        {"amxint8", "amx-int8"},
+        {"amxfp16", "amx-fp16"},
+    };
+    auto it = names.find(feature);
+    return it != names.end() ? it->second : nullptr;
+}
 
 class AllCPUs {
   private:
@@ -990,12 +1221,12 @@ DeviceType lGetARMDeviceType(Arch arch) {
 #endif
 
 Target::Target(Arch arch, const char *cpu, ISPCTarget ispc_target, PICLevel picLevel, MCModel code_model,
-               bool printTarget)
-    : m_target(nullptr), m_targetMachine(nullptr), m_dataLayout(nullptr), m_valid(false), m_ispc_target(ispc_target),
-      m_isa(SSE2), m_arch(Arch::none), m_is32Bit(true), m_cpu(""), m_attributes(""), m_tf_attributes(nullptr),
-      m_nativeVectorWidth(-1), m_nativeVectorAlignment(-1), m_dataTypeWidth(-1), m_vectorWidth(-1),
-      m_picLevel(picLevel), m_codeModel(code_model), m_maskingIsFree(false), m_maskBitCount(-1), m_capabilities(),
-      m_hasGather(false), m_hasScatter(false), m_disabledAPX(g->opt.disableAPX), m_warnings(0) {
+               bool printTarget, const JitHost *jitHost)
+    : m_target(nullptr), m_targetMachine(nullptr), m_forJit(jitHost != nullptr), m_dataLayout(nullptr), m_valid(false),
+      m_ispc_target(ispc_target), m_isa(SSE2), m_arch(Arch::none), m_is32Bit(true), m_cpu(""), m_attributes(""),
+      m_tf_attributes(nullptr), m_nativeVectorWidth(-1), m_nativeVectorAlignment(-1), m_dataTypeWidth(-1),
+      m_vectorWidth(-1), m_picLevel(picLevel), m_codeModel(code_model), m_maskingIsFree(false), m_maskBitCount(-1),
+      m_capabilities(), m_hasGather(false), m_hasScatter(false), m_disabledAPX(g->opt.disableAPX), m_warnings(0) {
     // Set Fp64Support to true by default
     setCapability(TargetCapability::Fp64Support, true);
     DeviceType CPUID = CPU_None, CPUfromISA = CPU_None;
@@ -1003,6 +1234,9 @@ Target::Target(Arch arch, const char *cpu, ISPCTarget ispc_target, PICLevel picL
     std::string featuresString;
     // Whether the target is detected from the host system.
     bool hostRequested = m_ispc_target == ISPCTarget::host || (m_ispc_target == ISPCTarget::none && !cpu);
+    // Whether the code runs on this host: the target is detected from it, or
+    // the JIT runs the code in this process.
+    bool runsOnHost = hostRequested || m_forJit;
 
     if (cpu) {
         CPUID = a.GetTypeFromName(cpu);
@@ -1171,16 +1405,22 @@ Target::Target(Arch arch, const char *cpu, ISPCTarget ispc_target, PICLevel picL
     }
 
 #if defined(ISPC_HOST_IS_X86)
-    // Disable APX for the host target if the OS does not support it.
-    if (hostRequested && ISPCTargetIsApxCapable(m_ispc_target) && !lHostOSHasAPX()) {
+    // Disable APX for code that runs on the host if the OS does not support it.
+    if (runsOnHost && ISPCTargetIsApxCapable(m_ispc_target) && !lHostOSHasAPX()) {
         m_disabledAPX |= Opt::APX_all;
     }
 #else
-    (void)hostRequested;
+    (void)runsOnHost;
 #endif
 
     if (arch == Arch::none) {
         arch = lGetArchFromTarget(m_ispc_target);
+#if defined(ISPC_HOST_IS_RISCV)
+        // A generic target detected from the host is for the host.
+        if (hostRequested && ISPCTargetIsGeneric(m_ispc_target)) {
+            arch = Arch::riscv64;
+        }
+#endif
     }
 
     bool error = false;
@@ -2391,8 +2631,15 @@ Target::Target(Arch arch, const char *cpu, ISPCTarget ispc_target, PICLevel picL
     this->m_cpu = cpu;
 
     if (!error) {
-        // Create TargetMachine
-        llvm::Triple triple = GetTriple();
+        // Create TargetMachine. Code for the JIT runs in this process, so it
+        // is generated for the process triple.
+        llvm::Triple requestedTriple = getRequestedTriple();
+        llvm::Triple triple = m_forJit ? jitHost->triple : requestedTriple;
+        if (m_forJit && !lIsJitCompatibleTriple(requestedTriple, triple)) {
+            Error(SourcePos(), "JIT compilation for \"%s\" is not supported on host \"%s\".",
+                  requestedTriple.str().c_str(), triple.str().c_str());
+            return;
+        }
 
         // The last validity check to ensure that supported for this target was enabled in the build.
         if (!g->disableTargetValidation && !g->target_registry->isSupported(m_ispc_target, g->target_os, arch)) {
@@ -2404,23 +2651,30 @@ Target::Target(Arch arch, const char *cpu, ISPCTarget ispc_target, PICLevel picL
             return;
         }
 
+        // The JIT's relocation and code models and base TargetOptions (e.g.
+        // emulated TLS) suit the memory it allocates for the code.
         std::optional<llvm::Reloc::Model> relocModel;
         std::optional<llvm::CodeModel::Model> mcModel;
-
-        if (m_picLevel == PICLevel::SmallPIC || m_picLevel == PICLevel::BigPIC) {
-            relocModel = llvm::Reloc::PIC_;
-        }
-        switch (m_codeModel) {
-        case MCModel::Small:
-            mcModel = llvm::CodeModel::Small;
-            break;
-        case MCModel::Large:
-            mcModel = llvm::CodeModel::Large;
-            break;
-        case ispc::MCModel::Default:
-            break;
-        }
         llvm::TargetOptions options;
+        if (m_forJit) {
+            relocModel = jitHost->relocModel;
+            mcModel = jitHost->codeModel;
+            options = jitHost->options;
+        } else {
+            if (m_picLevel == PICLevel::SmallPIC || m_picLevel == PICLevel::BigPIC) {
+                relocModel = llvm::Reloc::PIC_;
+            }
+            switch (m_codeModel) {
+            case MCModel::Small:
+                mcModel = llvm::CodeModel::Small;
+                break;
+            case MCModel::Large:
+                mcModel = llvm::CodeModel::Large;
+                break;
+            case ispc::MCModel::Default:
+                break;
+            }
+        }
 #if ISPC_LLVM_VERSION >= ISPC_LLVM_24_0
         // Library options (e.g. -x86-asm-syntax) parsed in ParseCommandLineArgs
         // live in g->ctx. The TargetMachine reads them from here when it is
@@ -2429,7 +2683,12 @@ Target::Target(Arch arch, const char *cpu, ISPCTarget ispc_target, PICLevel picL
 #endif
 #ifdef ISPC_ARM_ENABLED
 #if ISPC_LLVM_VERSION < ISPC_LLVM_24_0
-        options.FloatABIType = llvm::FloatABI::Hard;
+        // Code for the JIT is called from this process, so it keeps the float
+        // ABI of the process triple: a soft-float ARM process passes floats in
+        // integer registers.
+        if (!m_forJit) {
+            options.FloatABIType = llvm::FloatABI::Hard;
+        }
 #endif
         if (arch == Arch::arm || arch == Arch::aarch64) {
             // Set the supported features for ARM target
@@ -2471,6 +2730,15 @@ Target::Target(Arch arch, const char *cpu, ISPCTarget ispc_target, PICLevel picL
             featuresString += "+longlong";
         }
 
+        // Code for the host without a CPU model (the targets for RISC-V) is
+        // generated for the host CPU, like ORC does for the JIT: the ABI of the
+        // process may need its features, e.g. lp64d needs D.
+        if (runsOnHost && m_cpu.empty()) {
+            std::string hostFeatures = jitHost ? jitHost->features : lGetHostFeatureString();
+            m_cpu = jitHost ? jitHost->cpu : llvm::sys::getHostCPUName().str();
+            featuresString = featuresString.empty() ? hostFeatures : hostFeatures + "," + featuresString;
+        }
+
         // Disable the requested x86 APX sub-features. They are enabled by
         // default on APX-capable targets (e.g. avx10.2dmr, avx10.2nvl).
         if (m_disabledAPX && ISPCTargetIsX86(m_ispc_target)) {
@@ -2478,6 +2746,54 @@ Target::Target(Arch arch, const char *cpu, ISPCTarget ispc_target, PICLevel picL
                 featuresString += ",";
             }
             featuresString += Opt::APXDisableFeatureString(m_disabledAPX);
+        }
+
+#if !defined(ISPC_HOST_IS_X86)
+        // Code for the host must have the features that its ISA needs, e.g. V
+        // for RVV, which the target enables over the host features.
+        if (runsOnHost) {
+            std::vector<std::string> missing = lGetHostLackedISAFeatures(m_isa);
+            if (!missing.empty()) {
+                Error(SourcePos(), "Target \"%s\" needs CPU features that are not available on the host: %s.",
+                      ISPCTargetToString(m_ispc_target).c_str(), llvm::join(missing, ", ").c_str());
+                return;
+            }
+        }
+#endif
+
+        // By the backend: generic targets for x86 also get the features of
+        // their CPU model.
+        if (triple.isX86()) {
+            llvm::StringSet<> enabled;
+#if defined(ISPC_HOST_IS_X86)
+            // Code for the host must not use features that the host does not
+            // have, and must have the ones that its ISA needs. A mocked host
+            // has no real features to check, but those of its ISA.
+            if (runsOnHost && g->mockHostTarget == ISPCTarget::none) {
+                enabled = lRestrictToHost(m_target, triple, m_cpu, featuresString);
+            } else {
+                enabled = lGetEnabledFeatures(m_target, triple, m_cpu, featuresString);
+            }
+            if (runsOnHost) {
+                std::vector<std::string> missing = lGetMissingISAFeatures(
+                    m_isa, g->mockHostTarget == ISPCTarget::none ? enabled : lGetMockHostFeatures());
+                if (!missing.empty()) {
+                    Error(SourcePos(), "Target \"%s\" needs CPU features that are not available on the host: %s.",
+                          ISPCTargetToString(m_ispc_target).c_str(), llvm::join(missing, ", ").c_str());
+                    return;
+                }
+            }
+#else
+            enabled = lGetEnabledFeatures(m_target, triple, m_cpu, featuresString);
+#endif
+            // The standard library then takes its fallbacks, e.g. rdrand()
+            // returns false.
+            for (const auto &[capability, feature] : lX86FeatureCapabilities) {
+                if (!enabled.contains(feature)) {
+                    setCapability(capability, false);
+                }
+            }
+            m_x86Features = std::move(enabled);
         }
 
 #if ISPC_LLVM_VERSION < ISPC_LLVM_24_0
@@ -2494,36 +2810,6 @@ Target::Target(Arch arch, const char *cpu, ISPCTarget ispc_target, PICLevel picL
 
         // For Xe target we do not need to create target/targetMachine
         if (!isXeTarget()) {
-#if defined(ISPC_ARM_ENABLED) && ISPC_LLVM_VERSION >= ISPC_LLVM_23_0
-            // Workaround for an LLVM 23 AArch64 regression. Starting with LLVM
-            // commit ad1a45b903b8 (#174746), optnone/-O0 functions are lowered
-            // with GlobalISel instead of FastISel. The GlobalISel path
-            // miscompiles float16 vector min/max and masked reductions (the
-            // upper vector lanes are wrong), causing -O0 float16 functional
-            // tests to fail on aarch64. Restore the previous (correct) behavior
-            // by disabling "GlobalISel at opt level" via the AArch64 backend's
-            // hidden option, which makes -O0 fall back to FastISel. The option
-            // is consumed in the TargetMachine constructor, so it must be set
-            // before createTargetMachine() below. Scoped to aarch64/arm at -O0;
-            // a no-op for other targets and opt levels. Remove once the
-            // upstream GlobalISel float16 lowering bug is fixed.
-            if ((arch == Arch::aarch64 || arch == Arch::arm) && g->codegenOptLevel == Globals::CodegenOptLevel::None) {
-                auto &optMap = llvm::cl::getRegisteredOptions();
-                auto it = optMap.find("aarch64-enable-global-isel-at-O");
-                if (it != optMap.end()) {
-                    static_cast<llvm::cl::opt<int> *>(it->second)->setValue(-1);
-                }
-            }
-#endif
-#if ISPC_LLVM_VERSION >= ISPC_LLVM_21_0
-            m_targetMachine =
-                m_target->createTargetMachine(triple, m_cpu, featuresString, options, relocModel, mcModel);
-#else
-            m_targetMachine =
-                m_target->createTargetMachine(triple.str(), m_cpu, featuresString, options, relocModel, mcModel);
-#endif
-            Assert(m_targetMachine != nullptr);
-
             // Set Optimization level for llvm codegen based on Optimization level
             // requested by user via ISPC Optimization Flag. Mapping is :
             // ISPC O0 -> Codegen O0
@@ -2543,14 +2829,17 @@ Target::Target(Arch arch, const char *cpu, ISPCTarget ispc_target, PICLevel picL
                 cOptLevel = CodegenOptLevel::Aggressive;
                 break;
             }
-            m_targetMachine->setOptLevel(cOptLevel);
 
-            m_targetMachine->Options.MCOptions.AsmVerbose = true;
+            options.MCOptions.AsmVerbose = true;
 
             // Change default version of generated DWARF.
             if (g->generateDWARFVersion) {
-                m_targetMachine->Options.MCOptions.DwarfVersion = g->generateDWARFVersion;
+                options.MCOptions.DwarfVersion = g->generateDWARFVersion;
             }
+
+            m_tmParams = {triple, m_cpu, featuresString, options, relocModel, mcModel, cOptLevel, m_forJit};
+            m_targetMachine = CreateTargetMachine().release();
+            Assert(m_targetMachine != nullptr);
         }
         // Initialize TargetData/DataLayout in 3 steps.
         // 1. Get default data layout first
@@ -2632,9 +2921,61 @@ Target::~Target() {
     }
 }
 
+std::unique_ptr<llvm::TargetMachine> Target::CreateTargetMachine() const {
+    const TargetMachineParams &p = m_tmParams;
+#if defined(ISPC_ARM_ENABLED) && ISPC_LLVM_VERSION >= ISPC_LLVM_23_0
+    // Workaround for an LLVM 23 AArch64 regression. Starting with LLVM
+    // commit ad1a45b903b8 (#174746), optnone/-O0 functions are lowered
+    // with GlobalISel instead of FastISel. The GlobalISel path
+    // miscompiles float16 vector min/max and masked reductions (the
+    // upper vector lanes are wrong), causing -O0 float16 functional
+    // tests to fail on aarch64. Restore the previous (correct) behavior
+    // by disabling "GlobalISel at opt level" via the AArch64 backend's
+    // hidden option, which makes -O0 fall back to FastISel. The option
+    // is consumed in the TargetMachine constructor, so it must be set
+    // before createTargetMachine() below. Scoped to aarch64/arm at -O0;
+    // a no-op for other targets and opt levels. Remove once the
+    // upstream GlobalISel float16 lowering bug is fixed.
+    if ((m_arch == Arch::aarch64 || m_arch == Arch::arm) && p.optLevel == CodegenOptLevel::None) {
+        auto &optMap = llvm::cl::getRegisteredOptions();
+        auto it = optMap.find("aarch64-enable-global-isel-at-O");
+        if (it != optMap.end()) {
+            static_cast<llvm::cl::opt<int> *>(it->second)->setValue(-1);
+        }
+    }
+#endif
+#if ISPC_LLVM_VERSION < ISPC_LLVM_24_0
+    // The x86 assembly syntax is a process-global option read in the
+    // TargetMachine constructor. Set it for every TargetMachine, as the
+    // previous one may have been created for another library engine.
+    {
+        constexpr const char *asmSyntaxOpt = "x86-asm-syntax";
+        auto &optMap = llvm::cl::getRegisteredOptions();
+        auto it = optMap.find(asmSyntaxOpt);
+        if (it != optMap.end()) {
+            it->second->addOccurrence(0, asmSyntaxOpt, g->intelAsmSyntax ? "intel" : "att");
+        }
+    }
+#endif
+    // Created at the default level and then set to the requested one: some
+    // backends decide on the level when they are created, e.g. AArch64 uses
+    // GlobalISel at -O0.
+#if ISPC_LLVM_VERSION >= ISPC_LLVM_21_0
+    std::unique_ptr<llvm::TargetMachine> tm(m_target->createTargetMachine(
+        p.triple, p.cpu, p.features, p.options, p.relocModel, p.codeModel, CodegenOptLevel::Default, p.jit));
+#else
+    std::unique_ptr<llvm::TargetMachine> tm(m_target->createTargetMachine(
+        p.triple.str(), p.cpu, p.features, p.options, p.relocModel, p.codeModel, CodegenOptLevel::Default, p.jit));
+#endif
+    if (tm) {
+        tm->setOptLevel(p.optLevel);
+    }
+    return tm;
+}
+
 std::unique_ptr<Target> Target::Create(Arch arch, const char *cpu, ISPCTarget target, PICLevel picLevel,
-                                       MCModel codeModel, bool printTarget) {
-    auto ptr = std::make_unique<Target>(arch, cpu, target, picLevel, codeModel, printTarget);
+                                       MCModel codeModel, bool printTarget, const JitHost *jitHost) {
+    auto ptr = std::make_unique<Target>(arch, cpu, target, picLevel, codeModel, printTarget, jitHost);
     if (!ptr->isValid()) {
         return nullptr;
     }
@@ -2651,18 +2992,21 @@ bool Target::checkIntrinsticSupport(llvm::StringRef name, bool isTargetIntrinsic
     if (name.consume_front("llvm.") == false) {
         return false;
     }
-    // x86 specific intrinsics are verified using 'CPUFeatures'.
-    // TODO: Add relevant information to 'CPUFeatures' for non x86 targets.
+    // x86 specific intrinsics are verified against the features of the target.
+    // TODO: Verify the intrinsics of the other targets.
     if (name.consume_front("x86.") == true) {
         if (!ISPCTargetIsX86(m_ispc_target)) {
             Error(pos, "LLVM intrinsic \"%s\" supported only on \"x86\" target architecture.", fullName.c_str());
             return false;
         }
-        AllCPUs a;
         // Extract the first segment (prefix/namespace) from the intrinsic name
         // E.g., "llvm.x86.avx512.vpdpbusd.256" -> "avx512"
         std::string intrinsicPrefix = name.substr(0, name.find('.')).str();
-        auto cpuFeatures = CPUFeatures[a.GetTypeFromName(this->getCPU())];
+        // Whether the backend enables the feature for the target.
+        auto hasFeature = [this](const std::string &feature) {
+            const char *llvmFeature = lGetLLVMX86FeatureName(feature);
+            return llvmFeature != nullptr && m_x86Features.contains(llvmFeature);
+        };
 
         // Extract the second segment (actual intrinsic name), skipping "mask." or "maskz." if present
         // This is used for intrinsics that require specific CPU features beyond their prefix.
@@ -2670,17 +3014,25 @@ bool Target::checkIntrinsticSupport(llvm::StringRef name, bool isTargetIntrinsic
         //   "avx512.vpdpbusd.256" -> "vpdpbusd" (VNNI intrinsic, requires avx512_vnni or avx_vnni)
         //   "avx512.mask.vpdpbusd.512" -> "vpdpbusd" (hypothetical masked variant)
         //   "avx512.mask.permvar.qi.128" -> "permvar" (actual masked intrinsic)
-        std::string intrinsicName;
+        // The name with its element type, e.g. "permvar.qi", is used for the
+        // intrinsics whose feature depends on the type.
+        std::string intrinsicName, typedIntrinsicName;
         if (name.size() > intrinsicPrefix.size() + 1) {
             llvm::StringRef remainder = name.substr(intrinsicPrefix.length() + 1);
             remainder.consume_front("mask.");
             remainder.consume_front("maskz.");
             intrinsicName = remainder.substr(0, remainder.find('.')).str();
+            size_t typeEnd = remainder.find('.', intrinsicName.size() + 1);
+            typedIntrinsicName = remainder.substr(0, typeEnd).str();
         }
 
         // Check if this intrinsic has special feature requirements in X86IntrinsicToFeature map
-        // Try prefix first (e.g., "amx" for AMX intrinsics), then intrinsic name (e.g., "vpdpbusd" for VNNI)
+        // Try prefix first (e.g., "amx" for AMX intrinsics), then intrinsic name with its type
+        // (e.g., "permvar.qi" for VBMI), then intrinsic name (e.g., "vpdpbusd" for VNNI)
         auto intrinsicIt = X86IntrinsicToFeature.find(intrinsicPrefix);
+        if (intrinsicIt == X86IntrinsicToFeature.end() && !typedIntrinsicName.empty()) {
+            intrinsicIt = X86IntrinsicToFeature.find(typedIntrinsicName);
+        }
         if (intrinsicIt == X86IntrinsicToFeature.end() && !intrinsicName.empty()) {
             intrinsicIt = X86IntrinsicToFeature.find(intrinsicName);
         }
@@ -2690,8 +3042,8 @@ bool Target::checkIntrinsticSupport(llvm::StringRef name, bool isTargetIntrinsic
             std::string requiredFeature = intrinsicIt->second;
             // Special case: avx512_vnni intrinsics also work with avx_vnni (AVX2-VNNI)
             if (requiredFeature == "avx512_vnni") {
-                bool hasAvx512Vnni = cpuFeatures.count("avx512_vnni") > 0;
-                bool hasAvxVnni = cpuFeatures.count("avx_vnni") > 0;
+                bool hasAvx512Vnni = hasFeature("avx512_vnni");
+                bool hasAvxVnni = hasFeature("avx_vnni");
 
                 if (!hasAvx512Vnni && !hasAvxVnni) {
                     Error(pos,
@@ -2712,7 +3064,7 @@ bool Target::checkIntrinsticSupport(llvm::StringRef name, bool isTargetIntrinsic
                         return false;
                     }
                 }
-            } else if (cpuFeatures.count(requiredFeature) == 0) {
+            } else if (!hasFeature(requiredFeature)) {
                 Error(pos,
                       "Target specific LLVM intrinsic \"%s\" requires feature \"%s\" not supported on \"%s\" "
                       "CPU.",
@@ -2721,7 +3073,7 @@ bool Target::checkIntrinsticSupport(llvm::StringRef name, bool isTargetIntrinsic
             }
         }
         // Otherwise, validate that the CPU supports the base feature (prefix)
-        else if (cpuFeatures.count(intrinsicPrefix) == 0) {
+        else if (!hasFeature(intrinsicPrefix)) {
             Error(pos, "Target specific LLVM intrinsic \"%s\" not supported on \"%s\" CPU.", fullName.c_str(),
                   this->getCPU().c_str());
             return false;
@@ -2731,13 +3083,13 @@ bool Target::checkIntrinsticSupport(llvm::StringRef name, bool isTargetIntrinsic
             Error(pos, "LLVM intrinsic \"%s\" supported only on \"arm\" target architecture.", fullName.c_str());
             return false;
         }
-        // TODO: Check 'CPUFeatures'.
+        // TODO: Check the features of the target.
     } else if (name.consume_front("aarch64.") == true) {
         if (m_arch != Arch::aarch64) {
             Error(pos, "LLVM intrinsic \"%s\" supported only on \"aarch64\" target architecture.", fullName.c_str());
             return false;
         }
-        // TODO: Check 'CPUFeatures'.
+        // TODO: Check the features of the target.
     } else if (isTargetIntrinsic) {
         // Intrinsics of other targets can't be selected by the backend.
         const char *prefix = nullptr;
@@ -2769,7 +3121,9 @@ std::string Target::SupportedCPUs() {
     return a.HumanReadableListOfNames();
 }
 
-llvm::Triple Target::GetTriple() const {
+llvm::Triple Target::GetTriple() const { return m_forJit ? m_tmParams.triple : getRequestedTriple(); }
+
+llvm::Triple Target::getRequestedTriple() const {
     llvm::Triple triple;
     llvm::VersionTuple darwinVersionMin = g->darwinVersionMin;
     switch (g->target_os) {

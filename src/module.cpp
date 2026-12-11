@@ -2047,6 +2047,31 @@ bool Module::writeZEBin() {
 }
 #endif // ISPC_XE_ENABLED
 
+void Module::PrepareForCodegen(llvm::Module *M) {
+#if ISPC_LLVM_VERSION >= ISPC_LLVM_24_0
+    // LLVM 24 removed TargetOptions::AllowFPOpFusion (commit 9d4a7d05d2ef).
+    // The backend now forms fused multiply-adds only for instructions that
+    // carry the "contract" fast-math flag. Setting the flag right before code
+    // generation keeps the behaviour of the removed option: it affects only
+    // the machine code, not the IR that --emit-llvm-text produces.
+    if (!g->opt.disableFMA) {
+        for (llvm::Function &F : *M) {
+            for (llvm::BasicBlock &BB : F) {
+                for (llvm::Instruction &I : BB) {
+                    if (llvm::isa<llvm::FPMathOperator>(I)) {
+                        I.setHasAllowContract(true);
+                    }
+                }
+            }
+        }
+    }
+#else
+    // Before LLVM 24, FMA contraction is a TargetOption of the target's
+    // TargetMachine, which the JIT also uses.
+    (void)M;
+#endif
+}
+
 bool Module::writeObjectFileOrAssembly(llvm::Module *M, Output &CO) {
     llvm::TargetMachine *targetMachine = g->target->GetTargetMachine();
     Assert(targetMachine);
@@ -2069,25 +2094,12 @@ bool Module::writeObjectFileOrAssembly(llvm::Module *M, Output &CO) {
 
     llvm::legacy::PassManager pm;
 
+    PrepareForCodegen(M);
 #if ISPC_LLVM_VERSION >= ISPC_LLVM_24_0
-    // LLVM 24 removed TargetOptions::AllowFPOpFusion (commit 9d4a7d05d2ef).
-    // The backend now forms fused multiply-adds only for instructions that
-    // carry the "contract" fast-math flag. Setting the flag here, right before
-    // code generation, keeps the behaviour of the removed option: it affects
-    // only the machine code, not the IR that --emit-llvm-text produces.
-    if (!g->opt.disableFMA) {
-        for (llvm::Function &F : *M) {
-            for (llvm::BasicBlock &BB : F) {
-                for (llvm::Instruction &I : BB) {
-                    if (llvm::isa<llvm::FPMathOperator>(I)) {
-                        I.setHasAllowContract(true);
-                    }
-                }
-            }
-        }
-    }
     // LLVM 24 also moved the float ABI from TargetOptions to a module flag.
-    // Set it only for code generation to preserve the emitted LLVM IR.
+    // Set it only for code generation to preserve the emitted LLVM IR. It is
+    // not part of PrepareForCodegen(): the JIT uses the float ABI of the
+    // process that calls the code.
     Arch arch = g->target->getArch();
     if ((arch == Arch::arm || arch == Arch::aarch64) && !M->getModuleFlag("float-abi")) {
         M->addModuleFlag(llvm::Module::Error, "float-abi", llvm::MDString::get(M->getContext(), "hard"));
@@ -3159,16 +3171,16 @@ int Module::CompileAndOutput(const char *srcFile, Arch arch, const char *cpu, st
 }
 
 std::unique_ptr<llvm::Module> Module::CompileToLLVMModule(const char *srcFile, Arch arch, const char *cpu,
-                                                          std::vector<ISPCTarget> &targets) {
+                                                          std::vector<ISPCTarget> &targets, const JitHost &jitHost) {
     // We need to ensure we have a proper target set up
     if (!g->target) {
-        // Create a default target for JIT compilation
+        // Create the target for code that the JIT runs in this process
         Module::OutputFlags defaultFlags;
         // As on the command line, --cpu without --target selects the target
         // from the CPU, so only use the host target if neither is given.
         ISPCTarget target = !targets.empty() ? targets[0] : (cpu ? ISPCTarget::none : ISPCTarget::host);
         auto targetPtr =
-            Target::Create(arch, cpu, target, defaultFlags.getPICLevel(), defaultFlags.getMCModel(), false);
+            Target::Create(arch, cpu, target, defaultFlags.getPICLevel(), defaultFlags.getMCModel(), false, &jitHost);
         if (!targetPtr) {
             Error(SourcePos(), "Failed to create target for JIT compilation");
             return nullptr;
