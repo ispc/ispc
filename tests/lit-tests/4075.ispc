@@ -1,13 +1,9 @@
 // A declaration with a body whose declarator is not a function reports an
 // error instead of crashing the compiler.
 
-// RUN: not %{ispc} %s --target=host --nowrap -o /dev/null 2>&1 | FileCheck %s
-// RUN: not %{ispc} %s --target=host --nowrap -o /dev/null -DUNION 2>&1 | FileCheck %s --check-prefix=CHECK-UNION
-// RUN: not %{ispc} %s --target=host --nowrap -o /dev/null -DBLAH 2>&1 | FileCheck %s --check-prefix=CHECK-BLAH
-
-// CHECK-NOT: Assertion failed
-// CHECK-UNION-NOT: Assertion failed
-// CHECK-BLAH-NOT: Assertion failed
+// RUN: not %{ispc} %s --target=host --nowrap -o /dev/null 2>&1 | FileCheck %s --implicit-check-not="Assertion failed"
+// RUN: not %{ispc} %s --target=host --nowrap -o /dev/null -DUNION 2>&1 | FileCheck %s --check-prefix=CHECK-UNION --implicit-check-not="Assertion failed"
+// RUN: not %{ispc} %s --target=host --nowrap -o /dev/null -DBLAH 2>&1 | FileCheck %s --check-prefix=CHECK-BLAH --implicit-check-not="Assertion failed"
 
 #if defined(UNION)
 // 'union' is lexed as an identifier, so it is the declarator here.
