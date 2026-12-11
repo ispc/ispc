@@ -456,6 +456,10 @@ function (generate_common_builtins)
         builtin_to_cpp(64 freebsd x86)
     endif()
 
+    if (ISPC_FREEBSD_TARGET AND RISCV_ENABLED)
+        builtin_to_cpp(64 freebsd riscv)
+    endif()
+
     if (ISPC_FREEBSD_TARGET AND PPC64_ENABLED)
         builtin_to_cpp(64 freebsd ppc)
     endif()
