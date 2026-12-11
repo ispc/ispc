@@ -729,6 +729,8 @@ class AddressOfExpr : public Expr {
     std::pair<llvm::Constant *, bool> GetConstant(const Type *type) const;
 
     Expr *expr;
+    // Whether the operand was written as a cast to a non-reference type.
+    bool operandIsValueCast;
 };
 
 /** Expression that returns the size of the given expression or type in

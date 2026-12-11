@@ -49,4 +49,8 @@ uniform unsigned int *uniform addr_ref_cast(uniform int &r) { return &(uniform u
 uniform int *uniform addr_ptr_cast(uniform int *uniform p) { return &(uniform int *uniform)p; }
 // CHECK-ERROR: 702.ispc:[[@LINE+1]]:{{[0-9]+}}: Error: Illegal to take address of non-lvalue or function.
 uniform int *uniform addr_paren_ptr_cast(uniform int *uniform p) { return &((uniform int *uniform)p); }
+// Type checking replaces a value cast of a reference with a dereference of it.
+typedef uniform int *uniform P;
+// CHECK-ERROR: 702.ispc:[[@LINE+1]]:{{[0-9]+}}: Error: Illegal to take address of non-lvalue or function.
+P addr_ptr_cast_of_ref(P &r) { return &(P)r; }
 #endif

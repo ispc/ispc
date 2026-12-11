@@ -9156,7 +9156,16 @@ void RefDerefExpr::Print(Indent &indent) const {
 ///////////////////////////////////////////////////////////////////////////
 // AddressOfExpr
 
-AddressOfExpr::AddressOfExpr(Expr *e, SourcePos p) : Expr(p, AddressOfExprID), expr(e) {}
+// Type checking replaces a cast with the conversion it performs, which may be
+// an lvalue such as a RefDerefExpr, so a cast to a value type is recorded
+// before that happens.
+static bool lIsValueCast(const Expr *e) {
+    const TypeCastExpr *tce = llvm::dyn_cast_or_null<TypeCastExpr>(e);
+    return tce != nullptr && CastType<ReferenceType>(tce->type) == nullptr;
+}
+
+AddressOfExpr::AddressOfExpr(Expr *e, SourcePos p)
+    : Expr(p, AddressOfExprID), expr(e), operandIsValueCast(lIsValueCast(e)) {}
 
 llvm::Value *AddressOfExpr::GetValue(FunctionEmitContext *ctx) const {
     ctx->SetDebugPos(pos);
@@ -9254,7 +9263,7 @@ Expr *AddressOfExpr::TypeCheck() {
 
     // A cast to a pointer type has an lvalue type so it can be indexed or
     // dereferenced, but the pointer it produces has no storage of its own.
-    if (expr->GetLValueType() != nullptr && !llvm::isa<TypeCastExpr>(expr)) {
+    if (expr->GetLValueType() != nullptr && !operandIsValueCast) {
         return this;
     }
 
@@ -9268,7 +9277,12 @@ int AddressOfExpr::EstimateCost() const { return 0; }
 
 AddressOfExpr *AddressOfExpr::Instantiate(TemplateInstantiation &templInst) const {
     Expr *instExpr = expr ? expr->Instantiate(templInst) : nullptr;
-    return new AddressOfExpr(instExpr, pos);
+    AddressOfExpr *inst = new AddressOfExpr(instExpr, pos);
+    // A cast that type checking has already replaced is no longer visible.
+    if (!llvm::isa_and_nonnull<TypeCastExpr>(instExpr)) {
+        inst->operandIsValueCast = operandIsValueCast;
+    }
+    return inst;
 }
 
 std::pair<llvm::Constant *, bool> AddressOfExpr::GetConstant(const Type *type) const {
