@@ -31,10 +31,13 @@ define void @no_fusion_past_atomic(ptr noalias %src, ptr noalias %dst, <4 x i32>
 }
 
 ; The fused store addresses the lanes with a plain GEP, as the builtin does:
-; the pointer may be before the object when the first lanes are off.
+; the pointer may be before the object when the first lanes are off. LLVM 24
+; IRBuilder canonicalizes the GEP of lane 1 to getelementptr i8, ptr %dst, i64 4.
 ; CHECK-LABEL: define void @fused_store_not_inbounds(
-; CHECK: getelementptr i32, ptr %dst, i32 1
-; CHECK-NOT: getelementptr inbounds i32, ptr %dst
+; CHECK-NOT: getelementptr inbounds {{.*}}ptr %dst
+; CHECK: getelementptr {{i32, ptr %dst, i32 1|i8, ptr %dst, i64 4}}
+; CHECK-NOT: getelementptr inbounds {{.*}}ptr %dst
+; CHECK: ret void
 define void @fused_store_not_inbounds(ptr noalias %src, ptr noalias %dst, <4 x i32> %off, <4 x i32> %mask) {
   %v = call <4 x i32> @__pseudo_gather_base_offsets32_i32(ptr %src, i32 4, <4 x i32> %off, <4 x i32> %mask)
   call void @__pseudo_masked_store_i32(ptr %dst, <4 x i32> %v, <4 x i32> %mask)
