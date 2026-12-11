@@ -2597,9 +2597,9 @@ ReferenceType::ReferenceType(const ReferenceType &other) : ReferenceType(other.t
 ReferenceType *ReferenceType::create() const { return new ReferenceType(*this); }
 
 const ReferenceType *ReferenceType::createWithBaseType(const Type *newBaseType) const {
-    ReferenceType *ins = static_cast<ReferenceType *>(create());
-    ins->targetType = newBaseType;
-    return ins;
+    // The variability and constness of a reference are those of its target,
+    // so they have to be derived from the new target.
+    return new ReferenceType(newBaseType, addrSpace);
 }
 const ReferenceType *ReferenceType::createWithAddressSpace(AddressSpace newAddrSpace) const {
     ReferenceType *ins = static_cast<ReferenceType *>(create());
