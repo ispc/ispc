@@ -888,9 +888,9 @@ unary_expression
       { $$ = new UnaryExpr(UnaryExpr::PreInc, $2, Union(@1, @2)); }
     | TOKEN_DEC_OP unary_expression
       { $$ = new UnaryExpr(UnaryExpr::PreDec, $2, Union(@1, @2)); }
-    | '&' unary_expression
+    | '&' cast_expression
       { $$ = new AddressOfExpr($2, Union(@1, @2)); }
-    | '*' unary_expression
+    | '*' cast_expression
       { $$ = new PtrDerefExpr($2, Union(@1, @2)); }
     | '+' cast_expression
       { $$ = $2; }
