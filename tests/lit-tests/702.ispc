@@ -43,6 +43,14 @@ uniform int *uniform addr_deref_cast(uniform int8 *uniform p) { return &*(unifor
 // CHECK: ret ptr %r
 uniform unsigned int *uniform addr_ref_cast(uniform int &r) { return &(uniform unsigned int &)r; }
 
+typedef void F();
+void g() {}
+
+// The address of a function is still allowed.
+// CHECK-LABEL: @addr_func
+// CHECK: ret ptr @g
+F *uniform addr_func() { return &g; }
+
 #ifdef ERROR
 // A pointer cast produces a value with no storage, so its address can't be taken.
 // CHECK-ERROR: 702.ispc:[[@LINE+1]]:{{[0-9]+}}: Error: Illegal to take address of non-lvalue or function.
@@ -53,4 +61,9 @@ uniform int *uniform addr_paren_ptr_cast(uniform int *uniform p) { return &((uni
 typedef uniform int *uniform P;
 // CHECK-ERROR: 702.ispc:[[@LINE+1]]:{{[0-9]+}}: Error: Illegal to take address of non-lvalue or function.
 P addr_ptr_cast_of_ref(P &r) { return &(P)r; }
+// A function type isn't a valid cast target.
+// CHECK-ERROR: 702.ispc:[[@LINE+1]]:{{[0-9]+}}: Error: Can't type cast from type "{{.*}}void()" to function type "{{.*}}void()".
+F *uniform addr_func_cast() { return &(F)g; }
+// CHECK-ERROR: 702.ispc:[[@LINE+1]]:{{[0-9]+}}: Error: Can't type cast from type "{{.*}}void()" to function type "{{.*}}void()".
+F *uniform addr_paren_func_cast() { return &((F)g); }
 #endif

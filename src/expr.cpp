@@ -8483,6 +8483,13 @@ Expr *TypeCastExpr::TypeCheck() {
         return this;
     }
 
+    // As in C, a function type isn't a valid cast target.
+    if (CastType<FunctionType>(toType) != nullptr) {
+        Error(pos, "Can't type cast from type \"%s\" to function type \"%s\".", fromType->GetString().c_str(),
+              toType->GetString().c_str());
+        return nullptr;
+    }
+
     if (toType->HasUnboundVariability() && fromType->IsUniformType()) {
         TypeCastExpr *tce = new TypeCastExpr(toType->GetAsUniformType(), toType, expr, pos);
         return ::TypeCheck(tce);
