@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1796522692169,
+  "lastUpdate": 1797127894011,
   "repoUrl": "https://github.com/ispc/ispc",
   "entries": {
     "dispatch (sse4-i32x4,avx2-i32x8,avx512gnr-x8)": [
@@ -408,6 +408,40 @@ window.BENCHMARK_DATA = {
             "value": 1435033312.998712,
             "unit": "ns/iter",
             "extra": "iterations: 5\ncpu: 210380198.00000018 ns\nthreads: 1"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "Arina Neshlyaeva",
+            "username": "aneshlya",
+            "email": "arina.neshlyaeva@intel.com"
+          },
+          "committer": {
+            "name": "aneshlya",
+            "username": "aneshlya",
+            "email": "arina.neshlyaeva@intel.com"
+          },
+          "id": "634838a72842e6715d1da6f3c9fc2ff0850f381b",
+          "message": "Unpack Windows examples with 7-Zip instead of unzip\n\nThe windows-2022 runner image no longer has unzip on the PATH seen by cmd,\nso win-examples failed before running any test. 7z.exe is already used in\nthis job to unpack SDE.\n\nCo-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-11T20:52:36Z",
+          "url": "https://github.com/ispc/ispc/commit/634838a72842e6715d1da6f3c9fc2ff0850f381b"
+        },
+        "date": 1797127892377,
+        "tool": "googlecpp",
+        "benches": [
+          {
+            "name": "16_dispatcher_overhead/dispatcher_overhead_test/4096",
+            "value": 224729136.03996858,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 222673920.0000001 ns\nthreads: 1"
+          },
+          {
+            "name": "16_dispatcher_overhead/dispatcher_overhead_test_multithread/10000",
+            "value": 1429111532.9833703,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 210189279.99999982 ns\nthreads: 1"
           }
         ]
       }
