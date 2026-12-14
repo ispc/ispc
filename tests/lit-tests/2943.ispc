@@ -30,8 +30,9 @@
 
 // The emulated gathers of AVX2 load their vpermd selector from a row of a
 // table, right after the address of the row. The IR checks of AVX2 run on the
-// code without these two lines: no other load reads a vector of bytes.
-// TABLE: [[ROW:%[0-9]+]] = getelementptr {{.*}}, ptr @__gather_on_lane.permd8, i64 %{{[0-9]+}}
+// code without these two lines: no other load reads a vector of bytes. LLVM 21
+// and older keep the leading zero index of the GEP into the table.
+// TABLE: [[ROW:%[0-9]+]] = getelementptr {{.*}}, ptr @__gather_on_lane.permd8, {{(i64 0, )?}}i64 %{{[0-9]+}}
 // TABLE-NEXT: load <8 x i8>, ptr [[ROW]], align 8
 // IR-LABEL: @difference_rgba32(
 // IR-NOT: load <{{[0-9]+}} x i8>
