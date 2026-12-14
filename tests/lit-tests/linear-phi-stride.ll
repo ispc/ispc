@@ -1,7 +1,7 @@
 ; A loop phi is linear if the values that flow into it are, assuming the phi
 ; itself is linear with the same stride. The assumption holds for that stride
-; only and doesn't make the phi uniform: 7 - p, p + p and 2 * p of a linear p
-; aren't linear with the stride of p, and the gathers stay.
+; only and doesn't make the phi uniform: 7 - p, p + p, 2 * p and p + 0..7 of a
+; linear p aren't linear with the stride of p, and the gathers stay.
 ;
 ; RUN: %{ispc-opt} --target=avx2-i32x8 --passes=improve-memory-ops %s -o - | FileCheck %s
 ; REQUIRES: X86_ENABLED
@@ -40,6 +40,26 @@ loop:
   %k = phi i32 [0, %entry], [%knext, %loop]
   %v = call <8 x i32> @__pseudo_gather_base_offsets64_i32(ptr %b, i32 4, <8 x i64> %o, <8 x i32> splat (i32 -1))
   %next = add <8 x i64> %o, %o
+  %knext = add i32 %k, 1
+  %again = icmp ult i32 %knext, %n
+  br i1 %again, label %loop, label %exit
+exit:
+  ret <8 x i32> %v
+}
+
+; 0..7, then 0, 2, ..., 14: adding the lane numbers is linear only if p is
+; uniform, and the assumption that p has stride 1 doesn't make it so.
+; CHECK-LABEL: define <8 x i32> @plus_lanes(
+; CHECK: call <8 x i32> @__pseudo_gather_base_offsets64_i32
+; CHECK: ret <8 x i32>
+define <8 x i32> @plus_lanes(ptr %b, i32 %n) {
+entry:
+  br label %loop
+loop:
+  %o = phi <8 x i64> [<i64 0, i64 1, i64 2, i64 3, i64 4, i64 5, i64 6, i64 7>, %entry], [%next, %loop]
+  %k = phi i32 [0, %entry], [%knext, %loop]
+  %v = call <8 x i32> @__pseudo_gather_base_offsets64_i32(ptr %b, i32 4, <8 x i64> %o, <8 x i32> splat (i32 -1))
+  %next = add <8 x i64> %o, <i64 0, i64 1, i64 2, i64 3, i64 4, i64 5, i64 6, i64 7>
   %knext = add i32 %k, 1
   %again = icmp ult i32 %knext, %n
   br i1 %again, label %loop, label %exit

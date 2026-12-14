@@ -816,8 +816,9 @@ bool LLVMExtractVectorInts(llvm::Value *v, int64_t ret[], int *nElts) {
     Values of 32 bits or more (None) are read as they are: their lanes that
     are on are assumed not to wrap relative to each other, which the
     no-overflow rules of addresses give for signed indices. An unsigned
-    32-bit index whose lanes straddle 2^32 isn't caught (see
-    lHasWrappingZExt() in ImproveMemoryOps.cpp for the lanes that are off).
+    32-bit index whose lanes that are on straddle 2^32 isn't caught (the
+    lanes that are off are handled by lLaneZeroIsExact() in
+    ImproveMemoryOps.cpp).
  */
 enum class LaneExt { None, Zero, Sign };
 
@@ -1464,7 +1465,11 @@ static bool lCheckAndForLinear(llvm::Value *op0, llvm::Value *op1, int vectorLen
         }
     }
 
-    // If the op1 value isn't power of 2 minus one, then also give up.
+    // If the op1 value isn't power of 2 minus one, then also give up. A
+    // negative mask or INT64_MAX has no such power of 2 as an int64_t.
+    if (maskValue[0] < 0 || maskValue[0] == INT64_MAX) {
+        return false;
+    }
     int64_t maskPlusOne = maskValue[0] + 1;
     bool isPowTwo = (maskPlusOne & (maskPlusOne - 1)) == 0;
     if (isPowTwo == false) {
@@ -1559,23 +1564,28 @@ static bool lVectorIsLinear(llvm::Value *v, int vectorLength, int stride, LaneEx
     if (ci != nullptr) {
         // An integer cast keeps the sequence; a conversion through floating
         // point may round it, like (int)(float16)(b + programIndex).
-        if (!lCastKeepsLanes(ci) || (ci->getOpcode() != llvm::Instruction::SExt &&
-                                     ci->getOpcode() != llvm::Instruction::ZExt &&
-                                     ci->getOpcode() != llvm::Instruction::Trunc)) {
+        if (!lCastKeepsLanes(ci) ||
+            (ci->getOpcode() != llvm::Instruction::SExt && ci->getOpcode() != llvm::Instruction::ZExt &&
+             ci->getOpcode() != llvm::Instruction::Trunc)) {
             return false;
         }
         llvm::Value *src = ci->getOperand(0);
         bool isZExt = ci->getOpcode() == llvm::Instruction::ZExt;
         bool isSExt = ci->getOpcode() == llvm::Instruction::SExt;
         if ((isZExt || isSExt) && src->getType()->getScalarSizeInBits() < 32) {
-            // The lanes of src are read extended from here on. A zext nneg is
-            // a sext whose negative lanes are poison. A sext of a zext is the
-            // zext, as its top bit is 0, but a zext of a sext is neither.
+            // The lanes of src are read extended from here on. A sext of a
+            // zext is the zext, as its top bit is 0, but a zext of a sext is
+            // neither. The lanes of a zext nneg that aren't poison are
+            // non-negative, so it is both a zext and a sext of them, and
+            // either reading gives the stride.
             if (ext == LaneExt::Zero && isSExt) {
                 return false;
             }
-            bool isNonNeg = isZExt && ci->hasNonNeg();
-            LaneExt srcExt = (isSExt || isNonNeg) ? LaneExt::Sign : LaneExt::Zero;
+            if (isZExt && ci->hasNonNeg()) {
+                return lVectorIsLinear(src, vectorLength, stride, LaneExt::Sign, assumed) ||
+                       lVectorIsLinear(src, vectorLength, stride, LaneExt::Zero, assumed);
+            }
+            LaneExt srcExt = isSExt ? LaneExt::Sign : LaneExt::Zero;
             return lVectorIsLinear(src, vectorLength, stride, srcExt, assumed);
         }
         // A trunc to a narrow value wraps. A wider value is assumed not to

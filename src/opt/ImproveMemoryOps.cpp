@@ -1514,216 +1514,462 @@ static llvm::Value *lComputeCommonPointer(llvm::Value *base, llvm::Type *baseTyp
     return LLVMGEPInst(base, baseType, firstOffset, "ptr", insertBefore);
 }
 
-/** Returns true if x, a vector, has the same value in all lanes, like a splat,
-    a broadcast or the phi of a uniform loop counter.
+/** Returns the constant that v folds to if it is computed from constants
+    only, like the mul by the scale of constant offsets that lPlanLoadStore()
+    makes, or nullptr. Folding ignores flags like nuw, so not through an
+    instruction with such flags: the lanes where they fail are poison.
  */
-static bool lIsUniformVector(llvm::Value *x) {
-    if (llvm::Constant *c = llvm::dyn_cast<llvm::Constant>(x)) {
-        return c->getSplatValue() != nullptr;
+static llvm::Constant *lFoldToConstant(llvm::Value *v, int depth = 0) {
+    if (llvm::Constant *c = llvm::dyn_cast<llvm::Constant>(v)) {
+        return c;
     }
-    return llvm::isa<llvm::Instruction>(x) && LLVMVectorValuesAllEqual(x);
+    llvm::Instruction *inst = llvm::dyn_cast<llvm::Instruction>(v);
+    if (inst == nullptr || llvm::isa<llvm::PHINode>(inst) || inst->hasPoisonGeneratingFlags() || depth > 8) {
+        return nullptr;
+    }
+    llvm::SmallVector<llvm::Constant *, 4> ops;
+    for (llvm::Value *op : inst->operands()) {
+        llvm::Constant *c = lFoldToConstant(op, depth + 1);
+        if (c == nullptr) {
+            return nullptr;
+        }
+        ops.push_back(c);
+    }
+    return llvm::ConstantFoldInstOperands(inst, ops, inst->getModule()->getDataLayout());
 }
 
-/** Returns true if x is a uniform value u plus lane constants c that can't
-    wrap relative to lane 0: an add nuw with c smallest in lane 0 or an or
-    disjoint with c zero in lane 0, possibly shifted or multiplied by a
-    constant with nuw, like zext(shl nuw (or disjoint %i, <0, 1, ...>), 1)
-    that InstCombine makes of the offset of a signed loop counter. Lane 0 is
-    then never poison, and it is the smallest lane. So if a lane that is on
-    doesn't wrap, lane 0 doesn't either.
+/** Returns true if the lanes of x hold one value, so that lane 0 is poison
+    only if every lane is: llvm::isSplatValue(x), which takes a shuffle for a
+    splat only if no lane of its mask is poison, followed through phis, casts
+    that keep the lanes and binary operators, like the phi of a uniform loop
+    counter.
  */
-static bool lIsNoWrapUniformPlusLanes(llvm::Value *x) {
-    llvm::BinaryOperator *bop = llvm::dyn_cast<llvm::BinaryOperator>(x);
+static bool lLanesAreUniform(llvm::Value *x, llvm::SmallPtrSetImpl<llvm::Value *> &visited, int depth = 0) {
+    if (llvm::isSplatValue(x)) {
+        return true;
+    }
+    if (!visited.insert(x).second) {
+        // Seen before: found uniform, or on a cycle through a phi.
+        return true;
+    }
+    if (depth > 16) {
+        return false;
+    }
+    if (llvm::PHINode *phi = llvm::dyn_cast<llvm::PHINode>(x)) {
+        return llvm::all_of(phi->incoming_values(),
+                            [&](llvm::Value *incoming) { return lLanesAreUniform(incoming, visited, depth + 1); });
+    }
+    if (llvm::CastInst *cast = llvm::dyn_cast<llvm::CastInst>(x)) {
+        llvm::FixedVectorType *from = llvm::dyn_cast<llvm::FixedVectorType>(cast->getSrcTy());
+        llvm::FixedVectorType *to = llvm::dyn_cast<llvm::FixedVectorType>(cast->getDestTy());
+        return from != nullptr && to != nullptr && from->getNumElements() == to->getNumElements() &&
+               lLanesAreUniform(cast->getOperand(0), visited, depth + 1);
+    }
+    if (llvm::BinaryOperator *bop = llvm::dyn_cast<llvm::BinaryOperator>(x)) {
+        return lLanesAreUniform(bop->getOperand(0), visited, depth + 1) &&
+               lLanesAreUniform(bop->getOperand(1), visited, depth + 1);
+    }
+    return false;
+}
+
+/** The facts, besides being defined, that lLaneZeroIsExact() checks lane 0
+    of a vector to have: no greater than every lane that is defined, as a
+    signed or as an unsigned number, and non-negative. They are bits of an
+    unsigned value, combined with | and &. */
+constexpr unsigned LaneZeroLeastSigned = 1;
+constexpr unsigned LaneZeroLeastUnsigned = 2;
+constexpr unsigned LaneZeroNonNegative = 4;
+
+/** Returns true if lane 0 of v, a vector or a scalar, is non-negative where
+    it is defined: if its known bits say so, or through phis (on a cycle, if
+    it is so on every way into the loop), splats, inserts into lane 0,
+    extensions, ors and the operations below, like the counter of a foreach
+    loop. A walk that fails returns false up to the top, so the phis it
+    assumed are never relied on. With nsw, the add, mul or shl of non-negative values
+    doesn't overflow, where it is defined, and stays non-negative.
+ */
+static bool lLaneZeroIsNonNegative(llvm::Value *v, llvm::SmallPtrSetImpl<llvm::PHINode *> &phis, int depth = 0) {
+    if (!v->getType()->isIntOrIntVectorTy()) {
+        return false;
+    }
+    if (llvm::Constant *c = llvm::dyn_cast<llvm::Constant>(v)) {
+        llvm::Constant *laneZero = v->getType()->isVectorTy() ? c->getAggregateElement(0u) : c;
+        llvm::ConstantInt *ci = llvm::dyn_cast_or_null<llvm::ConstantInt>(laneZero);
+        return ci != nullptr && !ci->getValue().isNegative();
+    }
+    llvm::Instruction *inst = llvm::dyn_cast<llvm::Instruction>(v);
+    if (inst == nullptr) {
+        return false;
+    }
+    const llvm::DataLayout &DL = inst->getModule()->getDataLayout();
+    llvm::FixedVectorType *vt = llvm::dyn_cast<llvm::FixedVectorType>(v->getType());
+    llvm::KnownBits known = vt != nullptr
+                                ? llvm::computeKnownBits(v, llvm::APInt::getOneBitSet(vt->getNumElements(), 0), DL)
+                                : llvm::computeKnownBits(v, DL);
+    if (known.isNonNegative()) {
+        return true;
+    }
+    if (depth > 12) {
+        return false;
+    }
+    if (llvm::PHINode *phi = llvm::dyn_cast<llvm::PHINode>(inst)) {
+        if (!phis.insert(phi).second) {
+            return true;
+        }
+        return llvm::all_of(phi->incoming_values(),
+                            [&](llvm::Value *incoming) { return lLaneZeroIsNonNegative(incoming, phis, depth + 1); });
+    }
+    if (llvm::ShuffleVectorInst *shuffle = llvm::dyn_cast<llvm::ShuffleVectorInst>(inst)) {
+        // Lane 0 of a shuffle is a lane of one of its operands.
+        int lane = shuffle->getMaskValue(0);
+        unsigned n = llvm::cast<llvm::FixedVectorType>(shuffle->getOperand(0)->getType())->getNumElements();
+        if (lane != 0 && lane != (int)n) {
+            return false;
+        }
+        return lLaneZeroIsNonNegative(shuffle->getOperand(lane == 0 ? 0 : 1), phis, depth + 1);
+    }
+    if (llvm::InsertElementInst *insert = llvm::dyn_cast<llvm::InsertElementInst>(inst)) {
+        llvm::ConstantInt *index = llvm::dyn_cast<llvm::ConstantInt>(insert->getOperand(2));
+        if (index == nullptr) {
+            return false;
+        }
+        return lLaneZeroIsNonNegative(insert->getOperand(index->isZero() ? 1 : 0), phis, depth + 1);
+    }
+    if (llvm::isa<llvm::ZExtInst>(inst)) {
+        return true;
+    }
+    if (llvm::isa<llvm::SExtInst>(inst)) {
+        return lLaneZeroIsNonNegative(inst->getOperand(0), phis, depth + 1);
+    }
+    llvm::BinaryOperator *bop = llvm::dyn_cast<llvm::BinaryOperator>(inst);
     if (bop == nullptr) {
         return false;
     }
     llvm::Value *op0 = bop->getOperand(0), *op1 = bop->getOperand(1);
     switch (bop->getOpcode()) {
-    case llvm::Instruction::Shl:
-    case llvm::Instruction::Mul:
-        return bop->hasNoUnsignedWrap() && llvm::isa<llvm::Constant>(op1) && lIsUniformVector(op1) &&
-               lIsNoWrapUniformPlusLanes(op0);
     case llvm::Instruction::Add:
-    case llvm::Instruction::Or: {
-        bool isAdd = bop->getOpcode() == llvm::Instruction::Add;
-        if ((isAdd && !bop->hasNoUnsignedWrap()) || (!isAdd && !IsOrEquivalentToAdd(bop))) {
+    case llvm::Instruction::Mul:
+    case llvm::Instruction::Shl:
+        return bop->hasNoSignedWrap() && lLaneZeroIsNonNegative(op0, phis, depth + 1) &&
+               lLaneZeroIsNonNegative(op1, phis, depth + 1);
+    case llvm::Instruction::Or:
+        return lLaneZeroIsNonNegative(op0, phis, depth + 1) && lLaneZeroIsNonNegative(op1, phis, depth + 1);
+    default:
+        return false;
+    }
+}
+
+/** Returns true if lane 0 of v is non-negative where it is defined. */
+static bool lLaneZeroIsNonNegative(llvm::Value *v) {
+    llvm::SmallPtrSet<llvm::PHINode *, 8> phis;
+    return lLaneZeroIsNonNegative(v, phis);
+}
+
+/** Returns true if c, a constant vector of integers, has lane 0 no greater
+    than every other lane in the given orders. */
+static bool lConstantLaneZeroIsLeast(llvm::Constant *c, unsigned order) {
+    llvm::FixedVectorType *vt = llvm::dyn_cast<llvm::FixedVectorType>(c->getType());
+    llvm::ConstantInt *c0 = llvm::dyn_cast_or_null<llvm::ConstantInt>(c->getAggregateElement(0u));
+    if (vt == nullptr || c0 == nullptr) {
+        return false;
+    }
+    for (unsigned i = 1; i < vt->getNumElements(); ++i) {
+        llvm::ConstantInt *ci = llvm::dyn_cast_or_null<llvm::ConstantInt>(c->getAggregateElement(i));
+        if (ci == nullptr || ((order & LaneZeroLeastSigned) && ci->getValue().slt(c0->getValue())) ||
+            ((order & LaneZeroLeastUnsigned) && ci->getValue().ult(c0->getValue()))) {
             return false;
         }
-        if (lIsUniformVector(op1)) {
+    }
+    return true;
+}
+
+/** Returns the constant that v, an operand of an add or an or, folds to if
+    its lanes are smallest in lane 0 as signed numbers, like <0, 1, 2, ...> or
+    splat(-1), or nullptr. If lane 0 is non-negative, so are the others, and
+    they are in the same order as unsigned numbers. */
+static llvm::Constant *lAddedLaneConstants(llvm::Value *v) {
+    llvm::Constant *c = lFoldToConstant(v);
+    return c != nullptr && lConstantLaneZeroIsLeast(c, LaneZeroLeastSigned) ? c : nullptr;
+}
+
+/** Returns true if lane 0 of v, offsets whose lanes that are on are uniform
+    or linear, holds the offset that those lanes imply for it, also when it
+    is off: it is defined if any lane is, and no greater than the lanes that
+    are defined in the given orders (LaneZero bits). The lane facts follow
+    from the operations of v in every lane where they are defined, and the
+    flags, like nsw, that they use hold in each such lane. But lane 0 of
+    s + <-1, 0, 1, ...> with nsw is poison for s = INT32_MIN while the other
+    lanes aren't, and the offsets of sext(s + <1, 2, ...>) for s = INT32_MAX
+    - 1 are linear but for lane 0, which didn't wrap where the others did:
+    the analyses assume that 32-bit lanes that are on don't wrap relative to
+    each other, and lane 0 must be in their order to be extended.
+    Lane 0 is exact if all lanes hold one value (lLanesAreUniform()), for a
+    constant that has the orders, and through phis, extensions, an add of a
+    uniform value or of a constant whose lanes are smallest in lane 0 (also
+    as an or, if they are non-negative), and a mul or a shl by a constant, as long as the flags of the
+    operation that make lane 0 poison or break the orders need the operand
+    to have the orders that keep them in lane 0 when they hold in another.
+ */
+static bool lLaneZeroIsExact(llvm::Value *v, unsigned order, llvm::DenseMap<llvm::Value *, unsigned> &phis,
+                             int depth = 0) {
+    bool nonNegative = (order & LaneZeroNonNegative) ||
+                       ((order & LaneZeroLeastSigned) && (order & LaneZeroLeastUnsigned) && lLaneZeroIsNonNegative(v));
+    if (nonNegative && (order & LaneZeroLeastSigned)) {
+        // The lanes that are defined are no less than lane 0 and so are
+        // non-negative, too: both orders are the same.
+        order &= ~LaneZeroLeastUnsigned;
+    }
+    if ((order & LaneZeroNonNegative) && lLaneZeroIsNonNegative(v)) {
+        order &= ~LaneZeroNonNegative;
+    }
+    llvm::SmallPtrSet<llvm::Value *, 8> uniformVisited;
+    if (lLanesAreUniform(v, uniformVisited)) {
+        // The value of every lane may still be negative.
+        return (order & LaneZeroNonNegative) == 0;
+    }
+    if (llvm::Constant *c = lFoldToConstant(v)) {
+        if (!lConstantLaneZeroIsLeast(c, order & ~LaneZeroNonNegative)) {
+            return false;
+        }
+        return !(order & LaneZeroNonNegative) ||
+               !llvm::cast<llvm::ConstantInt>(c->getAggregateElement(0u))->getValue().isNegative();
+    }
+    if (depth > 16) {
+        return false;
+    }
+    if (llvm::PHINode *phi = llvm::dyn_cast<llvm::PHINode>(v)) {
+        auto [it, inserted] = phis.try_emplace(phi, order);
+        if (!inserted) {
+            // Seen before: on a cycle, lane 0 is exact if it is on every way
+            // into the loop, with the orders assumed for the phi.
+            return (order & ~it->second) == 0;
+        }
+        return llvm::all_of(phi->incoming_values(),
+                            [&](llvm::Value *incoming) { return lLaneZeroIsExact(incoming, order, phis, depth + 1); });
+    }
+    if (llvm::isa<llvm::SExtInst>(v)) {
+        // The sext of lane 0 is on the line of the lanes that are on if it
+        // didn't wrap where they didn't: if it is the least in the signed
+        // order. A sext keeps that order, and both orders of lanes that are
+        // in both: they have the same sign.
+        llvm::Value *op = llvm::cast<llvm::CastInst>(v)->getOperand(0);
+        unsigned opOrder = LaneZeroLeastSigned | (order & (LaneZeroLeastUnsigned | LaneZeroNonNegative));
+        return lLaneZeroIsExact(op, opOrder, phis, depth + 1);
+    }
+    if (llvm::ZExtInst *zext = llvm::dyn_cast<llvm::ZExtInst>(v)) {
+        // Likewise for a zext and the unsigned order, which gives both
+        // orders, and a non-negative lane 0. With nneg, lane 0 is poison if
+        // it is negative.
+        unsigned opOrder = LaneZeroLeastUnsigned | (zext->hasNonNeg() ? LaneZeroNonNegative : 0);
+        return lLaneZeroIsExact(zext->getOperand(0), opOrder, phis, depth + 1);
+    }
+    llvm::BinaryOperator *bop = llvm::dyn_cast<llvm::BinaryOperator>(v);
+    if (bop == nullptr) {
+        return false;
+    }
+    llvm::Value *op0 = bop->getOperand(0), *op1 = bop->getOperand(1);
+    switch (bop->getOpcode()) {
+    case llvm::Instruction::Add: {
+        // The addend is a constant whose lanes are smallest in lane 0 as
+        // signed numbers, or a value that is the same in every lane. With
+        // nuw, a lane wraps if lane 0 does, when lane 0 is the least in the
+        // unsigned order and so is the addend; nsw likewise, upwards. A
+        // negative addend may make lane 0 wrap downwards alone, but not if
+        // lane 0 is non-negative, which it stays for a non-negative addend
+        // and nsw. Without the flags, an order of the result may break where
+        // a lane wraps.
+        llvm::Constant *c = lAddedLaneConstants(op1);
+        if (c == nullptr) {
             std::swap(op0, op1);
+            c = lAddedLaneConstants(op1);
         }
-        int nElts = 0;
-        int64_t elts[ISPC_MAX_NVEC];
-        // Only a broadcast or a phi, like that of a uniform loop counter, for u:
-        // LLVMVectorValuesAllEqual() also accepts vectors with some lanes poison.
-        bool isBroadcastOrPhi = llvm::getSplatValue(op0) != nullptr || llvm::isa<llvm::PHINode>(op0);
-        if (!isBroadcastOrPhi || !lIsUniformVector(op0) || !llvm::isa<llvm::Constant>(op1) ||
-            !LLVMExtractVectorInts(op1, elts, &nElts)) {
-            return false;
-        }
-        // The elements are zero extended, so this compares them as unsigned.
-        for (int i = 0; i < nElts; ++i) {
-            if (isAdd ? elts[i] < elts[0] : elts[0] != 0) {
+        llvm::SmallPtrSet<llvm::Value *, 8> addendVisited;
+        if (c == nullptr && !lLanesAreUniform(op1, addendVisited)) {
+            std::swap(op0, op1);
+            addendVisited.clear();
+            if (!lLanesAreUniform(op1, addendVisited)) {
                 return false;
             }
         }
-        return true;
+        bool addendNonNegative = c != nullptr ? !llvm::cast<llvm::ConstantInt>(c->getAggregateElement(0u))->isNegative()
+                                              : lLaneZeroIsNonNegative(op1);
+        // The lanes of a constant that is smallest in lane 0 as signed
+        // numbers are in the unsigned order too if they are non-negative.
+        bool addendLeastUnsigned = c == nullptr || addendNonNegative;
+        bool nsw = bop->hasNoSignedWrap(), nuw = bop->hasNoUnsignedWrap();
+        if (((order & (LaneZeroLeastSigned | LaneZeroNonNegative)) && !nsw) ||
+            ((order & LaneZeroLeastUnsigned) && !nuw) || ((order & LaneZeroNonNegative) && !addendNonNegative) ||
+            (nuw && !addendLeastUnsigned)) {
+            return false;
+        }
+        unsigned opOrder = order;
+        if (nsw) {
+            opOrder |= LaneZeroLeastSigned | (addendNonNegative ? 0 : LaneZeroNonNegative);
+        }
+        if (nuw) {
+            opOrder |= LaneZeroLeastUnsigned;
+        }
+        return lLaneZeroIsExact(op0, opOrder, phis, depth + 1);
+    }
+    case llvm::Instruction::Or: {
+        // An or of a non-negative constant makes no lane smaller in either
+        // order. It keeps lane 0 the least if it adds without carries, and
+        // lane 0 unchanged if its constant is 0 there; otherwise lane 0 is
+        // only defined, if the or isn't marked disjoint.
+        llvm::Constant *c = lAddedLaneConstants(op1);
+        if (c == nullptr || llvm::cast<llvm::ConstantInt>(c->getAggregateElement(0u))->isNegative()) {
+            return false;
+        }
+        bool laneZeroKept = c->getAggregateElement(0u)->isNullValue() ||
+                            llvm::haveNoCommonBitsSet(op0, op1, bop->getModule()->getDataLayout());
+        bool disjoint = llvm::cast<llvm::PossiblyDisjointInst>(bop)->isDisjoint();
+        if (!laneZeroKept && (order != 0 || disjoint)) {
+            return false;
+        }
+        return lLaneZeroIsExact(op0, order, phis, depth + 1);
+    }
+    case llvm::Instruction::Mul:
+    case llvm::Instruction::Shl: {
+        // A mul or shl by a positive constant keeps the orders of lanes
+        // that don't wrap. With nuw, a lane wraps if lane 0 does, when lane
+        // 0 is the least in the unsigned order; with nsw, when it is also
+        // non-negative, which it stays.
+        if (bop->getOpcode() == llvm::Instruction::Mul && llvm::isa<llvm::Constant>(op0)) {
+            std::swap(op0, op1);
+        }
+        llvm::Constant *c = lFoldToConstant(op1);
+        llvm::ConstantInt *factor =
+            c != nullptr ? llvm::dyn_cast_or_null<llvm::ConstantInt>(c->getSplatValue()) : nullptr;
+        if (factor == nullptr || factor->isZero() || factor->getValue().isNegative() ||
+            (bop->getOpcode() == llvm::Instruction::Shl &&
+             factor->getValue().uge(bop->getType()->getScalarSizeInBits()))) {
+            return false;
+        }
+        bool nsw = bop->hasNoSignedWrap(), nuw = bop->hasNoUnsignedWrap();
+        if (((order & (LaneZeroLeastSigned | LaneZeroNonNegative)) && !nsw) ||
+            ((order & LaneZeroLeastUnsigned) && !nuw)) {
+            return false;
+        }
+        unsigned opOrder =
+            order | (nsw ? LaneZeroLeastSigned | LaneZeroNonNegative : 0) | (nuw ? LaneZeroLeastUnsigned : 0);
+        return lLaneZeroIsExact(op0, opOrder, phis, depth + 1);
     }
     default:
         return false;
     }
 }
 
-/** Returns true if the lanes of x, the operand of a zext, may wrap relative to
-    each other, like x = j - 1 for an unsigned j = b + programIndex, whose lane
-    0 is 0xFFFFFFFF for b = 0: zext(x) is then linear only modulo 2^32, and the
-    offset of lane 0 is 2^32 times the element size away from those of the
-    other lanes, or poison if it was multiplied with nuw. A uniform
-    contribution like b - d may be close to 2^32 even for small b and d, so
-    only a uniform or constant x, or one that lIsNoWrapUniformPlusLanes()
-    accepts, is known not to.
+/** Returns true if lane 0 of mask is known to be on: the mask is all on, a
+    constant with lane 0 on, or the known bits of lane 0 say so.
  */
-static bool lZExtOperandMayWrap(llvm::Value *x) {
-    if (lIsUniformVector(x)) {
-        return false;
-    }
-    // Constant parts split off by lExtractConstantOffset() may not be folded.
-    // Folding ignores nuw and nsw, so only instructions without them.
-    llvm::Instruction *inst = llvm::dyn_cast<llvm::Instruction>(x);
-    if (inst != nullptr && !inst->hasPoisonGeneratingFlags()) {
-        if (llvm::Constant *folded = llvm::ConstantFoldInstruction(inst, inst->getModule()->getDataLayout())) {
-            x = folded;
-        }
-    }
-    if (!llvm::isa<llvm::Constant>(x)) {
-        return !lIsNoWrapUniformPlusLanes(x);
-    }
-    int nElts = 0;
-    int64_t elts[ISPC_MAX_NVEC];
-    if (!LLVMExtractVectorInts(x, elts, &nElts)) {
-        return !llvm::isa<llvm::ConstantAggregateZero>(x);
-    }
-    for (int i = 0; i < nElts; ++i) {
-        if (elts[i] < 0 || elts[i] > INT32_MAX) {
-            return true;
-        }
-    }
-    return false;
-}
-
-/** Returns true if the offsets in vec are computed from a zext whose operand
-    may wrap (see lZExtOperandMayWrap()). Then the offsets may be linear only
-    modulo 2^32, and the offset of a lane that is off may be 4 GB away. For
-    example, p[j - 1] in "if (j > 0)" with an unsigned j = programIndex has
-    the index 0xFFFFFFFF in lane 0, whose offset is poison or 16 GB away for
-    a float. That the lanes that are on don't straddle the wrap themselves
-    isn't checked: LLVMVectorIsLinear() looks through the zext. Phis are
-    followed, as LLVMVectorIsLinear() does. Past a depth of 8, a zext is
-    assumed.
- */
-static bool lHasWrappingZExt(llvm::Value *vec, llvm::SmallPtrSetImpl<llvm::Value *> &visited, int depth = 0) {
-    if (depth > 8) {
+static bool lLaneZeroIsOn(llvm::Value *mask, llvm::Instruction *inst) {
+    uint64_t maskBits = 0;
+    if (GetMaskStatusFromValue(mask) == MaskStatus::all_on) {
         return true;
     }
-    if (llvm::CastInst *cast = llvm::dyn_cast<llvm::CastInst>(vec)) {
-        if (cast->getOpcode() == llvm::Instruction::ZExt && !cast->hasNonNeg()) {
-            return lZExtOperandMayWrap(cast->getOperand(0));
+    if (GetMaskFromValue(mask, &maskBits)) {
+        return (maskBits & 1) != 0;
+    }
+    llvm::FixedVectorType *vt = llvm::dyn_cast<llvm::FixedVectorType>(mask->getType());
+    if (vt == nullptr) {
+        return false;
+    }
+    llvm::APInt laneZero = llvm::APInt::getOneBitSet(vt->getNumElements(), 0);
+    // A lane is on if its sign bit is set (all ones for a mask of i32 lanes).
+    return llvm::computeKnownBits(mask, laneZero, inst->getModule()->getDataLayout()).isNegative();
+}
+
+/** Returns true if lane 0 of mask is on whenever any lane is: the first lane
+    that is on is then lane 0, and so is the lane that
+    lComputeCommonPointerFromFirstOnLane() takes when no lane is on. That
+    holds if lane 0 is known to be on (lLaneZeroIsOn()), for a mask that is
+    all off, and through extensions, phis (on a cycle, if it holds on every
+    way into the loop), ands and ors of masks for which it holds, and a
+    comparison l < r or l <= r of a uniform r: if lane k is on, l[k] < r, and
+    lane 0 of l is no greater than l[k] where that is defined
+    (lLaneZeroIsExact()), like the mask i + <0, 1, ...> < end of the last
+    iteration of a foreach loop. A samesign comparison may be poison in lane
+    0 alone, and isn't taken.
+ */
+static bool lLaneZeroIsFirstOn(llvm::Value *mask, llvm::Instruction *inst, llvm::SmallPtrSetImpl<llvm::PHINode *> &phis,
+                               int depth = 0) {
+    if (lLaneZeroIsOn(mask, inst)) {
+        return true;
+    }
+    if (llvm::Constant *c = llvm::dyn_cast<llvm::Constant>(mask)) {
+        return c->isNullValue();
+    }
+    llvm::Instruction *mi = llvm::dyn_cast<llvm::Instruction>(mask);
+    if (mi == nullptr || depth > 12) {
+        return false;
+    }
+    if (llvm::PHINode *phi = llvm::dyn_cast<llvm::PHINode>(mi)) {
+        if (!phis.insert(phi).second) {
+            return true;
         }
-        return lHasWrappingZExt(cast->getOperand(0), visited, depth + 1);
+        return llvm::all_of(phi->incoming_values(),
+                            [&](llvm::Value *incoming) { return lLaneZeroIsFirstOn(incoming, inst, phis, depth + 1); });
     }
-    if (llvm::BinaryOperator *bop = llvm::dyn_cast<llvm::BinaryOperator>(vec)) {
-        return lHasWrappingZExt(bop->getOperand(0), visited, depth + 1) ||
-               lHasWrappingZExt(bop->getOperand(1), visited, depth + 1);
+    if (llvm::isa<llvm::SExtInst>(mi) || llvm::isa<llvm::ZExtInst>(mi)) {
+        return lLaneZeroIsFirstOn(mi->getOperand(0), inst, phis, depth + 1);
     }
-    if (llvm::PHINode *phi = llvm::dyn_cast<llvm::PHINode>(vec)) {
-        if (!visited.insert(phi).second) {
+    if (mi->getOpcode() == llvm::Instruction::And || mi->getOpcode() == llvm::Instruction::Or) {
+        return lLaneZeroIsFirstOn(mi->getOperand(0), inst, phis, depth + 1) &&
+               lLaneZeroIsFirstOn(mi->getOperand(1), inst, phis, depth + 1);
+    }
+    llvm::ICmpInst *cmp = llvm::dyn_cast<llvm::ICmpInst>(mi);
+    if (cmp == nullptr || cmp->hasSameSign()) {
+        return false;
+    }
+    llvm::CmpInst::Predicate pred = cmp->getPredicate();
+    llvm::Value *lhs = cmp->getOperand(0), *rhs = cmp->getOperand(1);
+    llvm::SmallPtrSet<llvm::Value *, 8> uniformVisited;
+    if (!lLanesAreUniform(rhs, uniformVisited)) {
+        std::swap(lhs, rhs);
+        pred = llvm::CmpInst::getSwappedPredicate(pred);
+        uniformVisited.clear();
+        if (!lLanesAreUniform(rhs, uniformVisited)) {
             return false;
         }
-        for (llvm::Value *incoming : phi->incoming_values()) {
-            if (lHasWrappingZExt(incoming, visited, depth + 1)) {
-                return true;
-            }
-        }
     }
-    return false;
+    unsigned order = 0;
+    if (pred == llvm::CmpInst::ICMP_SLT || pred == llvm::CmpInst::ICMP_SLE) {
+        order = LaneZeroLeastSigned;
+    } else if (pred == llvm::CmpInst::ICMP_ULT || pred == llvm::CmpInst::ICMP_ULE) {
+        order = LaneZeroLeastUnsigned;
+    } else {
+        return false;
+    }
+    llvm::DenseMap<llvm::Value *, unsigned> lanePhis;
+    return lLaneZeroIsExact(lhs, order, lanePhis);
 }
 
-/** True when lane 0 of v is its smallest lane and wraps only if every lane
-    does: a uniform value, or such a value plus a constant whose lane 0 is
-    its smallest lane and not negative (lane 0 then gets the smallest
-    non-negative addend), also through phis, like the counter of a loop
-    plus <0, 1, ...>. */
-static bool lLane0WrapsLast(llvm::Value *v, llvm::SmallPtrSetImpl<llvm::Value *> &visited, int depth = 0) {
-    if (depth > 8) {
-        return false;
+/** Returns the pointer of a Broadcast, Load or Store plan of access. The
+    uniform and linear lane facts hold for the lanes that are on: the
+    pointer comes from lane 0 if it is the first lane that is on
+    (lLaneZeroIsFirstOn()) or its offsets and delta are exact there (lLaneZeroIsExact()), since the scale and the delta
+    are applied at the width of the pointer (lWidenFullOffsets()), and from
+    the first lane that is on otherwise.
+ */
+static PlanPointer lPlanPointer(const MemoryAccess &access) {
+    llvm::SmallPtrSet<llvm::PHINode *, 8> maskPhis;
+    if (lLaneZeroIsFirstOn(access.mask(), access.call, maskPhis)) {
+        return PlanPointer::Lane0;
     }
-    if (lIsUniformVector(v)) {
-        return true;
+    // 32-bit offsets with 64-bit pointers are sign-extended, and lane 0 must
+    // not have wrapped where the lanes that are on didn't.
+    const llvm::DataLayout &DL = access.call->getModule()->getDataLayout();
+    unsigned pointerBits = DL.getPointerSizeInBits(access.base()->getType()->getPointerAddressSpace());
+    unsigned order = access.offsetBits() != 0 && access.offsetBits() < pointerBits ? LaneZeroLeastSigned : 0;
+    llvm::DenseMap<llvm::Value *, unsigned> phis;
+    if (!lLaneZeroIsExact(access.offsets(), order, phis)) {
+        return PlanPointer::FirstOnLane;
     }
-    if (llvm::PHINode *phi = llvm::dyn_cast<llvm::PHINode>(v)) {
-        if (!visited.insert(phi).second) {
-            return true;
-        }
-        for (llvm::Value *incoming : phi->incoming_values()) {
-            if (!lLane0WrapsLast(incoming, visited, depth + 1)) {
-                return false;
-            }
-        }
-        return true;
+    llvm::DenseMap<llvm::Value *, unsigned> deltaPhis;
+    if (access.delta() != nullptr && !lLaneZeroIsExact(access.delta(), order, deltaPhis)) {
+        return PlanPointer::FirstOnLane;
     }
-    llvm::BinaryOperator *bop = llvm::dyn_cast<llvm::BinaryOperator>(v);
-    if (bop == nullptr || (bop->getOpcode() != llvm::Instruction::Add && !IsOrEquivalentToAdd(bop))) {
-        return false;
-    }
-    for (int k = 0; k < 2; ++k) {
-        int nElts = 0;
-        int64_t elts[ISPC_MAX_NVEC];
-        if (!LLVMExtractVectorInts(bop->getOperand(1 - k), elts, &nElts)) {
-            continue;
-        }
-        // The lanes as signed values of their width: LLVMExtractVectorInts()
-        // zero extends them.
-        const unsigned bits = bop->getType()->getScalarSizeInBits();
-        for (int i = 0; i < nElts; ++i) {
-            elts[i] = llvm::SignExtend64(elts[i], bits);
-        }
-        if (elts[0] < 0) {
-            continue;
-        }
-        bool smallest = true;
-        for (int i = 0; i < nElts; ++i) {
-            smallest &= elts[i] >= elts[0];
-        }
-        if (smallest && lLane0WrapsLast(bop->getOperand(k), visited, depth + 1)) {
-            return true;
-        }
-    }
-    return false;
-}
-
-/** True when, with 64-bit addressing, the 32-bit offsets of a based form
-    whose lowering sign extends them (64-bit pointers) may have wrapped in
-    lane 0 relative to the other lanes: the pointer of a load or store
-    computed from lane 0 would then be 4 GB off. The lanes that are on hold
-    the program's values, which don't wrap, but a lane that is off may:
-    b + <-1, 0, 1, ...> wraps in lane 0 for b = INT32_MIN. Lane 0 is safe for
-    constant offsets and when lLane0WrapsLast() holds. With 32-bit addressing
-    the offsets of the lanes are 32-bit values anyway, and lane 0 is used as
-    it is. */
-static bool lNarrowLane0MayWrap(const MemoryAccess &access) {
-    if (g->opt.force32BitAddressing || access.offsetBits() != 32 ||
-        access.call->getModule()->getDataLayout().getPointerSizeInBits(
-            access.base()->getType()->getPointerAddressSpace()) != 64) {
-        return false;
-    }
-    llvm::Value *o = access.offsets();
-    int nElts = 0;
-    int64_t elts[ISPC_MAX_NVEC];
-    if (LLVMExtractVectorInts(o, elts, &nElts)) {
-        return false;
-    }
-    llvm::SmallPtrSet<llvm::Value *, 4> visited;
-    return !lLane0WrapsLast(o, visited);
+    return PlanPointer::Lane0;
 }
 
 /** Like lComputeCommonPointer(), but computes the pointer from the offset of
@@ -1897,7 +2143,15 @@ static std::optional<MemoryPlan> lPlanLoadStore(const MemoryAccess &access) {
         if (isGather) {
             // A gather with everyone going to the same location is
             // handled as a scalar load and broadcast across the lanes.
-            return makePlan(PlanShape::Broadcast);
+            MemoryPlan plan = makePlan(PlanShape::Broadcast);
+            plan.pointer = lPlanPointer(access);
+            if (plan.pointer == PlanPointer::FirstOnLane && g->target->isXeTarget()) {
+                // lComputeCommonPointerFromFirstOnLane() bitcasts the mask
+                // to an integer, which SPIR-V has no form of for a vector of
+                // booleans.
+                return std::nullopt;
+            }
+            return plan;
         } else {
             // A scatter with everyone going to the same location is
             // undefined or poison (if there's more than one program instance in
@@ -1921,15 +2175,14 @@ static std::optional<MemoryPlan> lPlanLoadStore(const MemoryAccess &access) {
 
         // Check for positive stride (forward access pattern)
         if (step > 0 && LLVMVectorIsLinear(fullOffsets, step)) {
-            // The lanes access consecutive elements. The pointer is computed
-            // from lane 0, unless lanes that are off may have offsets that
-            // wrapped: then it is computed from the first lane that is on.
-            llvm::SmallPtrSet<llvm::Value *, 4> visited;
-            bool fromOnLane = GetMaskStatusFromValue(mask) != MaskStatus::all_on &&
-                              (lHasWrappingZExt(fullOffsets, visited) || lNarrowLane0MayWrap(access));
+            // The lanes access consecutive elements.
             MemoryPlan plan = makePlan(isGather ? PlanShape::Load : PlanShape::Store);
-            plan.pointer = fromOnLane ? PlanPointer::FirstOnLane : PlanPointer::Lane0;
-            plan.stride = fromOnLane ? step : 0;
+            plan.pointer = lPlanPointer(access);
+            if (plan.pointer == PlanPointer::FirstOnLane && g->target->isXeTarget()) {
+                // As for a broadcast.
+                return std::nullopt;
+            }
+            plan.stride = plan.pointer == PlanPointer::FirstOnLane ? step : 0;
 
             if (isGather) {
                 bool doBlendLoad = false;

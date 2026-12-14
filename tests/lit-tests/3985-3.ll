@@ -1,12 +1,13 @@
 ; Regression test for https://github.com/ispc/ispc/issues/3985
 ; A gather with zero-extended offsets that are linear for the lanes that are on
 ; becomes a vector load. Its address comes from lane 0 if the zext operand is
-; uniform, constant in [0, INT32_MAX] (also unfolded, without poison generating
-; flags), or a uniform value plus lane constants combined with an add nuw whose
-; smallest constant is in lane 0 or an or disjoint whose constant is 0 in lane
-; 0, possibly under a shl nuw or mul nuw by a constant. Otherwise, as for x - 1,
-; x - uniform, splat(uniform) + lane constants or a varying loop index, it comes
-; from the first lane that is on.
+; uniform, a constant (also unfolded, without poison generating flags), or a
+; uniform value or such a constant plus lane constants that are non-negative
+; and smallest in lane 0, through phis, combined with an add nuw or an or
+; disjoint whose constant is 0 in lane 0, possibly under a shl nuw or mul nuw
+; by a constant: lane 0 then wraps or is poison only if every lane is.
+; Otherwise, as for x - 1, x - uniform, splat(uniform) + lane constants or a
+; varying loop index without nuw, it comes from the first lane that is on.
 
 ; RUN: %{ispc-opt} --target=sse4-i32x4 --addressing=64 --passes=improve-memory-ops %s -o - | FileCheck %s
 
@@ -40,9 +41,12 @@ exit:
   ret <4 x i8> %v
 }
 
-; %x is <0,1,2,3>, then <4,5,6,7>: not uniform, so the first lane that is on.
+; %x is <0,1,2,3>, then <4,5,6,7>, with nuw: lane 0 is the smallest lane, and
+; gives the pointer.
 ; CHECK-LABEL: @varying_phi(
-; CHECK: call {{.*}} @llvm.cttz
+; CHECK-NOT: @llvm.cttz
+; CHECK: call <4 x i8> @__masked_load_i8(
+; CHECK: ret
 define i8 @varying_phi(ptr %base) {
 entry:
   br label %loop
