@@ -3152,16 +3152,24 @@ template_declaration
       }
       declaration_specifiers declarator
       {
-          if (!lAddTemplateDeclaration($1, $3, $4)) {
-              // No function template was declared, so there is nothing to
-              // define with the body.
+          bool declared = lAddTemplateDeclaration($1, $3, $4);
+          if ($3 == nullptr || $4 == nullptr) {
+              // Error happened earlier during parsing
               $$ = nullptr;
           } else {
+              // Add the parameters and the mask even after an error, so that
+              // the body doesn't report them as undeclared.
               lAddFunctionParams($4);
               lAddMaskToSymbolTable(@4);
-              const FunctionType *ft = CastType<FunctionType>($4->type);
-              // Creating a new TemplateSymbol just to pass it further seems to be a waste
-              $$ = new TemplateSymbol($1, $4->name, ft, $3->storageClass, @4, false /*not used*/, false /*not used*/);
+              if (declared) {
+                  const FunctionType *ft = CastType<FunctionType>($4->type);
+                  // Creating a new TemplateSymbol just to pass it further seems to be a waste
+                  $$ = new TemplateSymbol($1, $4->name, ft, $3->storageClass, @4, false /*not used*/, false /*not used*/);
+              } else {
+                  // No function template was declared, so the body defines
+                  // nothing.
+                  $$ = nullptr;
+              }
           }
       }
     ;
