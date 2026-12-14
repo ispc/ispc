@@ -2982,7 +2982,8 @@ The following reserved words from C89 are also reserved in ``ispc``:
 ``break``, ``case``, ``const``, ``continue``, ``default``, ``do``,
 ``double``, ``else``, ``enum``, ``extern``, ``float``, ``for``, ``goto``,
 ``if``, ``int``, ``NULL``, ``return``, ``signed``, ``sizeof``, ``static``,
-``struct``, ``switch``, ``typedef``, ``unsigned``, ``void``, and ``while``.
+``struct``, ``switch``, ``typedef``, ``union``, ``unsigned``, ``void``, and
+``while``.
 
 ``ispc`` additionally reserves the following words:
 
@@ -3163,8 +3164,8 @@ The following identifiers are reserved as language keywords: ``bool``,
 ``NULL``, ``print``, ``return``, ``signed``, ``sizeof``, ``soa``, ``static``,
 ``struct``, ``switch``, ``sync``, ``task``, ``template``, ``true``,
 ``typedef``, ``typename``, ``uint8``, ``uint16``, ``uint32``, ``uint64``,
-``uint``, ``uniform``, ``unmasked``, ``unsigned``, ``varying``, ``void``,
-``while``, ``__attribute__``, ``__regcall``, ``__vectorcall``.
+``uint``, ``uniform``, ``union``, ``unmasked``, ``unsigned``, ``varying``,
+``void``, ``while``, ``__attribute__``, ``__regcall``, ``__vectorcall``.
 
 ``ispc`` defines the following operators and punctuation:
 
