@@ -140,8 +140,9 @@ static int lYYTNameErr(char *yyres, const char *yystr);
 static void lSuggestBuiltinAlternates();
 static void lSuggestParamListAlternates();
 
+static Declarator *lGetFunctionDeclarator(Declarator *decl);
 static void lAddDeclaration(DeclSpecs *ds, Declarator *decl);
-static void lAddTemplateDeclaration(TemplateParms *templateParmList, DeclSpecs *ds, Declarator *decl);
+static bool lAddTemplateDeclaration(TemplateParms *templateParmList, DeclSpecs *ds, Declarator *decl);
 static void lAddTemplateSpecialization(const TemplateArgs &templArgs, DeclSpecs *ds, Declarator *decl);
 static void lAddFunctionParams(Declarator *decl);
 static void lAddMaskToSymbolTable(SourcePos pos);
@@ -2993,6 +2994,9 @@ function_definition
                 AssertPos(@1, m->errorCount > 0);
             else if ($1->storageClass.IsTypedef())
                 Error(@1, "Illegal \"typedef\" provided with function definition.");
+            else if (lGetFunctionDeclarator($2) == nullptr)
+                // lAddDeclaration() reported the typedef'd function type.
+                AssertPos(@1, m->errorCount > 0);
             else {
                 Stmt *code = $4;
                 if (code == nullptr) code = new StmtList(@4);
@@ -3148,9 +3152,9 @@ template_declaration
       }
       declaration_specifiers declarator
       {
-          lAddTemplateDeclaration($1, $3, $4);
-          if ($3 == nullptr || $4 == nullptr) {
-              // Error happened earlier during parsing
+          if (!lAddTemplateDeclaration($1, $3, $4)) {
+              // No function template was declared, so there is nothing to
+              // define with the body.
               $$ = nullptr;
           } else {
               lAddFunctionParams($4);
@@ -3564,6 +3568,19 @@ lSuggestParamListAlternates() {
 }
 
 
+/** Returns the DK_FUNCTION declarator of a function declaration. When the
+    function returns a pointer, decl is a DK_POINTER declarator with the
+    DK_FUNCTION declarator as a child. A function declared with a typedef'd
+    function type has no DK_FUNCTION declarator and so no parameter
+    declarations; nullptr is returned for it. */
+static Declarator *
+lGetFunctionDeclarator(Declarator *decl) {
+    while (decl != nullptr && decl->kind != DK_FUNCTION) {
+        decl = decl->child;
+    }
+    return decl;
+}
+
 static void
 lAddDeclaration(DeclSpecs *ds, Declarator *decl) {
     if (ds == nullptr || decl == nullptr)
@@ -3600,16 +3617,7 @@ lAddDeclaration(DeclSpecs *ds, Declarator *decl) {
             bool isNoInline = (ds->typeQualifiers & TYPEQUAL_NOINLINE);
             bool isVectorCall = (ds->typeQualifiers & TYPEQUAL_VECTORCALL);
             bool isRegCall = (ds->typeQualifiers & TYPEQUAL_REGCALL);
-            Declarator *funcDecl = decl;
-
-            // In a case when function return type is a pointer we have decl
-            // with DK_POINTER kind. We need to traverse childs to get
-            // DK_FUNCTION declarator.
-            while (funcDecl && funcDecl->kind != DK_FUNCTION) {
-                funcDecl = funcDecl->child;
-            }
-            // A function type that comes from a typedef has no DK_FUNCTION
-            // declarator, so there are no parameter declarations to use.
+            Declarator *funcDecl = lGetFunctionDeclarator(decl);
             if (funcDecl == nullptr) {
                 Error(decl->pos, "Declaring function \"%s\" with a typedef'd function type is not supported.",
                       decl->name.c_str());
@@ -3680,11 +3688,13 @@ lCheckTemplateDeclSpecs(DeclSpecs *ds, SourcePos pos, TemplateType type, const c
     }
 }
 
-static void
+/** Declares the function template of decl. Returns false if no function
+    template was declared, after an error was reported. */
+static bool
 lAddTemplateDeclaration(TemplateParms *templateParmList, DeclSpecs *ds, Declarator *decl) {
     if (ds == nullptr || decl == nullptr) {
         // Error happened earlier during parsing
-        return;
+        return false;
     }
 
     decl->InitFromDeclSpecs(ds);
@@ -3692,32 +3702,25 @@ lAddTemplateDeclaration(TemplateParms *templateParmList, DeclSpecs *ds, Declarat
 
     if (decl->type == nullptr) {
         Assert(m->errorCount > 0);
-        return;
+        return false;
     }
 
     const FunctionType *ft = CastType<FunctionType>(decl->type);
-    if (ft != nullptr) {
-        // A function type that comes from a typedef has no DK_FUNCTION
-        // declarator, so there are no parameter declarations to use.
-        Declarator *funcDecl = decl;
-        while (funcDecl && funcDecl->kind != DK_FUNCTION) {
-            funcDecl = funcDecl->child;
-        }
-        if (funcDecl == nullptr) {
-            Error(decl->pos, "Declaring function \"%s\" with a typedef'd function type is not supported.",
-                  decl->name.c_str());
-            return;
-        }
-
-        bool isInline = (ds->typeQualifiers & TYPEQUAL_INLINE);
-        bool isNoInline = (ds->typeQualifiers & TYPEQUAL_NOINLINE);
-        m->AddFunctionTemplateDeclaration(templateParmList, decl->name, ft, ds->storageClass,
-                                          isInline, isNoInline, decl->pos);
-    }
-    else {
+    if (ft == nullptr) {
         Error(decl->pos, "Only function templates are supported.");
+        return false;
+    }
+    if (lGetFunctionDeclarator(decl) == nullptr) {
+        Error(decl->pos, "Declaring function \"%s\" with a typedef'd function type is not supported.",
+              decl->name.c_str());
+        return false;
     }
 
+    bool isInline = (ds->typeQualifiers & TYPEQUAL_INLINE);
+    bool isNoInline = (ds->typeQualifiers & TYPEQUAL_NOINLINE);
+    m->AddFunctionTemplateDeclaration(templateParmList, decl->name, ft, ds->storageClass,
+                                      isInline, isNoInline, decl->pos);
+    return true;
 }
 
 static void
