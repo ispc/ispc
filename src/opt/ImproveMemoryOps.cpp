@@ -2016,8 +2016,13 @@ static std::optional<MemoryPlan> lPlanLoadStore(const MemoryAccess &access) {
     SourcePos pos;
     access.sourcePos(&pos);
 
-    llvm::Value *fullOffsets = nullptr;
     llvm::Value *mask = access.mask();
+    if (GetMaskStatusFromValue(mask) == MaskStatus::all_off) {
+        // No lane is on, so the access does nothing. A load or a store from
+        // any lane would access memory that it doesn't.
+        return MemoryPlan(PlanShape::Removed, "gs-to-load-store");
+    }
+    llvm::Value *fullOffsets = nullptr;
     if (access.form() == MemoryOpForm::Factored) {
         llvm::Value *varyingOffsets = access.offsets();
         llvm::Value *offsetScale = access.scale();
@@ -2415,12 +2420,14 @@ static llvm::Value *lPointersOfPtrToInt(llvm::Value *value, const llvm::DataLayo
     return lossless(vec) ? vec : nullptr;
 }
 
-/** Emits an Unmasked or Removed plan of a masked load or store. iter points
-    to the call. */
+/** Emits an Unmasked or Removed plan of a masked load or store, or a Removed
+    plan of a gather or scatter. iter points to the call. */
 static llvm::Value *lEmitUnmasked(const MemoryAccess &access, const MemoryPlan &plan, llvm::BasicBlock::iterator iter) {
     llvm::CallInst *callInst = access.call;
-    Assert(access.kind() == MemoryOpKind::MaskedLoad || access.kind() == MemoryOpKind::MaskedStore);
-    const bool isStore = access.kind() == MemoryOpKind::MaskedStore;
+    Assert(access.kind() == MemoryOpKind::MaskedLoad || access.kind() == MemoryOpKind::MaskedStore ||
+           (plan.shape == PlanShape::Removed &&
+            (access.kind() == MemoryOpKind::Gather || access.kind() == MemoryOpKind::Scatter)));
+    const bool isStore = access.kind() == MemoryOpKind::MaskedStore || access.kind() == MemoryOpKind::Scatter;
     if (plan.shape == PlanShape::Removed) {
         if (isStore) {
             callInst->eraseFromParent();
