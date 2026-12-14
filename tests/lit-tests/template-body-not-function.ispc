@@ -19,3 +19,8 @@ template <typename T> F foo { return 1; }
 template <typename T> int bar(int a);
 // CHECK: template-body-not-function.ispc:[[@LINE+1]]:25: Error: Declaring function "bar" with a typedef'd function type is not supported.
 template <typename T> F bar { return 1; }
+
+// The parameters of a template whose declaration failed are still declared in
+// its body, so the body reports no other errors.
+// CHECK: template-body-not-function.ispc:[[@LINE+1]]:30: Error: Illegal to specify vector size of 0.
+template <typename T> int<0> baz(int a) { return a; }
