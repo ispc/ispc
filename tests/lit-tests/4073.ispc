@@ -27,13 +27,15 @@ export void load_int8(uniform int start, uniform int out[]) {
     out[programIndex] = A[256 + i];
 }
 
+uniform int A16[65536];
+
 // CHECK-LABEL: @load_uint16(
 // CHECK-NOT: load <8 x i32>
 // CHECK: @llvm.x86.avx2.gather
 // CHECK: ret void
 export void load_uint16(uniform int start, uniform int out[]) {
     uint16 i = (uint16)(start + programIndex);
-    out[programIndex] = A[i & 511];
+    out[programIndex] = A16[i];
 }
 
 // CHECK-LABEL: @store_uint8(
