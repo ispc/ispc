@@ -8,6 +8,7 @@
 ; with the flags that keep lane 0 defined and, for 32-bit offsets that are
 ; extended to 64 bits, unwrapped; a negative addend needs lane 0 to be
 ; non-negative. Otherwise the pointer comes from the first lane that is on.
+; A gather or scatter whose mask is all off is removed.
 ;
 ; RUN: %{ispc-opt} --target=avx2-i32x8 --passes=improve-memory-ops %s -o - | FileCheck %s
 ; REQUIRES: X86_ENABLED
@@ -15,6 +16,7 @@
 declare <8 x i32> @__pseudo_gather_base_offsets64_i32(ptr, i32, <8 x i64>, <8 x i32>)
 declare <8 x i32> @__pseudo_gather_base_offsets32_i32(ptr, i32, <8 x i32>, <8 x i32>)
 declare <8 x i32> @__masked_load_i32(ptr, <8 x i32>)
+declare void @__pseudo_scatter_base_offsets64_i32(ptr, i32, <8 x i64>, <8 x i32>, <8 x i32>)
 
 ; Lanes 2 and 3 are inserted, with and without nuw: lane 3 may be poison while
 ; lane 2, which is on, isn't. Lane 0 is poison.
@@ -513,4 +515,30 @@ define <8 x i32> @mask_samesign(ptr %b, i32 %s, i32 %w, i32 %e) {
 define <8 x i32> @constant_offsets(ptr %b, <8 x i32> %mask) {
   %v = call <8 x i32> @__pseudo_gather_base_offsets32_i32(ptr %b, i32 4, <8 x i32> <i32 3, i32 4, i32 5, i32 6, i32 7, i32 8, i32 9, i32 10>, <8 x i32> %mask)
   ret <8 x i32> %v
+}
+
+; No lane is on: the gather is removed rather than turned into a load and
+; broadcast from lane 0.
+; CHECK-LABEL: define <8 x i32> @all_off(
+; CHECK-NOT: load
+; CHECK-NOT: @__pseudo_gather
+; CHECK: ret <8 x i32> poison
+define <8 x i32> @all_off(ptr %b, i64 %s) {
+  %i = insertelement <8 x i64> poison, i64 %s, i64 0
+  %u = shufflevector <8 x i64> %i, <8 x i64> poison, <8 x i32> zeroinitializer
+  %v = call <8 x i32> @__pseudo_gather_base_offsets64_i32(ptr %b, i32 4, <8 x i64> %u, <8 x i32> zeroinitializer)
+  ret <8 x i32> %v
+}
+
+; A scatter whose mask is all off is removed, too.
+; CHECK-LABEL: define void @all_off_scatter(
+; CHECK-NOT: store
+; CHECK-NOT: @__pseudo_scatter
+; CHECK: ret void
+define void @all_off_scatter(ptr %b, i64 %s, <8 x i32> %x) {
+  %i = insertelement <8 x i64> poison, i64 %s, i64 0
+  %u = shufflevector <8 x i64> %i, <8 x i64> poison, <8 x i32> zeroinitializer
+  %o = add <8 x i64> %u, <i64 0, i64 1, i64 2, i64 3, i64 4, i64 5, i64 6, i64 7>
+  call void @__pseudo_scatter_base_offsets64_i32(ptr %b, i32 4, <8 x i64> %o, <8 x i32> %x, <8 x i32> zeroinitializer)
+  ret void
 }
