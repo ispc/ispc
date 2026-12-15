@@ -24,12 +24,17 @@ namespace ispc {
     looks through is nuw. Only then can a zext be applied to the parts instead
     of to their sum.
  */
-static bool lSplitIsNUW(llvm::Value *vec) {
+static bool lSplitIsNUW(llvm::Value *vec, int depth = 0) {
     if (llvm::isa<llvm::Constant>(vec)) {
         return true;
     }
+    // Deeper values aren't checked, like in lHasConstantAddend(): the
+    // operands may share values, which would be visited once for each.
+    if (depth > 8) {
+        return false;
+    }
     if (llvm::CastInst *cast = llvm::dyn_cast<llvm::CastInst>(vec)) {
-        return cast->getOpcode() == llvm::Instruction::ZExt && lSplitIsNUW(cast->getOperand(0));
+        return cast->getOpcode() == llvm::Instruction::ZExt && lSplitIsNUW(cast->getOperand(0), depth + 1);
     }
     llvm::BinaryOperator *bop = llvm::dyn_cast<llvm::BinaryOperator>(vec);
     if (bop == nullptr) {
@@ -39,10 +44,12 @@ static bool lSplitIsNUW(llvm::Value *vec) {
     case llvm::Instruction::Add:
     case llvm::Instruction::Shl:
     case llvm::Instruction::Mul:
-        return bop->hasNoUnsignedWrap() && lSplitIsNUW(bop->getOperand(0)) && lSplitIsNUW(bop->getOperand(1));
+        return bop->hasNoUnsignedWrap() && lSplitIsNUW(bop->getOperand(0), depth + 1) &&
+               lSplitIsNUW(bop->getOperand(1), depth + 1);
     default:
         // A disjoint or never wraps; anything else is not split.
-        return !IsOrEquivalentToAdd(bop) || (lSplitIsNUW(bop->getOperand(0)) && lSplitIsNUW(bop->getOperand(1)));
+        return !IsOrEquivalentToAdd(bop) ||
+               (lSplitIsNUW(bop->getOperand(0), depth + 1) && lSplitIsNUW(bop->getOperand(1), depth + 1));
     }
 }
 
@@ -58,11 +65,35 @@ static bool lSplitIsNUW(llvm::Value *vec) {
     Finally, if there aren't any constant (or, respectivaly, variable)
     components, the corresponding return value may be set to nullptr.
  */
-static bool lSplitIsNSW(llvm::Value *vec);
+static bool lSplitIsNSW(llvm::Value *vec, int depth = 0);
+
+/** Removes the parts that lExtractConstantOffset() built when the split
+    isn't used. The parts that it took from the program have uses there and
+    stay. */
+static void lDeleteUnusedParts(llvm::Value *constOffset, llvm::Value *variableOffset) {
+    if (constOffset != nullptr) {
+        llvm::RecursivelyDeleteTriviallyDeadInstructions(constOffset);
+    }
+    if (variableOffset != nullptr) {
+        llvm::RecursivelyDeleteTriviallyDeadInstructions(variableOffset);
+    }
+}
+/** Returns true if the lanes of v, a constant offset that the split built,
+    evaluate without signed overflow. */
 static bool lEvaluatesExactly(llvm::Value *v);
 
+/** The parts that lExtractConstantOffset() has split each value into, so
+    that a value that several operands share is split once. */
+using SplitParts = llvm::DenseMap<llvm::Value *, std::pair<llvm::Value *, llvm::Value *>>;
+
 static void lExtractConstantOffset(llvm::Value *vec, llvm::Value **constOffset, llvm::Value **variableOffset,
-                                   llvm::Instruction *insertBefore) {
+                                   llvm::Instruction *insertBefore, SplitParts &split);
+
+/** Splits vec for lExtractConstantOffset(), which has not split it yet.
+    Where vec has no constant part, its variable part is vec itself, which
+    keeps its flags: a later split under an extension needs its nsw or nuw. */
+static void lSplitConstantOffset(llvm::Value *vec, llvm::Value **constOffset, llvm::Value **variableOffset,
+                                 llvm::Instruction *insertBefore, SplitParts &split) {
     if (llvm::isa<llvm::ConstantVector>(vec) || llvm::isa<llvm::ConstantDataVector>(vec) ||
         llvm::isa<llvm::ConstantAggregateZero>(vec)) {
         *constOffset = vec;
@@ -103,24 +134,27 @@ static void lExtractConstantOffset(llvm::Value *vec, llvm::Value **constOffset, 
 
         // Check the cast target.
         llvm::Value *co = nullptr, *vo = nullptr;
-        lExtractConstantOffset(cast->getOperand(0), &co, &vo, insertBefore);
+        lExtractConstantOffset(cast->getOperand(0), &co, &vo, insertBefore, split);
         // The constants are added in a new order, which may overflow where
         // the sums of the program don't: sext((x + INT32_MAX) + 1) isn't
         // sext(x) + sext(INT32_MAX + 1) (lEvaluateLanes()). Unsigned sums
         // with nuw don't: their constants are no greater than the sum.
         if (opcode == llvm::Instruction::SExt && co != nullptr && !lEvaluatesExactly(co)) {
+            // The parts may be shared, so they are deleted at the end of the
+            // split (lDeleteDeadParts()).
             *constOffset = nullptr;
             *variableOffset = vec;
             return;
         }
 
-        // make new cast instructions for the two parts
         if (co == nullptr) {
             *constOffset = nullptr;
-        } else {
-            *constOffset = llvm::CastInst::Create(opcode, co, cast->getType(), llvm::Twine(co->getName()) + "_cast",
-                                                  ISPC_INSERTION_POINT_INSTRUCTION(insertBefore));
+            *variableOffset = vec;
+            return;
         }
+        // make new cast instructions for the two parts
+        *constOffset = llvm::CastInst::Create(opcode, co, cast->getType(), llvm::Twine(co->getName()) + "_cast",
+                                              ISPC_INSERTION_POINT_INSTRUCTION(insertBefore));
         if (vo == nullptr) {
             *variableOffset = nullptr;
         } else {
@@ -137,8 +171,8 @@ static void lExtractConstantOffset(llvm::Value *vec, llvm::Value **constOffset, 
         llvm::Value *c0 = nullptr, *v0 = nullptr, *c1 = nullptr, *v1 = nullptr;
 
         if ((bop->getOpcode() == llvm::Instruction::Add) || IsOrEquivalentToAdd(bop)) {
-            lExtractConstantOffset(op0, &c0, &v0, insertBefore);
-            lExtractConstantOffset(op1, &c1, &v1, insertBefore);
+            lExtractConstantOffset(op0, &c0, &v0, insertBefore, split);
+            lExtractConstantOffset(op1, &c1, &v1, insertBefore, split);
 
             if (c0 == nullptr || llvm::isa<llvm::ConstantAggregateZero>(c0)) {
                 *constOffset = c1;
@@ -148,6 +182,10 @@ static void lExtractConstantOffset(llvm::Value *vec, llvm::Value **constOffset, 
                 *constOffset = llvm::BinaryOperator::Create(
                     llvm::Instruction::Add, c0, c1, ((llvm::Twine("add_") + c0->getName()) + "_") + c1->getName(),
                     ISPC_INSERTION_POINT_INSTRUCTION(insertBefore));
+            }
+            if (*constOffset == nullptr) {
+                *variableOffset = vec;
+                return;
             }
 
             if (v0 == nullptr || llvm::isa<llvm::ConstantAggregateZero>(v0)) {
@@ -161,8 +199,8 @@ static void lExtractConstantOffset(llvm::Value *vec, llvm::Value **constOffset, 
             }
             return;
         } else if (bop->getOpcode() == llvm::Instruction::Shl) {
-            lExtractConstantOffset(op0, &c0, &v0, insertBefore);
-            lExtractConstantOffset(op1, &c1, &v1, insertBefore);
+            lExtractConstantOffset(op0, &c0, &v0, insertBefore, split);
+            lExtractConstantOffset(op1, &c1, &v1, insertBefore, split);
 
             // Given the product of constant and variable terms, we have:
             // (c0 + v0) * (2^(c1 + v1))  = c0 * 2^c1 * 2^v1 + v0 * 2^c1 * 2^v1
@@ -191,59 +229,36 @@ static void lExtractConstantOffset(llvm::Value *vec, llvm::Value **constOffset, 
             }
             return;
         } else if (bop->getOpcode() == llvm::Instruction::Mul) {
-            lExtractConstantOffset(op0, &c0, &v0, insertBefore);
-            lExtractConstantOffset(op1, &c1, &v1, insertBefore);
+            lExtractConstantOffset(op0, &c0, &v0, insertBefore, split);
+            lExtractConstantOffset(op1, &c1, &v1, insertBefore, split);
 
             // Given the product of constant and variable terms, we have:
             // (c0 + v0) * (c1 + v1) == (c0 c1) + (v0 c1 + c0 v1 + v0 v1)
             // Note that the first term is a constant and the last three are
-            // variable.
-            if (c0 != nullptr && c1 != nullptr) {
-                *constOffset = llvm::BinaryOperator::Create(
-                    llvm::Instruction::Mul, c0, c1, ((llvm::Twine("mul_") + c0->getName()) + "_") + c1->getName(),
-                    ISPC_INSERTION_POINT_INSTRUCTION(insertBefore));
-            } else {
+            // variable. If both sides vary, the split takes three products
+            // instead of one to move c0 c1 out of the offsets, so the
+            // product stays whole.
+            if (c0 == nullptr || c1 == nullptr || (v0 != nullptr && v1 != nullptr)) {
                 *constOffset = nullptr;
+                *variableOffset = vec;
+                return;
             }
+            *constOffset = llvm::BinaryOperator::Create(llvm::Instruction::Mul, c0, c1,
+                                                        ((llvm::Twine("mul_") + c0->getName()) + "_") + c1->getName(),
+                                                        ISPC_INSERTION_POINT_INSTRUCTION(insertBefore));
 
-            llvm::Value *va = nullptr, *vb = nullptr, *vc = nullptr;
-            if (v0 != nullptr && c1 != nullptr) {
-                va = llvm::BinaryOperator::Create(llvm::Instruction::Mul, v0, c1,
-                                                  ((llvm::Twine("mul_") + v0->getName()) + "_") + c1->getName(),
-                                                  ISPC_INSERTION_POINT_INSTRUCTION(insertBefore));
-            }
-            if (c0 != nullptr && v1 != nullptr) {
-                vb = llvm::BinaryOperator::Create(llvm::Instruction::Mul, c0, v1,
-                                                  ((llvm::Twine("mul_") + c0->getName()) + "_") + v1->getName(),
-                                                  ISPC_INSERTION_POINT_INSTRUCTION(insertBefore));
-            }
-            if (v0 != nullptr && v1 != nullptr) {
-                vc = llvm::BinaryOperator::Create(llvm::Instruction::Mul, v0, v1,
-                                                  ((llvm::Twine("mul_") + v0->getName()) + "_") + v1->getName(),
-                                                  ISPC_INSERTION_POINT_INSTRUCTION(insertBefore));
-            }
-
-            llvm::Value *vab = nullptr;
-            if (va != nullptr && vb != nullptr) {
-                vab = llvm::BinaryOperator::Create(llvm::Instruction::Add, va, vb,
-                                                   ((llvm::Twine("add_") + va->getName()) + "_") + vb->getName(),
-                                                   ISPC_INSERTION_POINT_INSTRUCTION(insertBefore));
-            } else if (va != nullptr) {
-                vab = va;
-            } else {
-                vab = vb;
-            }
-
-            if (vab != nullptr && vc != nullptr) {
+            // At most one side varies: (c0 + v0) * c1 or c0 * (c1 + v1).
+            if (v0 != nullptr) {
                 *variableOffset = llvm::BinaryOperator::Create(
-                    llvm::Instruction::Add, vab, vc, ((llvm::Twine("add_") + vab->getName()) + "_") + vc->getName(),
+                    llvm::Instruction::Mul, v0, c1, ((llvm::Twine("mul_") + v0->getName()) + "_") + c1->getName(),
                     ISPC_INSERTION_POINT_INSTRUCTION(insertBefore));
-            } else if (vab != nullptr) {
-                *variableOffset = vab;
+            } else if (v1 != nullptr) {
+                *variableOffset = llvm::BinaryOperator::Create(
+                    llvm::Instruction::Mul, c0, v1, ((llvm::Twine("mul_") + c0->getName()) + "_") + v1->getName(),
+                    ISPC_INSERTION_POINT_INSTRUCTION(insertBefore));
             } else {
-                *variableOffset = vc;
+                *variableOffset = nullptr;
             }
-
             return;
         }
     }
@@ -251,6 +266,54 @@ static void lExtractConstantOffset(llvm::Value *vec, llvm::Value **constOffset, 
     // Nothing matched, just return what we have as a variable component
     *constOffset = nullptr;
     *variableOffset = vec;
+}
+
+static void lExtractConstantOffset(llvm::Value *vec, llvm::Value **constOffset, llvm::Value **variableOffset,
+                                   llvm::Instruction *insertBefore, SplitParts &split) {
+    auto found = split.find(vec);
+    if (found != split.end()) {
+        *constOffset = found->second.first;
+        *variableOffset = found->second.second;
+        return;
+    }
+    lSplitConstantOffset(vec, constOffset, variableOffset, insertBefore, split);
+    split[vec] = {*constOffset, *variableOffset};
+}
+
+/** Deletes the parts in split that the split built and that nothing uses,
+    and then the parts that only they used, but not constOffset and
+    variableOffset, the result, which has no uses yet. The values that the
+    split took from the program are the keys of split. */
+static void lDeleteDeadParts(const SplitParts &split, llvm::Value *constOffset, llvm::Value *variableOffset) {
+    llvm::SmallSetVector<llvm::Instruction *, 16> dead;
+    for (const auto &entry : split) {
+        for (llvm::Value *part : {entry.second.first, entry.second.second}) {
+            llvm::Instruction *inst = llvm::dyn_cast_or_null<llvm::Instruction>(part);
+            if (inst != nullptr && inst != constOffset && inst != variableOffset && split.count(inst) == 0 &&
+                inst->use_empty()) {
+                dead.insert(inst);
+            }
+        }
+    }
+    while (!dead.empty()) {
+        llvm::Instruction *inst = dead.pop_back_val();
+        for (llvm::Use &op : inst->operands()) {
+            llvm::Instruction *opInst = llvm::dyn_cast<llvm::Instruction>(op.get());
+            op.set(nullptr);
+            if (opInst != nullptr && opInst != constOffset && opInst != variableOffset && split.count(opInst) == 0 &&
+                opInst->use_empty()) {
+                dead.insert(opInst);
+            }
+        }
+        inst->eraseFromParent();
+    }
+}
+
+static void lExtractConstantOffset(llvm::Value *vec, llvm::Value **constOffset, llvm::Value **variableOffset,
+                                   llvm::Instruction *insertBefore) {
+    SplitParts split;
+    lExtractConstantOffset(vec, constOffset, variableOffset, insertBefore, split);
+    lDeleteDeadParts(split, *constOffset, *variableOffset);
 }
 
 /* Returns true if the given value is a constant vector of integers with
@@ -1170,9 +1233,13 @@ static bool lHasConstantAddend(llvm::Value *v, int depth = 0) {
 /** True when no add, shl or mul that lExtractConstantOffset() splits vec at
     may wrap as a signed value: then sext(c + v) is sext(c) + sext(v). Casts
     are not looked through. */
-static bool lSplitIsNSW(llvm::Value *vec) {
+static bool lSplitIsNSW(llvm::Value *vec, int depth) {
     if (llvm::isa<llvm::Constant>(vec)) {
         return true;
+    }
+    // As in lSplitIsNUW(), deeper values aren't checked.
+    if (depth > 8) {
+        return false;
     }
     if (llvm::isa<llvm::CastInst>(vec)) {
         return false;
@@ -1192,7 +1259,7 @@ static bool lSplitIsNSW(llvm::Value *vec) {
         if (twoVariable && (lHasConstantAddend(op0) || lHasConstantAddend(op1))) {
             return false;
         }
-        return (disjointOr || bop->hasNoSignedWrap()) && lSplitIsNSW(op0) && lSplitIsNSW(op1);
+        return (disjointOr || bop->hasNoSignedWrap()) && lSplitIsNSW(op0, depth + 1) && lSplitIsNSW(op1, depth + 1);
     }
     switch (bop->getOpcode()) {
     case llvm::Instruction::Shl:
@@ -1364,9 +1431,11 @@ static std::optional<MemoryPlan> lPlanMoreConst(const MemoryAccess &access) {
 
     // No luck
     if (constOffset == nullptr) {
+        lDeleteUnusedParts(constOffset, variableOffset);
         return std::nullopt;
     }
     if (extended && !lDeltaFits32(constOffset, access.scale(), access.delta())) {
+        lDeleteUnusedParts(constOffset, variableOffset);
         return std::nullopt;
     }
 
@@ -1455,30 +1524,6 @@ static llvm::Value *lComputeCommonPointer(llvm::Value *base, llvm::Type *baseTyp
     return LLVMGEPInst(base, baseType, firstOffset, "ptr", insertBefore);
 }
 
-/** Returns the constant that v folds to if it is computed from constants
-    only, like the mul by the scale of constant offsets that lPlanLoadStore()
-    makes, or nullptr. Folding ignores flags like nuw, so not through an
-    instruction with such flags: the lanes where they fail are poison.
- */
-static llvm::Constant *lFoldToConstant(llvm::Value *v, int depth = 0) {
-    if (llvm::Constant *c = llvm::dyn_cast<llvm::Constant>(v)) {
-        return c;
-    }
-    llvm::Instruction *inst = llvm::dyn_cast<llvm::Instruction>(v);
-    if (inst == nullptr || llvm::isa<llvm::PHINode>(inst) || inst->hasPoisonGeneratingFlags() || depth > 8) {
-        return nullptr;
-    }
-    llvm::SmallVector<llvm::Constant *, 4> ops;
-    for (llvm::Value *op : inst->operands()) {
-        llvm::Constant *c = lFoldToConstant(op, depth + 1);
-        if (c == nullptr) {
-            return nullptr;
-        }
-        ops.push_back(c);
-    }
-    return llvm::ConstantFoldInstOperands(inst, ops, inst->getModule()->getDataLayout());
-}
-
 /** Returns true if the lanes of x hold one value, so that lane 0 is poison
     only if every lane is: llvm::isSplatValue(x), which takes a shuffle for a
     splat only if no lane of its mask is poison, followed through phis, casts
@@ -1501,10 +1546,7 @@ static bool lLanesAreUniform(llvm::Value *x, llvm::SmallPtrSetImpl<llvm::Value *
                             [&](llvm::Value *incoming) { return lLanesAreUniform(incoming, visited, depth + 1); });
     }
     if (llvm::CastInst *cast = llvm::dyn_cast<llvm::CastInst>(x)) {
-        llvm::FixedVectorType *from = llvm::dyn_cast<llvm::FixedVectorType>(cast->getSrcTy());
-        llvm::FixedVectorType *to = llvm::dyn_cast<llvm::FixedVectorType>(cast->getDestTy());
-        return from != nullptr && to != nullptr && from->getNumElements() == to->getNumElements() &&
-               lLanesAreUniform(cast->getOperand(0), visited, depth + 1);
+        return LLVMCastKeepsLanes(cast) && lLanesAreUniform(cast->getOperand(0), visited, depth + 1);
     }
     if (llvm::BinaryOperator *bop = llvm::dyn_cast<llvm::BinaryOperator>(x)) {
         return lLanesAreUniform(bop->getOperand(0), visited, depth + 1) &&
@@ -1629,7 +1671,7 @@ static bool lConstantLaneZeroIsLeast(llvm::Constant *c, unsigned order) {
     splat(-1), or nullptr. If lane 0 is non-negative, so are the others, and
     they are in the same order as unsigned numbers. */
 static llvm::Constant *lAddedLaneConstants(llvm::Value *v) {
-    llvm::Constant *c = lFoldToConstant(v);
+    llvm::Constant *c = LLVMFoldToConstant(v);
     return c != nullptr && lConstantLaneZeroIsLeast(c, LaneZeroLeastSigned) ? c : nullptr;
 }
 
@@ -1647,9 +1689,10 @@ static llvm::Constant *lAddedLaneConstants(llvm::Value *v) {
     Lane 0 is exact if all lanes hold one value (lLanesAreUniform()), for a
     constant that has the orders, and through phis, extensions, an add of a
     uniform value or of a constant whose lanes are smallest in lane 0 (also
-    as an or, if they are non-negative), and a mul or a shl by a constant, as long as the flags of the
-    operation that make lane 0 poison or break the orders need the operand
-    to have the orders that keep them in lane 0 when they hold in another.
+    as an or, if they are non-negative), and a mul or a shl by a constant,
+    as long as the flags of the operation that make lane 0 poison or break
+    the orders need the operand to have the orders that keep them in lane 0
+    when they hold in another.
  */
 static bool lLaneZeroIsExact(llvm::Value *v, unsigned order, llvm::DenseMap<llvm::Value *, unsigned> &phis,
                              int depth = 0) {
@@ -1668,7 +1711,7 @@ static bool lLaneZeroIsExact(llvm::Value *v, unsigned order, llvm::DenseMap<llvm
         // The value of every lane may still be negative.
         return (order & LaneZeroNonNegative) == 0;
     }
-    if (llvm::Constant *c = lFoldToConstant(v)) {
+    if (llvm::Constant *c = LLVMFoldToConstant(v)) {
         if (!lConstantLaneZeroIsLeast(c, order & ~LaneZeroNonNegative)) {
             return false;
         }
@@ -1778,7 +1821,7 @@ static bool lLaneZeroIsExact(llvm::Value *v, unsigned order, llvm::DenseMap<llvm
         if (bop->getOpcode() == llvm::Instruction::Mul && llvm::isa<llvm::Constant>(op0)) {
             std::swap(op0, op1);
         }
-        llvm::Constant *c = lFoldToConstant(op1);
+        llvm::Constant *c = LLVMFoldToConstant(op1);
         llvm::ConstantInt *factor =
             c != nullptr ? llvm::dyn_cast_or_null<llvm::ConstantInt>(c->getSplatValue()) : nullptr;
         if (factor == nullptr || factor->isZero() || factor->getValue().isNegative() ||
@@ -1800,46 +1843,32 @@ static bool lLaneZeroIsExact(llvm::Value *v, unsigned order, llvm::DenseMap<llvm
     }
 }
 
-/** Returns true if lane 0 of mask is known to be on: the mask is all on, a
-    constant with lane 0 on, or the known bits of lane 0 say so.
+/** Returns true if the given lane of mask is known to be on: the mask is all
+    on, a constant with the lane on, or the known bits of the lane say so.
  */
-static bool lLaneZeroIsOn(llvm::Value *mask, llvm::Instruction *inst) {
-    uint64_t maskBits = 0;
+static bool lLaneIsKnownOn(llvm::Value *mask, unsigned lane, llvm::Instruction *inst) {
     if (GetMaskStatusFromValue(mask) == MaskStatus::all_on) {
         return true;
     }
+    uint64_t maskBits = 0;
     if (GetMaskFromValue(mask, &maskBits)) {
-        return (maskBits & 1) != 0;
+        return lane < 64 && ((maskBits >> lane) & 1) != 0;
     }
     llvm::FixedVectorType *vt = llvm::dyn_cast<llvm::FixedVectorType>(mask->getType());
-    if (vt == nullptr) {
+    if (vt == nullptr || lane >= vt->getNumElements()) {
         return false;
     }
-    llvm::APInt laneZero = llvm::APInt::getOneBitSet(vt->getNumElements(), 0);
+    llvm::APInt demanded = llvm::APInt::getOneBitSet(vt->getNumElements(), lane);
     // A lane is on if its sign bit is set (all ones for a mask of i32 lanes).
-    return llvm::computeKnownBits(mask, laneZero, inst->getModule()->getDataLayout()).isNegative();
+    return llvm::computeKnownBits(mask, demanded, inst->getModule()->getDataLayout()).isNegative();
 }
 
-/** Returns true if some lane of mask is known to be on: the mask is all on,
-    a constant with a lane on, or the known bits of a lane say so.
- */
+/** Returns true if some lane of mask is known to be on (lLaneIsKnownOn()). */
 static bool lSomeLaneIsOn(llvm::Value *mask, llvm::Instruction *inst) {
-    uint64_t maskBits = 0;
-    if (GetMaskStatusFromValue(mask) == MaskStatus::all_on) {
-        return true;
-    }
-    if (GetMaskFromValue(mask, &maskBits)) {
-        return maskBits != 0;
-    }
     llvm::FixedVectorType *vt = llvm::dyn_cast<llvm::FixedVectorType>(mask->getType());
-    if (vt == nullptr) {
-        return false;
-    }
-    const llvm::DataLayout &DL = inst->getModule()->getDataLayout();
-    for (unsigned lane = 0; lane < vt->getNumElements(); ++lane) {
-        llvm::APInt demanded = llvm::APInt::getOneBitSet(vt->getNumElements(), lane);
-        // A lane is on if its sign bit is set (all ones for a mask of i32 lanes).
-        if (llvm::computeKnownBits(mask, demanded, DL).isNegative()) {
+    unsigned laneCount = vt != nullptr ? vt->getNumElements() : 1;
+    for (unsigned lane = 0; lane < laneCount; ++lane) {
+        if (lLaneIsKnownOn(mask, lane, inst)) {
             return true;
         }
     }
@@ -1849,7 +1878,7 @@ static bool lSomeLaneIsOn(llvm::Value *mask, llvm::Instruction *inst) {
 /** Returns true if lane 0 of mask is on whenever any lane is: the first lane
     that is on is then lane 0, and so is the lane that
     lComputeCommonPointerFromFirstOnLane() takes when no lane is on. That
-    holds if lane 0 is known to be on (lLaneZeroIsOn()), for a mask that is
+    holds if lane 0 is known to be on (lLaneIsKnownOn()), for a mask that is
     all off, and through extensions, phis (on a cycle, if it holds on every
     way into the loop), ands and ors of masks for which it holds, and a
     comparison l < r or l <= r of a uniform r: if lane k is on, l[k] < r, and
@@ -1858,9 +1887,15 @@ static bool lSomeLaneIsOn(llvm::Value *mask, llvm::Instruction *inst) {
     iteration of a foreach loop. A samesign comparison may be poison in lane
     0 alone, and isn't taken.
  */
-static bool lLaneZeroIsFirstOn(llvm::Value *mask, llvm::Instruction *inst, llvm::SmallPtrSetImpl<llvm::PHINode *> &phis,
-                               int depth = 0) {
-    if (lLaneZeroIsOn(mask, inst)) {
+static bool lLaneZeroIsFirstOn(llvm::Value *mask, llvm::Instruction *inst,
+                               llvm::SmallPtrSetImpl<llvm::Value *> &visited, int depth = 0) {
+    // Every answer is the and of the answers below it, so a no ends the walk.
+    // A value visited before has thus answered yes, or is being answered: on
+    // a cycle, which goes through a phi, it is assumed to hold.
+    if (!visited.insert(mask).second) {
+        return true;
+    }
+    if (lLaneIsKnownOn(mask, 0, inst)) {
         return true;
     }
     if (llvm::Constant *c = llvm::dyn_cast<llvm::Constant>(mask)) {
@@ -1871,18 +1906,16 @@ static bool lLaneZeroIsFirstOn(llvm::Value *mask, llvm::Instruction *inst, llvm:
         return false;
     }
     if (llvm::PHINode *phi = llvm::dyn_cast<llvm::PHINode>(mi)) {
-        if (!phis.insert(phi).second) {
-            return true;
-        }
-        return llvm::all_of(phi->incoming_values(),
-                            [&](llvm::Value *incoming) { return lLaneZeroIsFirstOn(incoming, inst, phis, depth + 1); });
+        return llvm::all_of(phi->incoming_values(), [&](llvm::Value *incoming) {
+            return lLaneZeroIsFirstOn(incoming, inst, visited, depth + 1);
+        });
     }
     if (llvm::isa<llvm::SExtInst>(mi) || llvm::isa<llvm::ZExtInst>(mi)) {
-        return lLaneZeroIsFirstOn(mi->getOperand(0), inst, phis, depth + 1);
+        return lLaneZeroIsFirstOn(mi->getOperand(0), inst, visited, depth + 1);
     }
     if (mi->getOpcode() == llvm::Instruction::And || mi->getOpcode() == llvm::Instruction::Or) {
-        return lLaneZeroIsFirstOn(mi->getOperand(0), inst, phis, depth + 1) &&
-               lLaneZeroIsFirstOn(mi->getOperand(1), inst, phis, depth + 1);
+        return lLaneZeroIsFirstOn(mi->getOperand(0), inst, visited, depth + 1) &&
+               lLaneZeroIsFirstOn(mi->getOperand(1), inst, visited, depth + 1);
     }
     llvm::ICmpInst *cmp = llvm::dyn_cast<llvm::ICmpInst>(mi);
     if (cmp == nullptr || cmp->hasSameSign()) {
@@ -1911,6 +1944,16 @@ static bool lLaneZeroIsFirstOn(llvm::Value *mask, llvm::Instruction *inst, llvm:
     return lLaneZeroIsExact(lhs, order, lanePhis);
 }
 
+/** Returns the width of the pointer of access if its lowering sign-extends
+    the offsets to it, as for 32-bit offsets with 64-bit pointers, and 0 if
+    the offsets are used at their width.
+ */
+static unsigned lExtendedOffsetBits(const MemoryAccess &access) {
+    const llvm::DataLayout &DL = access.call->getModule()->getDataLayout();
+    unsigned pointerBits = DL.getPointerSizeInBits(access.base()->getType()->getPointerAddressSpace());
+    return access.offsetBits() != 0 && access.offsetBits() < pointerBits ? pointerBits : 0;
+}
+
 /** The byte offsets of the lanes of a based form from its base, as its
     lowering computes them: sext(offsets) * scale + sext(delta) at the width
     of the base pointer, for 32-bit offsets with 64-bit pointers; nullptr for
@@ -1921,9 +1964,8 @@ static bool lLaneZeroIsFirstOn(llvm::Value *mask, llvm::Instruction *inst, llvm:
     (LLVMVectorIsLinear()). */
 static llvm::Value *lWideFullOffsets(const MemoryAccess &access) {
     llvm::CallInst *callInst = access.call;
-    const llvm::DataLayout &DL = callInst->getModule()->getDataLayout();
-    unsigned pointerBits = DL.getPointerSizeInBits(access.base()->getType()->getPointerAddressSpace());
-    if (access.offsetBits() == 0 || access.offsetBits() >= pointerBits) {
+    unsigned pointerBits = lExtendedOffsetBits(access);
+    if (pointerBits == 0) {
         return nullptr;
     }
     llvm::FixedVectorType *wideType =
@@ -1944,20 +1986,19 @@ static llvm::Value *lWideFullOffsets(const MemoryAccess &access) {
 /** Returns the pointer of a Broadcast, Load or Store plan of access. The
     uniform and linear lane facts hold for the lanes that are on: the
     pointer comes from lane 0 if it is the first lane that is on
-    (lLaneZeroIsFirstOn()) or its offsets and delta are exact there (lLaneZeroIsExact()), since the scale and the delta
-    are applied at the width of the pointer (lWideFullOffsets()), and from
-    the first lane that is on otherwise.
+    (lLaneZeroIsFirstOn()) or its offsets and delta are exact there
+    (lLaneZeroIsExact()), since the scale and the delta are applied at the
+    width of the pointer (lWideFullOffsets()), and from the first lane that
+    is on otherwise.
  */
 static PlanPointer lPlanPointer(const MemoryAccess &access) {
-    llvm::SmallPtrSet<llvm::PHINode *, 8> maskPhis;
-    if (lLaneZeroIsFirstOn(access.mask(), access.call, maskPhis)) {
+    llvm::SmallPtrSet<llvm::Value *, 16> maskVisited;
+    if (lLaneZeroIsFirstOn(access.mask(), access.call, maskVisited)) {
         return PlanPointer::Lane0;
     }
     // 32-bit offsets with 64-bit pointers are sign-extended, and lane 0 must
     // not have wrapped where the lanes that are on didn't.
-    const llvm::DataLayout &DL = access.call->getModule()->getDataLayout();
-    unsigned pointerBits = DL.getPointerSizeInBits(access.base()->getType()->getPointerAddressSpace());
-    unsigned order = access.offsetBits() != 0 && access.offsetBits() < pointerBits ? LaneZeroLeastSigned : 0;
+    unsigned order = lExtendedOffsetBits(access) != 0 ? LaneZeroLeastSigned : 0;
     llvm::DenseMap<llvm::Value *, unsigned> phis;
     if (!lLaneZeroIsExact(access.offsets(), order, phis)) {
         return PlanPointer::FirstOnLane;
@@ -2305,15 +2346,19 @@ static llvm::Instruction *lEmitLoadStore(const MemoryAccess &access, const Memor
             // A masked load of one lane that is on if any lane of the mask
             // is, aligned as the load below: InstCombine makes it a load if
             // the pointer is known to be dereferenceable, and the backend
-            // branches around it or uses a masked move.
+            // branches around it or uses a masked move. A lane is on if its
+            // sign bit is set, as the checks of the mask that ISPC emits
+            // test, so that LLVM folds the guard where such a check
+            // dominates it.
             llvm::IRBuilder<> builder(callInst);
-            llvm::Value *on = builder.CreateICmpNE(mask, llvm::Constant::getNullValue(mask->getType()), "on");
+            llvm::Value *on = builder.CreateICmpSLT(mask, llvm::Constant::getNullValue(mask->getType()), "on");
             llvm::Value *anyOn = builder.CreateOrReduce(on);
             llvm::Type *oneLane = llvm::FixedVectorType::get(access.elementType(), 1);
             llvm::Value *loaded = builder.CreateMaskedLoad(
                 oneLane, ptr, callInst->getModule()->getDataLayout().getABITypeAlign(access.elementType()),
-                builder.CreateBitCast(anyOn, llvm::FixedVectorType::get(builder.getInt1Ty(), 1), "any_on"), nullptr,
-                callName);
+                builder.CreateInsertElement(llvm::PoisonValue::get(llvm::FixedVectorType::get(builder.getInt1Ty(), 1)),
+                                            anyOn, (uint64_t)0, "any_on"),
+                nullptr, callName);
             scalarValue = builder.CreateExtractElement(loaded, (uint64_t)0, callName);
         } else {
             scalarValue = new llvm::LoadInst(access.elementType(), ptr, callInst->getName(),

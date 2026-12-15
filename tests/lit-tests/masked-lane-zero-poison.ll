@@ -86,11 +86,12 @@ define <8 x i32> @broadcast_partial_all_on(ptr %b, i64 %s) {
 
 ; A broadcast holds the same value in every lane: lane 0 is used. The mask may
 ; be all off, when the gather reads nothing, so the scalar load is masked by
-; whether any lane is on.
+; whether any lane is on, which its sign bit tells.
 ; CHECK-LABEL: define <8 x i32> @broadcast(
 ; CHECK-NOT: @llvm.cttz
-; CHECK: [[ANY:%.*]] = call i1 @llvm.vector.reduce.or.v8i1(
-; CHECK: [[ON:%.*]] = bitcast i1 [[ANY]] to <1 x i1>
+; CHECK: [[LANES:%.*]] = icmp slt <8 x i32> %mask, zeroinitializer
+; CHECK: [[ANY:%.*]] = call i1 @llvm.vector.reduce.or.v8i1(<8 x i1> [[LANES]])
+; CHECK: [[ON:%.*]] = insertelement <1 x i1> poison, i1 [[ANY]], i64 0
 ; CHECK: call <1 x i32> @llvm.masked.load.v1i32.p0({{.*}}<1 x i1> [[ON]], <1 x i32> poison)
 ; CHECK: ret <8 x i32>
 define <8 x i32> @broadcast(ptr %b, i64 %s, <8 x i32> %mask) {
