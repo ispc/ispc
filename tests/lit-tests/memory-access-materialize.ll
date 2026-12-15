@@ -64,9 +64,9 @@ define <4 x float> @insert_chain(ptr %base, <4 x i64> %offsets, <4 x i32> %mask)
 ; CHECK:      %addresses = add <4 x i64> %c, %inner
 ; CHECK-NEXT:      %addresses.ptrs = inttoptr {{.*}} %addresses to {{.*}}
 ; CHECK-NEXT: [[SUM:%.*]] = add <4 x i64> zeroinitializer, %a
+; CHECK-NEXT: [[VAR:%.*]] = add <4 x i64> %a, %c
 ; CHECK-NEXT: {{%.*}} = add <4 x i64> [[SUM]], %c
 ; CHECK-NEXT: [[BASE:%.*]] = inttoptr i64 %b to ptr
-; CHECK-NEXT: [[VAR:%.*]] = add <4 x i64> %a, %c
 ; CHECK-NOT:  @__pseudo_scatter_float
 ; CHECK:      call void @__pseudo_scatter_factored_base_offsets64_float(ptr [[BASE]], <4 x i64> [[VAR]], i32 1, <4 x i64> zeroinitializer, <4 x float> %values, <4 x i32> %mask)
 ; CHECK-NEXT: ret void
@@ -90,9 +90,9 @@ define void @nested_adds(ptr %base, <4 x i64> %a, <4 x i64> %c, <4 x float> %val
 ; CHECK:      %addresses = add <4 x i64> %bases, %offsets
 ; CHECK-NEXT:      %addresses.ptrs = inttoptr {{.*}} %addresses to {{.*}}
 ; CHECK-NEXT: [[SUM:%.*]] = add <4 x i64> zeroinitializer, [[SPLAT]]
+; CHECK-NEXT: [[VAR:%.*]] = add <4 x i64> [[SPLAT]], %offsets
 ; CHECK-NEXT: {{%.*}} = add <4 x i64> [[SUM]], %offsets
 ; CHECK-NEXT: [[BASE:%.*]] = inttoptr i64 %b to ptr
-; CHECK-NEXT: [[VAR:%.*]] = add <4 x i64> [[SPLAT]], %offsets
 ; CHECK:      [[V:%.*]] = call <4 x float> @__pseudo_gather_factored_base_offsets64_float(ptr [[BASE]], <4 x i64> [[VAR]], i32 1, <4 x i64> zeroinitializer, <4 x i32> %mask)
 ; CHECK-NEXT: ret <4 x float> [[V]]
 define <4 x float> @broadcast_constant(ptr %base, <4 x i64> %offsets, <4 x i32> %mask) {

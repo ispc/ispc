@@ -61,9 +61,9 @@ define <8 x float> @insert_chain(ptr %base, <8 x i64> %offsets, <8 x i32> %mask)
 ; CHECK:      %addresses = add <8 x i64> %c, %inner
 ; CHECK-NEXT:      %addresses.ptrs = inttoptr {{.*}} %addresses to {{.*}}
 ; CHECK-NEXT: [[SUM:%.*]] = add <8 x i64> zeroinitializer, %a
+; CHECK-NEXT: [[VAR:%.*]] = add <8 x i64> %a, %c
 ; CHECK-NEXT: {{%.*}} = add <8 x i64> [[SUM]], %c
 ; CHECK-NEXT: [[BASE:%.*]] = inttoptr i64 %b to ptr
-; CHECK-NEXT: [[VAR:%.*]] = add <8 x i64> %a, %c
 ; CHECK-NOT:  @__pseudo_scatter_float
 ; CHECK:      call void @__pseudo_scatter_factored_base_offsets64_float(ptr [[BASE]], <8 x i64> [[VAR]], i32 1, <8 x i64> zeroinitializer, <8 x float> %values, <8 x i32> %mask)
 ; CHECK-NEXT: ret void

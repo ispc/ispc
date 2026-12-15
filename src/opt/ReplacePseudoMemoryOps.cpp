@@ -796,8 +796,8 @@ static llvm::Value *lButterflyMax(llvm::IRBuilder<> &B, llvm::Value *v) {
 /** True if every lane of v has the same value: a constant splat, a
     broadcast shuffle, or an operation on such values. Poison is then in all
     lanes or none, so no lane that is off gets an address that the lanes that
-    are on don't have. Not llvm::isSplatValue or LLVMVectorValuesAllEqual:
-    they take a value with some poison lanes as equal in every lane. */
+    are on don't have. Not LLVMVectorValuesAllEqual: it takes a value with
+    some poison lanes as equal in every lane. */
 static bool lIsUniform(llvm::Value *v, unsigned depth = 0) {
     if (llvm::Constant *c = llvm::dyn_cast<llvm::Constant>(v)) {
         return c->getSplatValue() != nullptr;
