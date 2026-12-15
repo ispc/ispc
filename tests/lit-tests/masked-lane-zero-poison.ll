@@ -8,7 +8,8 @@
 ; with the flags that keep lane 0 defined and, for 32-bit offsets that are
 ; extended to 64 bits, unwrapped; a negative addend needs lane 0 to be
 ; non-negative. Otherwise the pointer comes from the first lane that is on.
-; A gather or scatter whose mask is all off is removed.
+; A gather or scatter whose mask is all off is removed, and the scalar load of a
+; broadcast whose mask may be all off is masked by whether any lane is on.
 ;
 ; RUN: %{ispc-opt} --target=avx2-i32x8 --passes=improve-memory-ops %s -o - | FileCheck %s
 ; REQUIRES: X86_ENABLED
@@ -83,10 +84,14 @@ define <8 x i32> @broadcast_partial_all_on(ptr %b, i64 %s) {
   ret <8 x i32> %v
 }
 
-; A broadcast holds the same value in every lane: lane 0 is used.
+; A broadcast holds the same value in every lane: lane 0 is used. The mask may
+; be all off, when the gather reads nothing, so the scalar load is masked by
+; whether any lane is on.
 ; CHECK-LABEL: define <8 x i32> @broadcast(
 ; CHECK-NOT: @llvm.cttz
-; CHECK: load i32, ptr
+; CHECK: [[ANY:%.*]] = call i1 @llvm.vector.reduce.or.v8i1(
+; CHECK: [[ON:%.*]] = bitcast i1 [[ANY]] to <1 x i1>
+; CHECK: call <1 x i32> @llvm.masked.load.v1i32.p0({{.*}}<1 x i1> [[ON]], <1 x i32> poison)
 ; CHECK: ret <8 x i32>
 define <8 x i32> @broadcast(ptr %b, i64 %s, <8 x i32> %mask) {
   %i = insertelement <8 x i64> poison, i64 %s, i64 0
@@ -99,10 +104,23 @@ define <8 x i32> @broadcast(ptr %b, i64 %s, <8 x i32> %mask) {
 ; used.
 ; CHECK-LABEL: define <8 x i32> @broadcast_lane2(
 ; CHECK-NOT: @llvm.cttz
-; CHECK: load i32, ptr
+; CHECK: call <1 x i32> @llvm.masked.load.v1i32.p0(
 ; CHECK: ret <8 x i32>
 define <8 x i32> @broadcast_lane2(ptr %b, <8 x i64> %x, <8 x i32> %mask) {
   %u = shufflevector <8 x i64> %x, <8 x i64> poison, <8 x i32> splat (i32 2)
+  %v = call <8 x i32> @__pseudo_gather_base_offsets64_i32(ptr %b, i32 4, <8 x i64> %u, <8 x i32> %mask)
+  ret <8 x i32> %v
+}
+
+; Lane 2 of the mask is known to be on, so the scalar load isn't masked.
+; CHECK-LABEL: define <8 x i32> @broadcast_lane_on(
+; CHECK-NOT: @llvm.masked.load
+; CHECK: load i32, ptr
+; CHECK: ret <8 x i32>
+define <8 x i32> @broadcast_lane_on(ptr %b, i64 %s, <8 x i32> %m) {
+  %i = insertelement <8 x i64> poison, i64 %s, i64 0
+  %u = shufflevector <8 x i64> %i, <8 x i64> poison, <8 x i32> zeroinitializer
+  %mask = or <8 x i32> %m, <i32 0, i32 0, i32 -1, i32 0, i32 0, i32 0, i32 0, i32 0>
   %v = call <8 x i32> @__pseudo_gather_base_offsets64_i32(ptr %b, i32 4, <8 x i64> %u, <8 x i32> %mask)
   ret <8 x i32> %v
 }
@@ -149,12 +167,12 @@ define <8 x i32> @bitcast_lanes(ptr %b, i16 %s) {
   ret <8 x i32> %v
 }
 
-; The 32-bit add has no nsw: for adj = INT_MIN - 8, lane 0, which is off,
-; wraps to INT_MAX while lanes 1..7 are INT_MIN..INT_MIN + 6. The pointer is
-; computed from the first lane that is on.
+; The 32-bit add has no nsw: for adj = INT_MIN - 8, lane 0 wraps to INT_MAX
+; while lanes 1..7 are INT_MIN..INT_MIN + 6. Extended, the lanes aren't
+; linear, and the gather stays.
 ; CHECK-LABEL: define <8 x i32> @wrap_after_narrow_zext(
-; CHECK: @llvm.cttz
-; CHECK: call <8 x i32> @__masked_load_i32
+; CHECK-NOT: @__masked_load_i32
+; CHECK: call <8 x i32> @__pseudo_gather_base_offsets64_i32(
 ; CHECK: ret <8 x i32>
 define <8 x i32> @wrap_after_narrow_zext(ptr %b, i8 %s, i32 %adj) {
   %i = insertelement <8 x i8> poison, i8 %s, i64 0
@@ -252,12 +270,11 @@ define <8 x i32> @nsw_i32_offsets32(ptr %b, i32 %s, <8 x i32> %mask) {
 }
 
 ; Without nsw, for s = INT_MAX - 1, lane 0 of s + <1, 2, ...> is INT_MAX while
-; lanes 1 to 7 wrap to INT_MIN and up: their offsets extended to 64 bits are
-; linear, and lane 0 isn't on their line. The pointer comes from the first
-; lane that is on.
+; lanes 1 to 7 wrap to INT_MIN and up: extended to 64 bits, the offsets
+; aren't linear, and the gather stays.
 ; CHECK-LABEL: define <8 x i32> @no_nsw_extended(
-; CHECK: @llvm.cttz
-; CHECK: call <8 x i32> @__masked_load_i32
+; CHECK-NOT: @__masked_load_i32
+; CHECK: call <8 x i32> @__pseudo_gather_base_offsets32_i32(
 ; CHECK: ret <8 x i32>
 define <8 x i32> @no_nsw_extended(ptr %b, i32 %s, <8 x i32> %mask) {
   %i = insertelement <8 x i32> poison, i32 %s, i64 0
@@ -380,11 +397,10 @@ define <8 x i32> @uniform_addend_signed(ptr %b, i32 %s, i32 %w, <8 x i32> %mask)
 }
 
 ; Without nsw, for s = INT_MIN, lane 0 of s + <-1, 0, ...> wraps to INT_MAX
-; while the lanes that are on don't: the pointer comes from the first lane
-; that is on.
+; while lane 1 doesn't: the gather stays.
 ; CHECK-LABEL: define <8 x i32> @no_nsw(
-; CHECK: @llvm.cttz
-; CHECK: call <8 x i32> @__masked_load_i32
+; CHECK-NOT: @__masked_load_i32
+; CHECK: call <8 x i32> @__pseudo_gather_base_offsets32_i32(
 ; CHECK: ret <8 x i32>
 define <8 x i32> @no_nsw(ptr %b, i32 %s, <8 x i32> %mask) {
   %i = insertelement <8 x i32> poison, i32 %s, i64 0

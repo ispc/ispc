@@ -79,6 +79,9 @@ struct MemoryPlan {
     PlanPointer pointer = PlanPointer::Lane0;
     /** FirstOnLane: the distance in bytes between consecutive lanes. */
     int stride = 0;
+    /** Broadcast: the scalar load is made only if a lane is on, as the mask
+        may be all off. */
+    bool guarded = false;
     /** Unmasked: the alignment of the load or store. */
     unsigned align = 0;
 };

@@ -14,10 +14,10 @@
 // next step. No pass rewrites the masked load
 // (--implicit-check-not): the function's mask isn't known.
 // FACT:      memory-plan: ImproveMemoryOps@[[STAGE:[0-9]+]] [[LIN:linear___[^ ]*]] [[POS:[^ ]*dump-memory-plans.ispc:]][[@LINE+9]]:[[COL:[0-9]+]] [[LIN]]:1#0 __pseudo_gather_float -> gs-to-based: based __pseudo_gather_factored_base_offsets32_float scale=1 offsets=i32 delta=const
-// FACT-NEXT: memory-plan: ImproveMemoryOps@[[STAGE]] [[LIN]] [[POS]][[@LINE+8]]:[[COL]] [[LIN]]:1#1 __pseudo_gather_factored_base_offsets32_float -> gs-to-load-store: load __masked_load_float offsets=i32 pointer=lane0
+// FACT-NEXT: memory-plan: ImproveMemoryOps@[[STAGE]] [[LIN]] [[POS]][[@LINE+8]]:[[COL]] [[LIN]]:1#1 __pseudo_gather_factored_base_offsets32_float -> gs-to-load-store: load __masked_load_float offsets=i64 pointer=lane0
 // FACT-NEXT: memory-plan: ImproveMemoryOps@[[STAGE]] [[LIN]] [[POS]][[@LINE+7]]:[[COL]] [[LIN]]:1#2 __masked_load_float -> keep
 // NAT:       memory-plan: ImproveMemoryOps@[[STAGE:[0-9]+]] [[LIN:linear___[^ ]*]] [[POS:[^ ]*dump-memory-plans.ispc:]][[@LINE+6]]:[[COL:[0-9]+]] [[LIN]]:1#0 __pseudo_gather_float -> gs-to-based: based __pseudo_gather_base_offsets32_float scale=1 offsets=i32{{$}}
-// NAT-NEXT:  memory-plan: ImproveMemoryOps@[[STAGE]] [[LIN]] [[POS]][[@LINE+5]]:[[COL]] [[LIN]]:1#1 __pseudo_gather_base_offsets32_float -> gs-to-load-store: load __masked_load_float offsets=i32 pointer=lane0
+// NAT-NEXT:  memory-plan: ImproveMemoryOps@[[STAGE]] [[LIN]] [[POS]][[@LINE+5]]:[[COL]] [[LIN]]:1#1 __pseudo_gather_base_offsets32_float -> gs-to-load-store: load __masked_load_float offsets=i64 pointer=lane0
 // NAT-NEXT:  memory-plan: ImproveMemoryOps@[[STAGE]] [[LIN]] [[POS]][[@LINE+4]]:[[COL]] [[LIN]]:1#2 __masked_load_float -> keep
 // The store of the result is the second access of linear, a masked store
 // with the mask all on. The frontend doesn't give masked stores a position.
@@ -26,8 +26,8 @@ float linear(uniform float a[]) { return a[programIndex]; }
 
 // A gather of decreasing addresses with the mask all on becomes a load of
 // the lowest address and a reverse.
-// FACT: memory-plan: ImproveMemoryOps@{{[0-9]+}} [[BWD:backward___[^ ]*]] {{[^ ]+}} [[BWD]]:1#1 __pseudo_gather_factored_base_offsets32_float -> gs-to-load-store: reverse-load __masked_load_float offsets=i32 pointer=last
-// NAT:  memory-plan: ImproveMemoryOps@{{[0-9]+}} [[BWD:backward___[^ ]*]] {{[^ ]+}} [[BWD]]:1#1 __pseudo_gather_base_offsets32_float -> gs-to-load-store: reverse-load __masked_load_float offsets=i32 pointer=last
+// FACT: memory-plan: ImproveMemoryOps@{{[0-9]+}} [[BWD:backward___[^ ]*]] {{[^ ]+}} [[BWD]]:1#1 __pseudo_gather_factored_base_offsets32_float -> gs-to-load-store: reverse-load __masked_load_float offsets=i64 pointer=last
+// NAT:  memory-plan: ImproveMemoryOps@{{[0-9]+}} [[BWD:backward___[^ ]*]] {{[^ ]+}} [[BWD]]:1#1 __pseudo_gather_base_offsets32_float -> gs-to-load-store: reverse-load __masked_load_float offsets=i64 pointer=last
 float backward(uniform float a[], uniform int n) {
     float r;
     unmasked { r = a[n - programIndex]; }

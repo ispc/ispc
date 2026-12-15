@@ -2286,9 +2286,19 @@ llvm::Value *FunctionEmitContext::applyVaryingGEP(llvm::Value *basePtr, llvm::Va
                                   llvm::Twine("mul_") + index->getName());
         }
         // An unsigned index is zero extended, as before: its loop counters
-        // then widen to 64 bits (i * r is below 2^31, but a sign extension
-        // of a counter incremented without nsw would stay in the loop).
+        // then widen to 64 bits (a sign extension of a counter incremented
+        // without nsw would stay in the loop). If h is 2 or more, the
+        // manual's rule that i * S fits in 32 bits (above) makes i * r less
+        // than 2^31, so the zext is nneg: this is what lets the lanes of
+        // i + programIndex that are on be read with one vector load, as
+        // they don't wrap from one to the next. With h = 1, i may be
+        // 2^32 - 1 in one lane and 0 in the next.
         gepIndex = lExtendIntTo64(this, part, indexType, llvm::Twine(part->getName()) + "_to_64");
+        if (isUnsigned && h >= 2) {
+            if (llvm::ZExtInst *zext = llvm::dyn_cast<llvm::ZExtInst>(gepIndex)) {
+                zext->setNonNeg(true);
+            }
+        }
         elementType = lBytesType(h);
     }
 
