@@ -266,13 +266,6 @@ bool lLower(llvm::Instruction *inst, const llvm::DataLayout &DL, MaybeDead &mayb
 } // namespace
 
 bool LowerVaryingGEPs(llvm::Module &M) {
-    // The integers are of the pointer width, which a module without a data
-    // layout doesn't give: the default layout has 64-bit pointers also for a
-    // 32-bit triple. ISPC always sets the layout; an input to ispc-opt may
-    // not, and is left as it is, as by the rewrite of pointer vector globals.
-    if (M.getDataLayoutStr().empty()) {
-        return false;
-    }
     const llvm::DataLayout &DL = M.getDataLayout();
     bool changed = false;
     for (llvm::Function &F : M) {
