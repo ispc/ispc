@@ -811,23 +811,23 @@ bool LLVMExtractVectorInts(llvm::Value *v, int64_t ret[], int *nElts) {
     return true;
 }
 
-/** How lVectorIsLinear() reads the lanes of a value narrower than 32 bits: zero
-    or sign extended, as the extension that it reached the value through does.
-    Values of 32 bits or more (None) are read as they are: their lanes that
-    are on are assumed not to wrap relative to each other, which the
-    no-overflow rules of addresses give for signed indices. An unsigned
-    32-bit index whose lanes that are on straddle 2^32 isn't caught (the
-    lanes that are off are handled by lLaneZeroIsExact() in
-    ImproveMemoryOps.cpp).
+/** How lVectorIsLinear() reads the lanes of a value: as they are (None), or
+    zero or sign extended, as the extension that it reached the value through
+    does. Read as they are, the lanes are linear modulo 2^width: the lanes
+    that are on are assumed not to wrap relative to each other, which holds
+    for offsets of the width of the address (the lanes that are off are
+    handled by lLaneZeroIsExact() in ImproveMemoryOps.cpp). Read extended, an add needs nuw or nsw to keep the
+    stride: zext(i + <0, 1, ...>) of an unsigned i near 2^32 wraps back to 0.
  */
 enum class LaneExt { None, Zero, Sign };
 
 /** The questions that the lane analyses below answer about a vector. */
 enum class LaneQuestion {
-    Uniform,        ///< lVectorValuesAllEqual(): the lanes are equal
-    Linear,         ///< lVectorIsLinear(): the lanes, read with ext, step by param
-    QuotientsEqual, ///< lAllDivBaseEqual(): the lanes divided by param are equal
-    ExactMultiple,  ///< lIsExactMultiple(): the lanes are multiples of param
+    Uniform,         ///< lVectorValuesAllEqual(): the lanes are equal
+    Linear,          ///< lVectorIsLinear(): the lanes, read with ext, step by param
+    QuotientsEqual,  ///< lAllDivBaseEqual(): the lanes divided by param are equal
+    ExactMultiple,   ///< lIsExactMultiple(): the lanes are multiples of param
+    LaneZeroAligned, ///< lLaneZeroIsAligned(): lane 0 is a multiple of 2^param
 };
 
 /** A phi that a lane analysis assumes answers a question while it checks the
@@ -1349,12 +1349,146 @@ static bool lVectorIsLinearConstantInts(llvm::ConstantDataVector *cv, int vector
     return true;
 }
 
+/** Returns true if the lanes of the operand of a zext nneg may be read as
+    they are: those that aren't poison are in [0, 2^(n - 1)), so lanes that
+    are equal modulo 2^n to lanes with the stride are those lanes, if they
+    differ by less than 2^(n - 1).
+ */
+static bool lNonNegLanesReadAsTheyAre(llvm::CastInst *zext, int vectorLength, int stride) {
+    unsigned bits = zext->getSrcTy()->getScalarSizeInBits();
+    uint64_t span = (uint64_t)(stride < 0 ? -(int64_t)stride : stride) * (uint64_t)(vectorLength - 1);
+    return bits >= 2 && bits <= 64 && (bits > 63 || span < (uint64_t(1) << (bits - 1)));
+}
+
+/** Returns the constant that v, a tree of binary operators without poison
+    generating flags over constants, evaluates to, or nullptr. Such unfolded
+    constants come from the constant offsets that the passes split off; with
+    flags, a lane may be poison.
+ */
+static llvm::Constant *lFoldConstant(llvm::Value *v) {
+    if (llvm::Constant *c = llvm::dyn_cast<llvm::Constant>(v)) {
+        return c;
+    }
+    llvm::BinaryOperator *bop = llvm::dyn_cast<llvm::BinaryOperator>(v);
+    if (bop == nullptr || bop->hasPoisonGeneratingFlags()) {
+        return nullptr;
+    }
+    llvm::Constant *c0 = lFoldConstant(bop->getOperand(0));
+    llvm::Constant *c1 = c0 != nullptr ? lFoldConstant(bop->getOperand(1)) : nullptr;
+    return c1 != nullptr ? llvm::ConstantFoldBinaryInstruction(bop->getOpcode(), c0, c1) : nullptr;
+}
+
+/** Returns true if lane 0 of v is a multiple of 2^bits, modulo the width of
+    v. For a vector that lVectorIsLinear() reads as it is, this is lane 0 of
+    the line that the lanes that aren't poison are on: the flags that make a
+    lane poison don't change its value modulo 2^bits.
+ */
+static bool lLaneZeroIsAligned(llvm::Value *v, unsigned bits, std::vector<PhiAssumption> &assumed) {
+    if (bits == 0) {
+        return true;
+    }
+    if (bits > v->getType()->getScalarSizeInBits()) {
+        return false;
+    }
+    if (llvm::Constant *c = llvm::dyn_cast<llvm::Constant>(v)) {
+        llvm::ConstantInt *lane0 = llvm::dyn_cast_or_null<llvm::ConstantInt>(c->getAggregateElement(0u));
+        return lane0 != nullptr && lane0->getValue().countr_zero() >= bits;
+    }
+    if (llvm::isa<llvm::InsertElementInst>(v) || llvm::isa<llvm::ShuffleVectorInst>(v)) {
+        // The lanes hold one value where they are defined, but a lane may be
+        // poison where the others aren't, like add nuw in lane 0 and add in
+        // the others. Known bits hold only where a value is defined, so every
+        // lane that isn't a poison constant is checked.
+        unsigned lanes = llvm::cast<llvm::FixedVectorType>(v->getType())->getNumElements();
+        llvm::Value *checked = nullptr;
+        for (unsigned i = 0; i < lanes; ++i) {
+            llvm::Value *lane = llvm::findScalarElement(v, i);
+            if (lane == nullptr) {
+                return false;
+            }
+            if (lane == checked || llvm::isa<llvm::UndefValue>(lane)) {
+                continue;
+            }
+            if (llvm::computeKnownBits(lane, *g->target->getDataLayout()).countMinTrailingZeros() < bits) {
+                return false;
+            }
+            checked = lane;
+        }
+        return checked != nullptr;
+    }
+    if (llvm::PHINode *phi = llvm::dyn_cast<llvm::PHINode>(v)) {
+        PhiAssumption assumption = {phi, LaneQuestion::LaneZeroAligned, bits, LaneExt::None};
+        if (lIsAssumed(assumed, assumption)) {
+            return true;
+        }
+        assumed.push_back(assumption);
+        bool aligned = llvm::all_of(phi->incoming_values(),
+                                    [&](llvm::Value *in) { return lLaneZeroIsAligned(in, bits, assumed); });
+        assumed.pop_back();
+        return aligned;
+    }
+    if (llvm::CastInst *cast = llvm::dyn_cast<llvm::CastInst>(v)) {
+        bool extendsOrTruncates =
+            llvm::isa<llvm::ZExtInst>(cast) || llvm::isa<llvm::SExtInst>(cast) || llvm::isa<llvm::TruncInst>(cast);
+        return extendsOrTruncates && lLaneZeroIsAligned(cast->getOperand(0), bits, assumed);
+    }
+    llvm::BinaryOperator *bop = llvm::dyn_cast<llvm::BinaryOperator>(v);
+    if (bop == nullptr) {
+        return false;
+    }
+    llvm::Value *op0 = bop->getOperand(0), *op1 = bop->getOperand(1);
+    switch (bop->getOpcode()) {
+    case llvm::Instruction::Add:
+    case llvm::Instruction::Sub:
+        return lLaneZeroIsAligned(op0, bits, assumed) && lLaneZeroIsAligned(op1, bits, assumed);
+    case llvm::Instruction::Or:
+        return IsOrEquivalentToAdd(bop) && lLaneZeroIsAligned(op0, bits, assumed) &&
+               lLaneZeroIsAligned(op1, bits, assumed);
+    case llvm::Instruction::Shl:
+    case llvm::Instruction::Mul: {
+        llvm::Constant *c = llvm::dyn_cast<llvm::Constant>(op1);
+        llvm::ConstantInt *splat =
+            c != nullptr ? llvm::dyn_cast_or_null<llvm::ConstantInt>(c->getSplatValue()) : nullptr;
+        if (splat == nullptr) {
+            return false;
+        }
+        uint64_t shift = bop->getOpcode() == llvm::Instruction::Shl ? splat->getZExtValue()
+                                                                    : (uint64_t)splat->getValue().countr_zero();
+        return shift >= bits || lLaneZeroIsAligned(op0, bits - (unsigned)shift, assumed);
+    }
+    default:
+        return false;
+    }
+}
+
+/** Returns true if the lanes of src, the operand of a zext or a sext, may be
+    read as they are because they can't wrap between lanes: they step by a
+    positive stride from a lane 0 that is a multiple of 2^k, and span less
+    than 2^k. The lanes then lie in one block of 2^k values, and a sext wraps
+    only at multiples of 2^(n - 1), a zext only at multiples of 2^n. This is
+    the case of a foreach index, which starts each full iteration at a
+    multiple of the gang size.
+ */
+static bool lAlignedLanesReadAsTheyAre(llvm::CastInst *ext, int vectorLength, int stride,
+                                       std::vector<PhiAssumption> &assumed) {
+    if (stride <= 0) {
+        return false;
+    }
+    llvm::Value *src = ext->getOperand(0);
+    unsigned srcBits = src->getType()->getScalarSizeInBits();
+    uint64_t span = (uint64_t)stride * (uint64_t)(vectorLength - 1);
+    unsigned bits = llvm::Log2_64_Ceil(span + 1);
+    unsigned limit = llvm::isa<llvm::SExtInst>(ext) ? srcBits - 1 : srcBits;
+    return bits <= limit && lLaneZeroIsAligned(src, bits, assumed) &&
+           lVectorIsLinear(src, vectorLength, stride, LaneExt::None, assumed);
+}
+
 /** Returns true if the lanes of bop, an add, sub, mul, shl or an or that is an
     add, read with ext are those of its operands read with ext and combined:
     zext(a + b) is zext(a) + zext(b) if the narrow add doesn't wrap, which nuw
     guarantees, and sext(a + b) is sext(a) + sext(b) with nsw. A disjoint or
     wraps neither way. The flags make the lanes that would wrap poison, which
-    lanes that are on aren't. Values of 32 bits or more need no flags.
+    lanes that are on aren't. Values read as they are (None) need no flags.
  */
 static bool lExtendsLaneByLane(llvm::BinaryOperator *bop, LaneExt ext) {
     if (ext == LaneExt::None) {
@@ -1489,12 +1623,12 @@ static bool lCheckAndForLinear(llvm::Value *op0, llvm::Value *op1, int vectorLen
 }
 
 /** Tests whether the lanes of v, read with ext, are linear with the given
-    stride. A value narrower than 32 bits is only reached through a zext or
-    sext: its lanes are read extended, and an operation on them must not wrap
-    in the narrow type, so that its extension is the operation on the
-    extended operands. For example, (uint8)(250 + programIndex) is 250..255,
-    0, 1, and its zext isn't linear. With nuw or nsw it is linear where it
-    isn't poison (lExtendsLaneByLane()).
+    stride. The lanes of a value reached through a zext or sext are read
+    extended, and an operation on them must not wrap in the narrow type, so
+    that its extension is the operation on the extended operands. For
+    example, (uint8)(250 + programIndex) is 250..255, 0, 1, and its zext
+    isn't linear. With nuw or nsw it is linear where it isn't poison
+    (lExtendsLaneByLane()).
  */
 static bool lVectorIsLinear(llvm::Value *v, int vectorLength, int stride, LaneExt ext,
                             std::vector<PhiAssumption> &assumed) {
@@ -1508,6 +1642,9 @@ static bool lVectorIsLinear(llvm::Value *v, int vectorLength, int stride, LaneEx
     llvm::BinaryOperator *bop = llvm::dyn_cast<llvm::BinaryOperator>(v);
     if (bop != nullptr) {
         llvm::Value *op0 = bop->getOperand(0), *op1 = bop->getOperand(1);
+        if (llvm::ConstantDataVector *folded = llvm::dyn_cast_or_null<llvm::ConstantDataVector>(lFoldConstant(bop))) {
+            return lVectorIsLinearConstantInts(folded, vectorLength, stride, ext);
+        }
         if ((bop->getOpcode() == llvm::Instruction::Add) || IsOrEquivalentToAdd(bop)) {
             if (!lExtendsLaneByLane(bop, ext)) {
                 return false;
@@ -1572,24 +1709,33 @@ static bool lVectorIsLinear(llvm::Value *v, int vectorLength, int stride, LaneEx
         llvm::Value *src = ci->getOperand(0);
         bool isZExt = ci->getOpcode() == llvm::Instruction::ZExt;
         bool isSExt = ci->getOpcode() == llvm::Instruction::SExt;
-        if ((isZExt || isSExt) && src->getType()->getScalarSizeInBits() < 32) {
-            // The lanes of src are read extended from here on. A sext of a
+        if (isZExt || isSExt) {
+            // The lanes of src are read extended from here on, whatever
+            // their width: a signed 32-bit value may come from a trunc or
+            // from unsigned arithmetic, so only nsw shows that it doesn't
+            // wrap (the frontend sets it as --no-wrap-signed-int allows).
+            // A sext of a
             // zext is the zext, as its top bit is 0, but a zext of a sext is
             // neither. The lanes of a zext nneg that aren't poison are
             // non-negative, so it is both a zext and a sext of them, and
-            // either reading gives the stride.
+            // either reading gives the stride; so does reading them as they
+            // are, if they differ by little.
             if (ext == LaneExt::Zero && isSExt) {
                 return false;
             }
             if (isZExt && ci->hasNonNeg()) {
+                if (lNonNegLanesReadAsTheyAre(ci, vectorLength, stride)) {
+                    return lVectorIsLinear(src, vectorLength, stride, LaneExt::None, assumed);
+                }
                 return lVectorIsLinear(src, vectorLength, stride, LaneExt::Sign, assumed) ||
                        lVectorIsLinear(src, vectorLength, stride, LaneExt::Zero, assumed);
             }
             LaneExt srcExt = isSExt ? LaneExt::Sign : LaneExt::Zero;
-            return lVectorIsLinear(src, vectorLength, stride, srcExt, assumed);
+            return lVectorIsLinear(src, vectorLength, stride, srcExt, assumed) ||
+                   lAlignedLanesReadAsTheyAre(ci, vectorLength, stride, assumed);
         }
-        // A trunc to a narrow value wraps. A wider value is assumed not to
-        // wrap across the lanes that are on (LaneExt).
+        // A trunc of a value read extended wraps. Otherwise the lanes are
+        // read as they are.
         if (ext != LaneExt::None) {
             return false;
         }

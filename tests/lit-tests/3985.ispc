@@ -2,7 +2,8 @@
 // With 32-bit addressing, the GEP of a varying index steps by the largest of
 // 8, 4, 2 and 1 bytes that divides the element size S, h, and its index is
 // the extension of the index times S / h, computed in 32 bits: a zero
-// extension for an unsigned index, a sign extension for a signed one. The
+// extension for an unsigned index (nneg if h is 2 or more, as the byte offset
+// fits in 32 bits), a sign extension for a signed one. The
 // multiply is nuw for an unsigned index (nsw would make products above
 // INT32_MAX poison) and nsw for a signed one. With --wrap-signed-int the byte
 // offset is computed in 32 bits without a flag and extended as its type says.
@@ -26,7 +27,7 @@
 // CHECK_A64: getelementptr [4 x i8], ptr %p_load, <8 x i64> %i_load
 
 // CHECK-LABEL: define void @gather_unsigned
-// CHECK: [[IDX:%.*]] = zext <8 x i32> %i_load to <8 x i64>
+// CHECK: [[IDX:%.*]] = zext nneg <8 x i32> %i_load to <8 x i64>
 // CHECK: getelementptr [4 x i8], ptr %p_load, <8 x i64> [[IDX]]
 // CHECK_WRAP-LABEL: define void @gather_unsigned
 // CHECK_WRAP: [[OFF:%.*]] = mul <8 x i32> %i_load, splat (i32 4)
@@ -39,7 +40,7 @@ void gather_unsigned(uniform float p[], uniform unsigned int32 idx[], uniform fl
 
 // A uniform index of a varying pointer: the index is a scalar of the GEP.
 // CHECK-LABEL: define void @varying_ptr_uniform_unsigned
-// CHECK: [[IDX:%.*]] = zext i32 %{{.*}}_trunc to i64
+// CHECK: [[IDX:%.*]] = zext nneg i32 %{{.*}}_trunc to i64
 // CHECK: getelementptr [4 x i8], <8 x ptr> %p_load, i64 [[IDX]]
 // CHECK_WRAP-LABEL: define void @varying_ptr_uniform_unsigned
 // CHECK_WRAP: [[OFF:%.*]] = mul i32 %{{.*}}, 4
@@ -70,7 +71,7 @@ void ptr_minus_unsigned(uniform float p[], uniform unsigned int32 idx[], uniform
 // A 64-bit unsigned index is truncated with 32-bit addressing.
 // CHECK-LABEL: define void @gather_unsigned64
 // CHECK: [[TRUNC:%.*]] = trunc <8 x i64> %i_load to <8 x i32>
-// CHECK: [[IDX:%.*]] = zext <8 x i32> [[TRUNC]] to <8 x i64>
+// CHECK: [[IDX:%.*]] = zext nneg <8 x i32> [[TRUNC]] to <8 x i64>
 // CHECK: getelementptr [4 x i8], ptr %p_load, <8 x i64> [[IDX]]
 void gather_unsigned64(uniform float p[], uniform unsigned int64 idx[], uniform float r[]) {
     unsigned int64 i = idx[programIndex];
@@ -87,7 +88,7 @@ struct Byte {
 // CHECK-LABEL: @"soa_unsigned
 // CHECK: [[MAJOR:%.*]] = lshr <8 x i32> {{%.*}}, splat (i32 4)
 // CHECK: [[OFF:%.*]] = mul nuw <8 x i32> [[MAJOR]], splat (i32 2)
-// CHECK: [[IDX:%.*]] = zext <8 x i32> [[OFF]] to <8 x i64>
+// CHECK: [[IDX:%.*]] = zext nneg <8 x i32> [[OFF]] to <8 x i64>
 // CHECK: getelementptr [8 x i8], ptr {{%.*}}, <8 x i64> [[IDX]]
 uint8 soa_unsigned(soa<16> Byte *uniform p, unsigned int32 u) { return p[u].x; }
 
@@ -103,6 +104,6 @@ soa<16> Byte g_bytes[64];
 // CHECK-LABEL: @soa_array_unsigned
 // CHECK: [[MAJOR:%.*]] = lshr <8 x i32> {{%.*}}, splat (i32 4)
 // CHECK: [[OFF:%.*]] = mul nuw <8 x i32> [[MAJOR]], splat (i32 2)
-// CHECK: [[IDX:%.*]] = zext <8 x i32> [[OFF]] to <8 x i64>
+// CHECK: [[IDX:%.*]] = zext nneg <8 x i32> [[OFF]] to <8 x i64>
 // CHECK: getelementptr [8 x i8], ptr {{%.*}}, <8 x i64> [[IDX]]
 uint8 soa_array_unsigned(unsigned int32 u) { return g_bytes[u].x; }
