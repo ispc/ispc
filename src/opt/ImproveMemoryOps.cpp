@@ -2111,9 +2111,11 @@ static llvm::Value *lComputeCommonPointerFromFirstOnLane(llvm::Value *base, llvm
     Assert(vt != nullptr);
     int nElts = vt->getNumElements();
 
+    // A lane is on if its sign bit is set, as the hardware gathers and the
+    // checks of the mask that ISPC emits test it.
     llvm::Value *on = mask;
     if (!mask->getType()->getScalarType()->isIntegerTy(1)) {
-        on = new llvm::ICmpInst(ISPC_INSERTION_POINT_INSTRUCTION(insertBefore), llvm::CmpInst::ICMP_NE, mask,
+        on = new llvm::ICmpInst(ISPC_INSERTION_POINT_INSTRUCTION(insertBefore), llvm::CmpInst::ICMP_SLT, mask,
                                 llvm::Constant::getNullValue(mask->getType()), "on");
     }
     llvm::IntegerType *bitsType = llvm::IntegerType::get(*g->ctx, nElts);
@@ -2122,9 +2124,17 @@ static llvm::Value *lComputeCommonPointerFromFirstOnLane(llvm::Value *base, llvm
         llvm::Intrinsic::getOrInsertDeclaration(insertBefore->getModule(), llvm::Intrinsic::cttz, {bitsType});
     llvm::Value *lane =
         llvm::CallInst::Create(cttz, {bits, LLVMFalse}, "first_on", ISPC_INSERTION_POINT_INSTRUCTION(insertBefore));
-    // cttz gives nElts if no lane is on.
-    lane = llvm::BinaryOperator::Create(llvm::Instruction::And, lane, llvm::ConstantInt::get(bitsType, nElts - 1),
-                                        "first_on_lane", ISPC_INSERTION_POINT_INSTRUCTION(insertBefore));
+    // cttz gives nElts if no lane is on, which is taken to lane 0: by masking
+    // it with nElts - 1 for a power of two, and with a select otherwise.
+    if (llvm::isPowerOf2_32(nElts)) {
+        lane = llvm::BinaryOperator::Create(llvm::Instruction::And, lane, llvm::ConstantInt::get(bitsType, nElts - 1),
+                                            "first_on_lane", ISPC_INSERTION_POINT_INSTRUCTION(insertBefore));
+    } else {
+        llvm::Value *noneOn = new llvm::ICmpInst(ISPC_INSERTION_POINT_INSTRUCTION(insertBefore), llvm::CmpInst::ICMP_EQ,
+                                                 lane, llvm::ConstantInt::get(bitsType, nElts), "none_on");
+        lane = llvm::SelectInst::Create(noneOn, llvm::ConstantInt::get(bitsType, 0), lane, "first_on_lane",
+                                        ISPC_INSERTION_POINT_INSTRUCTION(insertBefore));
+    }
     llvm::Type *offsetType = vt->getElementType();
     lane = llvm::CastInst::CreateIntegerCast(lane, offsetType, false, "first_on_lane_cast",
                                              ISPC_INSERTION_POINT_INSTRUCTION(insertBefore));

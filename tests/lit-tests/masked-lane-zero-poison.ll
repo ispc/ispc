@@ -224,7 +224,9 @@ define <8 x i32> @lane0_on(ptr %b, i32 %s) {
 ; CHECK-LABEL: define <8 x i32> @nsw_lane0_overflow(
 ; CHECK: %offsets_wide = sext <8 x i32> %x to <8 x i64>
 ; CHECK: %scaled_wide = mul <8 x i64> %offsets_wide, splat (i64 4)
-; CHECK: @llvm.cttz
+; CHECK: %on = icmp slt <8 x i32> %mask, zeroinitializer
+; CHECK: %first_on = call i8 @llvm.cttz.i8(i8 %on_bits, i1 false)
+; CHECK: %first_on_lane = and i8 %first_on, 7
 ; CHECK: %lane_offset = extractelement <8 x i64> %scaled_wide, i64 %first_on_lane_cast
 ; CHECK: %lane_delta = mul i64 %first_on_lane_cast, 4
 ; CHECK: %first_offset = sub i64 %lane_offset, %lane_delta
