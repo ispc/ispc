@@ -811,10 +811,13 @@ static std::optional<MemoryPlan> lBuildDecodedBasedForm(const MemoryAccess &acce
             lane -= first;
         }
     }
-    // The based forms take an i8 pointer of the default address space. Where
-    // SPIR-V can't cast to it, the base keeps its integer.
+    // The based forms take an i8 pointer of the default address space. On Xe
+    // the base keeps its integer, as the pointers of a gather or scatter do
+    // (FunctionEmitContext::CastToPseudoAddresses()): SPIR-V can't cast a
+    // global or local pointer to the private space, and a cast of a generic
+    // one would say that it points to private memory.
     if (const unsigned space = base->getType()->getPointerAddressSpace(); space != 0) {
-        if (LLVMCanAddrSpaceCast(space, 0)) {
+        if (!g->target->isXeTarget()) {
             base = builder.CreateAddrSpaceCast(base, LLVMTypes::VoidPointerType);
         } else {
             base = builder.CreateIntToPtr(

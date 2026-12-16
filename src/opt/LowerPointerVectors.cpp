@@ -179,7 +179,8 @@ bool lLowerSelect(llvm::IRBuilder<> &builder, llvm::SelectInst *select, const ll
     address space cast, a load, store, select, phi, insertelement,
     extractelement or shufflevector of vectors of pointers, a comparison of
     two, or the ptrtoint of one lowered here, and the scalar condition of a
-    select of pointer-sized integers (lLowerSelect()). Returns true if it did. */
+    select of pointer-sized integers (lLowerSelect()). A vector of pointers
+    that nothing uses is erased instead. Returns true if it did. */
 bool lLower(llvm::Instruction *inst, const llvm::DataLayout &DL, MaybeDead &maybeDead) {
     llvm::IRBuilder<> builder(inst);
     builder.SetCurrentDebugLocation(inst->getDebugLoc());
@@ -240,6 +241,15 @@ bool lLower(llvm::Instruction *inst, const llvm::DataLayout &DL, MaybeDead &mayb
     llvm::FixedVectorType *intVectorType = lIntVectorType(inst->getType(), DL);
     if (!intVectorType) {
         return false;
+    }
+
+    // An inttoptr isn't lowered, as it is the form the lowering gives, so one
+    // that is dead from the start, like the address of a gather that
+    // ImproveMemoryOps replaced at -O0, would reach SPIR-V, which can't
+    // convert integers to a vector of pointers.
+    if (llvm::isInstructionTriviallyDead(inst)) {
+        maybeDead.push_back(inst);
+        return true;
     }
 
     if (llvm::GetElementPtrInst *gep = llvm::dyn_cast<llvm::GetElementPtrInst>(inst)) {

@@ -135,3 +135,16 @@ define void @constant(ptr %a) {
   store <4 x ptr> getelementptr (float, ptr @g, <4 x i64> <i64 0, i64 1, i64 2, i64 3>), ptr %a, align 32
   ret void
 }
+
+; An inttoptr to a vector of pointers that nothing uses, as an earlier pass
+; leaves the address of a gather it replaced at -O0, is erased with the
+; integers it converts.
+; CHECK-LABEL: define void @dead(
+; CHECK-NEXT: ret void
+define void @dead(i64 %p) {
+  %s = insertelement <4 x i64> poison, i64 %p, i64 0
+  %b = shufflevector <4 x i64> %s, <4 x i64> poison, <4 x i32> zeroinitializer
+  %o = add <4 x i64> %b, <i64 0, i64 4, i64 8, i64 12>
+  %q = inttoptr <4 x i64> %o to <4 x ptr>
+  ret void
+}
