@@ -1,6 +1,6 @@
-// RUN: %{ispc} %s --arch=riscv64 --target=rvv-x4 --nostdlib --nowrap --emit-llvm-text -o - | FileCheck %s --check-prefixes=DEFAULT,CHECK
-// RUN: %{ispc} %s --arch=riscv64 --target=rvv-x4 --nostdlib --nowrap --opt=force-aligned-memory --emit-llvm-text -o - | FileCheck %s --check-prefixes=ALIGNED,CHECK
-// REQUIRES: RISCV_ENABLED
+// RUN: %{ispc} %s --arch=riscv64 --target-os=linux --target=rvv-x4 --nostdlib --nowrap --emit-llvm-text -o - | FileCheck %s --check-prefixes=DEFAULT,CHECK
+// RUN: %{ispc} %s --arch=riscv64 --target-os=linux --target=rvv-x4 --nostdlib --nowrap --opt=force-aligned-memory --emit-llvm-text -o - | FileCheck %s --check-prefixes=ALIGNED,CHECK
+// REQUIRES: RISCV_ENABLED && LINUX_ENABLED
 
 // DEFAULT: load <4 x i8>, ptr %p, align 1{{(,|$)}}
 // ALIGNED: load <4 x i8>, ptr %p, align 4
