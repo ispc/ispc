@@ -1,0 +1,14 @@
+// Varying elements behind a uniform pointer need only element alignment.
+// RUN: %{ispc} %s --target=avx2-i32x8 --nostdlib --nowrap --emit-llvm-text -o - | FileCheck %s
+// RUN: %{ispc} %s --target=avx2-i32x8 --nostdlib --nowrap --opt=force-aligned-memory --emit-llvm-text -o - | FileCheck %s --check-prefix=ALIGNED
+// REQUIRES: X86_ENABLED
+
+enum E { A, B };
+
+// CHECK: load <8 x i32>, ptr %p, align 4
+// ALIGNED: load <8 x i32>, ptr %p, align 32
+varying E load_enum(varying E *uniform p) { return *p; }
+
+// CHECK: load <8 x {{i64|ptr}}>, ptr %p, align 8
+// ALIGNED: load <8 x {{i64|ptr}}>, ptr %p, align 32
+varying float *varying load_ptr(varying float *varying *uniform p) { return *p; }

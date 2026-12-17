@@ -24,6 +24,7 @@
 #include <llvm/BinaryFormat/Dwarf.h>
 #include <llvm/IR/DerivedTypes.h>
 #include <llvm/IR/Instructions.h>
+#include <llvm/IR/Intrinsics.h>
 #include <llvm/IR/Metadata.h>
 #include <llvm/IR/Module.h>
 
@@ -2874,28 +2875,16 @@ llvm::Value *FunctionEmitContext::LoadInst(llvm::Value *ptr, llvm::Value *mask, 
             return loadUniformFromSOA(ptr, mask, ptrType,
                                       name.isTriviallyEmpty() ? (llvm::Twine(ptr->getName()) + "_load") : name);
         } else {
-            // FIXME: same issue as above load inst regarding alignment...
-            //
-            // If the ptr is a straight up regular pointer, then just issue
-            // a regular load.  First figure out the alignment; in general we
-            // can just assume the natural alignment (0 here), but for varying
-            // atomic types, we need to make sure that the compiler emits
-            // unaligned vector loads, so we specify a reduced alignment here.
-            const AtomicType *atomicType = CastType<AtomicType>(ptrType->GetBaseType());
-
             llvm::Type *llvmPtrType = AddressInfo::GetPointeeLLVMType(ptrType);
             llvm::LoadInst *inst = new llvm::LoadInst(
                 llvmPtrType, ptr, name.isTriviallyEmpty() ? (llvm::Twine(ptr->getName()) + "_load") : name,
                 false /* not volatile */, bblock);
 
-            if (atomicType != nullptr && atomicType->IsVaryingType()) {
-                // We actually just want to align to the vector element
-                // alignment, but can't easily get that here, so just tell LLVM
-                // it's totally unaligned.  (This shouldn't make any difference
-                // vs the proper alignment in practice.)
-                int align = 1;
-
-                inst->setAlignment(llvm::MaybeAlign(align).valueOrOne());
+            // Varying values can start at any element, unlike uniform short vectors.
+            if (elType->IsVaryingType() && llvmPtrType->isVectorTy()) {
+                inst->setAlignment(g->opt.forceAlignedMemory
+                                       ? llvm::Align(g->target->getNativeVectorAlignment())
+                                       : g->target->getDataLayout()->getABITypeAlign(llvmPtrType->getScalarType()));
             }
 
             AddDebugPos(inst);
@@ -3918,6 +3907,20 @@ llvm::Value *FunctionEmitContext::CallInst(llvm::Value *func, const FunctionType
             func_type = funcType->LLVMFunctionType(g->ctx, disableMask);
         }
         llvm::CallInst *callinst = llvm::CallInst::Create(func_type, func, argVals, name, bblock);
+
+        // Generic masked builtins access element-aligned arrays. Leave user intrinsics alone.
+        if (g->genStdlib && (callinst->getIntrinsicID() == llvm::Intrinsic::masked_load ||
+                             callinst->getIntrinsicID() == llvm::Intrinsic::masked_store)) {
+            bool isLoad = callinst->getIntrinsicID() == llvm::Intrinsic::masked_load;
+            unsigned ptrArg = isLoad ? 0 : 1;
+            llvm::Type *vecType = isLoad ? callinst->getType() : callinst->getArgOperand(0)->getType();
+            llvm::Align align = g->target->getDataLayout()->getABITypeAlign(vecType->getScalarType());
+#if ISPC_LLVM_VERSION >= ISPC_LLVM_22_0
+            callinst->addParamAttr(ptrArg, llvm::Attribute::getWithAlignment(*g->ctx, align));
+#else
+            callinst->setArgOperand(ptrArg + 1, LLVMInt32(align.value()));
+#endif
+        }
 
         // We could be dealing with a function pointer in which case this will not be a 'llvm::Function'.
         // If 'llvm::Function', use same calling convention as the actual function definition. It's
