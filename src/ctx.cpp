@@ -24,7 +24,6 @@
 #include <llvm/BinaryFormat/Dwarf.h>
 #include <llvm/IR/DerivedTypes.h>
 #include <llvm/IR/Instructions.h>
-#include <llvm/IR/Intrinsics.h>
 #include <llvm/IR/Metadata.h>
 #include <llvm/IR/Module.h>
 
@@ -3907,20 +3906,6 @@ llvm::Value *FunctionEmitContext::CallInst(llvm::Value *func, const FunctionType
             func_type = funcType->LLVMFunctionType(g->ctx, disableMask);
         }
         llvm::CallInst *callinst = llvm::CallInst::Create(func_type, func, argVals, name, bblock);
-
-        // Generic masked builtins access element-aligned arrays. Leave user intrinsics alone.
-        if (g->genStdlib && (callinst->getIntrinsicID() == llvm::Intrinsic::masked_load ||
-                             callinst->getIntrinsicID() == llvm::Intrinsic::masked_store)) {
-            bool isLoad = callinst->getIntrinsicID() == llvm::Intrinsic::masked_load;
-            unsigned ptrArg = isLoad ? 0 : 1;
-            llvm::Type *vecType = isLoad ? callinst->getType() : callinst->getArgOperand(0)->getType();
-            llvm::Align align = g->target->getDataLayout()->getABITypeAlign(vecType->getScalarType());
-#if ISPC_LLVM_VERSION >= ISPC_LLVM_22_0
-            callinst->addParamAttr(ptrArg, llvm::Attribute::getWithAlignment(*g->ctx, align));
-#else
-            callinst->setArgOperand(ptrArg + 1, LLVMInt32(align.value()));
-#endif
-        }
 
         // We could be dealing with a function pointer in which case this will not be a 'llvm::Function'.
         // If 'llvm::Function', use same calling convention as the actual function definition. It's

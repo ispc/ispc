@@ -83,6 +83,11 @@ uniform int64 packmask_float(float v) { return @llvm.ispc.packmask(v); }
 uniform int64 packmask_65(uniform bool<65> m) { return @llvm.ispc.packmask(m); }
 // CHECK: llvm-intrinsics-errors.ispc:[[@LINE+1]]:61: Error: Argument 3 of ISPC intrinsic "llvm.ispc.blend_store" must be a bool value or a vector of bool values, "varying float" provided.
 void blend_float(int v, uniform int8 *uniform p, float m) { @llvm.ispc.blend_store(v, p, m); }
+// A masked load or store takes a vector and a mask with as many elements.
+// CHECK: llvm-intrinsics-errors.ispc:[[@LINE+1]]:86: Error: Argument 2 of ISPC intrinsic "llvm.ispc.masked_load" must be a varying bool value or a vector of bool values, "uniform bool" provided.
+int masked_load_scalar_mask(uniform int8 *uniform p, int v, uniform bool m) { return @llvm.ispc.masked_load(p, m, v); }
+// CHECK: llvm-intrinsics-errors.ispc:[[@LINE+1]]:70: Error: Arguments 3 and 1 of ISPC intrinsic "llvm.ispc.masked_store" must have the same number of elements, "const varying unsigned int32" and "uniform int32<4>" provided.
+void masked_store_width(uniform int8 *uniform p, uniform int<4> v) { @llvm.ispc.masked_store(v, p, __mask); }
 // CHECK: llvm-intrinsics-errors.ispc:[[@LINE+1]]:59: Error: Argument 2 of ISPC intrinsic "llvm.ispc.atomicrmw.add.seq_cst" must be a uniform integer value{{.*}}, "const uniform float" provided.
 uniform float add_float(uniform int8 *uniform p) { return @llvm.ispc.atomicrmw.add.seq_cst(p, 1.0f); }
 // CHECK: llvm-intrinsics-errors.ispc:[[@LINE+1]]:56: Error: Argument 2 of ISPC intrinsic "llvm.ispc.atomicrmw.fadd.seq_cst" must be a uniform floating-point value or a uniform short vector of floating-point values, "const uniform int32" provided.

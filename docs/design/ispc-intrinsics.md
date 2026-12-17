@@ -98,6 +98,28 @@ Packs a vector mask into a scalar integer value.
 
 ## Memory Operations
 
+### @llvm.ispc.masked_load
+Loads the elements of a vector that a mask selects.
+```
+@llvm.ispc.masked_load(ptr, mask, passthru)
+```
+- Lowered to: `llvm.masked.load` with the alignment of one element
+- Parameters:
+  - ptr: Source memory address, aligned as an element of the vector
+  - mask: Vector of boolean values
+  - passthru: Values of the result where mask is false
+
+### @llvm.ispc.masked_store
+Stores the elements of a vector that a mask selects.
+```
+@llvm.ispc.masked_store(value, ptr, mask)
+```
+- Lowered to: `llvm.masked.store` with the alignment of one element
+- Parameters:
+  - value: Vector to store
+  - ptr: Destination memory address, aligned as an element of the vector
+  - mask: Vector of boolean values
+
 ### @llvm.ispc.stream_load
 Performs non-temporal (streaming) load from memory.
 ```

@@ -38,6 +38,8 @@ enum class ISPCIntrinsics : unsigned {
     extract,
     fence,
     insert,
+    masked_load,
+    masked_store,
     packmask,
     select,
     stream_load,
@@ -67,6 +69,10 @@ static ISPCIntrinsics lLookupISPCInstrinsic(const std::string &name) {
         return ISPCIntrinsics::extract;
     } else if (name == "llvm.ispc.insert") {
         return ISPCIntrinsics::insert;
+    } else if (name == "llvm.ispc.masked_load") {
+        return ISPCIntrinsics::masked_load;
+    } else if (name == "llvm.ispc.masked_store") {
+        return ISPCIntrinsics::masked_store;
     } else if (name == "llvm.ispc.packmask") {
         return ISPCIntrinsics::packmask;
     } else if (name == "llvm.ispc.select") {
@@ -533,6 +539,7 @@ static llvm::Function *lGetISPCIntrinsicsFuncDecl(llvm::Module *M, const std::st
     const char *vector = "a varying or short vector value";
     const char *integer = "a uniform integer value";
     const char *mask = "a bool value or a vector of bool values";
+    const char *vectorMask = "a varying bool value or a vector of bool values";
 
     bool hasUnnamedType = false;
     switch (ID) {
@@ -656,6 +663,24 @@ static llvm::Function *lGetISPCIntrinsicsFuncDecl(llvm::Module *M, const std::st
             return nullptr;
         }
         retType = TYs[0];
+        name += "." + lGetMangledTypeStr(TYs[0], hasUnnamedType);
+        break;
+    }
+    case ISPCIntrinsics::masked_load: {
+        if (!lCheckISPCIntrinsicArgCount(name, argTypes, 3, pos) || !checkArg(0, isPointer(0), pointer) ||
+            !checkArg(1, isVectorMask(1), vectorMask) || !checkArg(2, isVector(2), vector) || !checkMaskWidth(1, 2)) {
+            return nullptr;
+        }
+        retType = TYs[2];
+        name += "." + lGetMangledTypeStr(TYs[2], hasUnnamedType);
+        break;
+    }
+    case ISPCIntrinsics::masked_store: {
+        if (!lCheckISPCIntrinsicArgCount(name, argTypes, 3, pos) || !checkArg(0, isVector(0), vector) ||
+            !checkArg(1, isPointer(1), pointer) || !checkArg(2, isVectorMask(2), vectorMask) || !checkMaskWidth(2, 0)) {
+            return nullptr;
+        }
+        retType = llvm::Type::getVoidTy(*g->ctx);
         name += "." + lGetMangledTypeStr(TYs[0], hasUnnamedType);
         break;
     }
