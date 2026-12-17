@@ -1,19 +1,19 @@
 // Test generic targets for ppc64le architecture
 // Verifies that generic targets produce correct LLVM IR vector types for ppc64le.
 
-// RUN: %{ispc} --target=generic-i1x4 --arch=ppc64le --nostdlib --nowrap %s --emit-llvm-text -o - 2>&1 | FileCheck %s --check-prefix=CHECK-I1X4
-// RUN: %{ispc} --target=generic-i1x8 --arch=ppc64le --nostdlib --nowrap %s --emit-llvm-text -o - 2>&1 | FileCheck %s --check-prefix=CHECK-I1X8
-// RUN: %{ispc} --target=generic-i1x16 --arch=ppc64le --nostdlib --nowrap %s --emit-llvm-text -o - 2>&1 | FileCheck %s --check-prefix=CHECK-I1X16
-// RUN: %{ispc} --target=generic-i1x32 --arch=ppc64le --nostdlib --nowrap %s --emit-llvm-text -o - 2>&1 | FileCheck %s --check-prefix=CHECK-I1X32
-// RUN: %{ispc} --target=generic-i1x64 --arch=ppc64le --nostdlib --nowrap %s --emit-llvm-text -o - 2>&1 | FileCheck %s --check-prefix=CHECK-I1X64
-// RUN: %{ispc} --target=generic-i8x16 --arch=ppc64le --nostdlib --nowrap %s --emit-llvm-text -o - 2>&1 | FileCheck %s --check-prefix=CHECK-I8X16
-// RUN: %{ispc} --target=generic-i8x32 --arch=ppc64le --nostdlib --nowrap %s --emit-llvm-text -o - 2>&1 | FileCheck %s --check-prefix=CHECK-I8X32
-// RUN: %{ispc} --target=generic-i16x8 --arch=ppc64le --nostdlib --nowrap %s --emit-llvm-text -o - 2>&1 | FileCheck %s --check-prefix=CHECK-I16X8
-// RUN: %{ispc} --target=generic-i16x16 --arch=ppc64le --nostdlib --nowrap %s --emit-llvm-text -o - 2>&1 | FileCheck %s --check-prefix=CHECK-I16X16
-// RUN: %{ispc} --target=generic-i32x4 --arch=ppc64le --nostdlib --nowrap %s --emit-llvm-text -o - 2>&1 | FileCheck %s --check-prefix=CHECK-I32X4
-// RUN: %{ispc} --target=generic-i32x8 --arch=ppc64le --nostdlib --nowrap %s --emit-llvm-text -o - 2>&1 | FileCheck %s --check-prefix=CHECK-I32X8
-// RUN: %{ispc} --target=generic-i32x16 --arch=ppc64le --nostdlib --nowrap %s --emit-llvm-text -o - 2>&1 | FileCheck %s --check-prefix=CHECK-I32X16
-// RUN: %{ispc} --target=generic-i64x4 --arch=ppc64le --nostdlib --nowrap %s --emit-llvm-text -o - 2>&1 | FileCheck %s --check-prefix=CHECK-I64X4
+// RUN: %{ispc} --target=generic-i1x4 --arch=ppc64le --target-os=linux --nostdlib --nowrap %s --emit-llvm-text -o - 2>&1 | FileCheck %s --check-prefix=CHECK-I1X4
+// RUN: %{ispc} --target=generic-i1x8 --arch=ppc64le --target-os=linux --nostdlib --nowrap %s --emit-llvm-text -o - 2>&1 | FileCheck %s --check-prefix=CHECK-I1X8
+// RUN: %{ispc} --target=generic-i1x16 --arch=ppc64le --target-os=linux --nostdlib --nowrap %s --emit-llvm-text -o - 2>&1 | FileCheck %s --check-prefix=CHECK-I1X16
+// RUN: %{ispc} --target=generic-i1x32 --arch=ppc64le --target-os=linux --nostdlib --nowrap %s --emit-llvm-text -o - 2>&1 | FileCheck %s --check-prefix=CHECK-I1X32
+// RUN: %{ispc} --target=generic-i1x64 --arch=ppc64le --target-os=linux --nostdlib --nowrap %s --emit-llvm-text -o - 2>&1 | FileCheck %s --check-prefix=CHECK-I1X64
+// RUN: %{ispc} --target=generic-i8x16 --arch=ppc64le --target-os=linux --nostdlib --nowrap %s --emit-llvm-text -o - 2>&1 | FileCheck %s --check-prefix=CHECK-I8X16
+// RUN: %{ispc} --target=generic-i8x32 --arch=ppc64le --target-os=linux --nostdlib --nowrap %s --emit-llvm-text -o - 2>&1 | FileCheck %s --check-prefix=CHECK-I8X32
+// RUN: %{ispc} --target=generic-i16x8 --arch=ppc64le --target-os=linux --nostdlib --nowrap %s --emit-llvm-text -o - 2>&1 | FileCheck %s --check-prefix=CHECK-I16X8
+// RUN: %{ispc} --target=generic-i16x16 --arch=ppc64le --target-os=linux --nostdlib --nowrap %s --emit-llvm-text -o - 2>&1 | FileCheck %s --check-prefix=CHECK-I16X16
+// RUN: %{ispc} --target=generic-i32x4 --arch=ppc64le --target-os=linux --nostdlib --nowrap %s --emit-llvm-text -o - 2>&1 | FileCheck %s --check-prefix=CHECK-I32X4
+// RUN: %{ispc} --target=generic-i32x8 --arch=ppc64le --target-os=linux --nostdlib --nowrap %s --emit-llvm-text -o - 2>&1 | FileCheck %s --check-prefix=CHECK-I32X8
+// RUN: %{ispc} --target=generic-i32x16 --arch=ppc64le --target-os=linux --nostdlib --nowrap %s --emit-llvm-text -o - 2>&1 | FileCheck %s --check-prefix=CHECK-I32X16
+// RUN: %{ispc} --target=generic-i64x4 --arch=ppc64le --target-os=linux --nostdlib --nowrap %s --emit-llvm-text -o - 2>&1 | FileCheck %s --check-prefix=CHECK-I64X4
 
 // REQUIRES: PPC64_ENABLED && LINUX_ENABLED
 

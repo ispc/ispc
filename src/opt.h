@@ -48,7 +48,7 @@ class DebugModulePassManager {
     enum Passes { Module, Function, Loop };
     template <typename T> void addModulePass(T &&P, int stage = -1);
     template <typename T> void addPostOrderCGSCCPass(T &&P, int stage = -1);
-    template <typename T> void addFunctionPass(T &&P, int stage = -1);
+    template <typename T> void addFunctionPass(T &&P, int stage = -1, bool required = false);
     template <typename T> void addLoopPass(T &&P, int stage = -1);
     // Start a new group of function passes
     void initFunctionPassManager();
@@ -121,11 +121,11 @@ template <typename T, typename = void> struct HasMemoryPlanStage : std::false_ty
 template <typename T>
 struct HasMemoryPlanStage<T, std::void_t<decltype(std::declval<T &>().memoryPlanStage)>> : std::true_type {};
 
-template <typename T> void DebugModulePassManager::addFunctionPass(T &&P, int stage) {
+template <typename T> void DebugModulePassManager::addFunctionPass(T &&P, int stage, bool required) {
     Assert(m_isFPMOpen && "FunctionPassManager must be initialized before adding function passes");
     // taking number of optimization
     m_passNumber = (stage == -1) ? (m_passNumber + 1) : stage;
-    if (g->off_stages.find(m_passNumber) == g->off_stages.end()) {
+    if (required || g->off_stages.find(m_passNumber) == g->off_stages.end()) {
         if constexpr (HasMemoryPlanStage<std::decay_t<T>>::value) {
             P.memoryPlanStage = m_passNumber;
         }

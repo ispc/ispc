@@ -322,7 +322,7 @@ function(generate_generic ispc_name target arch bit os component)
         COMMAND ${ispc_name} -I ${include} --nostdlib --gen-stdlib
                 --target=${target} --arch=${arch} --target-os=${fixed_os} --emit-llvm
                 -o ${bc} ${input_ispc} -DBUILD_OS=${OS_UP} -DRUNTIME=${bit}
-        DEPENDS ${ispc_name} ${input_ispc}
+        DEPENDS ${ispc_name} ${input_ispc} ${STDLIB_ISPC_FILES}
         WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
     )
 
