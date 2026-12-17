@@ -7,8 +7,8 @@ typedef float<TARGET_WIDTH> AlignedFloat;
 //; CHECK-ASM: vmovaps
 void Aligned_Load(uniform float Result[], const uniform float Source1[], const uniform float Source2[], const uniform unsigned int Iterations)
 {
-    // Loading a uniform pointer to a non atomic type results in aligned load.
-    // This is accomplished by not setting alignment explicitly = 1 in IR for LoadInst.
+    // Loading a uniform pointer to a uniform short vector results in aligned load.
+    // The load keeps the alignment of the vector type in IR for LoadInst.
     const uniform AlignedFloat S1 = *((uniform AlignedFloat *uniform)&Source1[3]);
     const uniform AlignedFloat S2 = *((uniform AlignedFloat *uniform)&Source2[3]);
 

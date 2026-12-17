@@ -17,3 +17,13 @@ varying float *varying load_ptr(varying float *varying *uniform p) { return *p; 
 // CHECK: load <8 x i16>, ptr %p, align 2
 // ALIGNED: load <8 x i16>, ptr %p, align 16
 varying int16 load_short(varying int16 *uniform p) { return *p; }
+
+// A struct of varying values is aligned as the largest element of its members.
+struct S {
+    int8 a;
+    float<3> b;
+};
+
+// CHECK: load %v8_varying_S, ptr %p, align 4
+// ALIGNED: load %v8_varying_S, ptr %p, align 32
+varying S load_struct(varying S *uniform p) { return *p; }

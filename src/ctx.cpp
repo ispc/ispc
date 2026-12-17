@@ -2839,6 +2839,36 @@ llvm::Value *FunctionEmitContext::loadUniformFromSOA(llvm::Value *ptr, llvm::Val
     }
 }
 
+/** Returns the alignment of a value of the given type behind a uniform
+    pointer. The elements of a varying value are only aligned as single
+    elements, as in a C array, wherever they are in a struct or an array.
+    Other values, including uniform short vectors, have the alignment of
+    their LLVM type. With --opt=force-aligned-memory a varying value is
+    aligned as a vector, up to the native vector alignment.
+ */
+static llvm::Align lGetPointeeAlignment(const Type *type) {
+    const SequentialType *seqType = CastType<SequentialType>(type);
+    if (seqType != nullptr && !(CastType<VectorType>(type) != nullptr && type->IsUniformType())) {
+        return lGetPointeeAlignment(seqType->GetElementType());
+    }
+    if (const StructType *structType = CastType<StructType>(type)) {
+        llvm::Align align;
+        for (int i = 0; i < structType->GetElementCount(); ++i) {
+            align = std::max(align, lGetPointeeAlignment(structType->GetElementType(i)));
+        }
+        return align;
+    }
+
+    llvm::Type *llvmType = type->LLVMStorageType(g->ctx);
+    const llvm::DataLayout *dataLayout = g->target->getDataLayout();
+    llvm::Align align = dataLayout->getABITypeAlign(llvmType);
+    if (!type->IsVaryingType() || !llvmType->isVectorTy()) {
+        return align;
+    }
+    return g->opt.forceAlignedMemory ? std::min(align, llvm::Align(g->target->getNativeVectorAlignment()))
+                                     : dataLayout->getABITypeAlign(llvmType->getScalarType());
+}
+
 llvm::Value *FunctionEmitContext::LoadInst(llvm::Value *ptr, llvm::Value *mask, const Type *ptrRefType,
                                            const llvm::Twine &name, bool one_elem) {
     if (ptr == nullptr) {
@@ -2879,14 +2909,7 @@ llvm::Value *FunctionEmitContext::LoadInst(llvm::Value *ptr, llvm::Value *mask, 
                 llvmPtrType, ptr, name.isTriviallyEmpty() ? (llvm::Twine(ptr->getName()) + "_load") : name,
                 false /* not volatile */, bblock);
 
-            // Varying values can start at any element, unlike uniform short vectors.
-            if (elType->IsVaryingType() && llvmPtrType->isVectorTy()) {
-                const llvm::DataLayout *dataLayout = g->target->getDataLayout();
-                inst->setAlignment(g->opt.forceAlignedMemory
-                                       ? std::min(dataLayout->getABITypeAlign(llvmPtrType),
-                                                  llvm::Align(g->target->getNativeVectorAlignment()))
-                                       : dataLayout->getABITypeAlign(llvmPtrType->getScalarType()));
-            }
+            inst->setAlignment(lGetPointeeAlignment(ptrType->GetBaseType()));
 
             AddDebugPos(inst);
             llvm::Value *loadVal = inst;
