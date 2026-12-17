@@ -94,7 +94,7 @@ def checkout_LLVM(component, version_LLVM, target_dir, from_validation, verbose)
     if  version_LLVM == "trunk":
         GIT_TAG="main"
     elif  version_LLVM == "23_1":
-        GIT_TAG="llvmorg-23.1.2"
+        GIT_TAG="llvmorg-23.1.8"
     elif  version_LLVM == "22_1":
         GIT_TAG="llvmorg-22.1.6"
     elif  version_LLVM == "21_1":
