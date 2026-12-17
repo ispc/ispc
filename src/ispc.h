@@ -40,6 +40,7 @@
 #include <bitset>
 #include <map>
 #include <memory>
+#include <optional>
 #include <set>
 #include <stdint.h>
 #include <stdio.h>
@@ -49,7 +50,11 @@
 
 #include <llvm/ADT/APFloat.h>
 #include <llvm/ADT/StringRef.h>
+#include <llvm/ADT/StringSet.h>
+#include <llvm/Support/CodeGen.h>
 #include <llvm/Support/VersionTuple.h>
+#include <llvm/Target/TargetOptions.h>
+#include <llvm/TargetParser/Triple.h>
 
 /** @def ISPC_MAX_NVEC maximum vector size of any of the compliation
     targets.
@@ -250,6 +255,22 @@ enum class PICLevel {
     BigPIC,   /** big PIC */
 };
 
+/** The process in which the JIT runs the code it compiles: its triple and
+    CPU, and the TargetOptions and relocation and code models that JIT'ed code
+    needs, as the JIT's llvm::orc::LLJITBuilder configures them. A target for
+    the JIT generates code for this triple, rejects options that the process
+    cannot run, and adds ISPC's code generation settings to these
+    TargetOptions. */
+struct JitHost {
+    llvm::Triple triple;
+    /** The host CPU and its features, for targets without a CPU model. */
+    std::string cpu;
+    std::string features;
+    llvm::TargetOptions options;
+    std::optional<llvm::Reloc::Model> relocModel;
+    std::optional<llvm::CodeModel::Model> codeModel;
+};
+
 /** @brief Structure that defines a compilation target
 
     This structure defines a compilation target for the ispc compiler.
@@ -317,12 +338,15 @@ class Target {
     /** Initializes the given Target pointer for a target of the given
         name, if the name is a known target.  Returns true if the
         target was initialized and false if the name is unknown. */
-    Target(Arch arch, const char *cpu, ISPCTarget isa, PICLevel picLevel, MCModel code_model, bool printTarget);
+    Target(Arch arch, const char *cpu, ISPCTarget isa, PICLevel picLevel, MCModel code_model, bool printTarget,
+           const JitHost *jitHost = nullptr);
 
     ~Target();
 
+    /** With @p jitHost, the target is for code that the JIT runs in this
+        process: see JitHost. */
     static std::unique_ptr<Target> Create(Arch arch, const char *cpu, ISPCTarget target, PICLevel picLevel,
-                                          MCModel codeModel, bool printTarget);
+                                          MCModel codeModel, bool printTarget, const JitHost *jitHost = nullptr);
 
     // We don't copy Target objects at the moment. If we will then proper
     // implementations are needed considering the ownership of heap-allocated
@@ -345,6 +369,13 @@ class Target {
     /** Returns the LLVM TargetMachine object corresponding to this
         target. */
     llvm::TargetMachine *GetTargetMachine() const { return m_targetMachine; }
+
+    /** Creates a TargetMachine like the one of GetTargetMachine(), from the
+        same parameters. The JIT compiles with one. */
+    std::unique_ptr<llvm::TargetMachine> CreateTargetMachine() const;
+
+    /** Whether the target is for code that the JIT runs in this process. */
+    bool IsForJit() const { return m_forJit; }
 
     /** Convert ISA enum to string */
     static const char *ISAToString(Target::ISA isa);
@@ -473,6 +504,28 @@ class Target {
 
     /** llvm TargetMachine. Deconstrcted in ~Target. */
     llvm::TargetMachine *m_targetMachine;
+
+    /** The features that the backend enables for an x86 target, without
+        those that the host lacks for code that runs on the host. */
+    llvm::StringSet<> m_x86Features;
+
+    /** Everything m_targetMachine is created from. */
+    struct TargetMachineParams {
+        llvm::Triple triple;
+        std::string cpu;
+        std::string features;
+        llvm::TargetOptions options;
+        std::optional<llvm::Reloc::Model> relocModel;
+        std::optional<llvm::CodeModel::Model> codeModel;
+        llvm::CodeGenOptLevel optLevel = llvm::CodeGenOptLevel::Default;
+        bool jit = false;
+    } m_tmParams;
+
+    /** Whether the target is for code that the JIT runs in this process. */
+    bool m_forJit;
+
+    /** The triple that the target options (--arch, --target-os) ask for. */
+    llvm::Triple getRequestedTriple() const;
 
     /** This is deconstructed in ~Target. */
     llvm::DataLayout *m_dataLayout;
@@ -807,6 +860,13 @@ struct Globals {
     /** Indicates whether the compiler places each function in its own
         section. */
     bool functionSections;
+
+#if ISPC_LLVM_VERSION < ISPC_LLVM_24_0
+    /** Whether x86 assembly output uses the Intel syntax (--x86-asm-syntax).
+        Before LLVM 24 this is a process-global LLVM option, which Target sets
+        from here whenever it creates a TargetMachine. (Default is false.) */
+    bool intelAsmSyntax = false;
+#endif
 
     /** When \c true, only runs the C pre-processor. (Default is false.) */
     bool onlyCPP;

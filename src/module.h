@@ -395,8 +395,18 @@ class Module {
     static int CompileAndOutput(const char *srcFile, Arch arch, const char *cpu, std::vector<ISPCTarget> &targets,
                                 Output &output);
 
+    /** Compiles @p srcFile to an optimized module for the JIT, which runs
+        the code in the process that @p jitHost describes. The target is
+        created for that process the first time. */
     static std::unique_ptr<llvm::Module> CompileToLLVMModule(const char *srcFile, Arch arch, const char *cpu,
-                                                             std::vector<ISPCTarget> &targets);
+                                                             std::vector<ISPCTarget> &targets, const JitHost &jitHost);
+
+    /** Final changes to an optimized module right before machine code
+        generation, shared by the object/assembly writer and the JIT so both
+        generate the same code. They are kept out of the optimized IR so that
+        --emit-llvm output does not change. ABI settings that depend on who
+        calls the code, like the float ABI, are not part of it. */
+    static void PrepareForCodegen(llvm::Module *module);
 
     static int LinkAndOutput(std::vector<std::string> linkFiles, OutputType outputType, std::string outFileName);
 
