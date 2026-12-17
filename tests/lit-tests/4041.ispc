@@ -3,11 +3,11 @@
 // REQUIRES: RISCV_ENABLED
 
 // DEFAULT: load <4 x i8>, ptr %p, align 1{{(,|$)}}
-// ALIGNED: load <4 x i8>, ptr %p, align 16
+// ALIGNED: load <4 x i8>, ptr %p, align 4
 varying int8 load_byte(varying int8 *uniform p) { return *p; }
 
 // DEFAULT: load <4 x i8>, ptr %p, align 1{{(,|$)}}
-// ALIGNED: load <4 x i8>, ptr %p, align 16
+// ALIGNED: load <4 x i8>, ptr %p, align 4
 varying bool load_bool(varying bool *uniform p) { return *p; }
 
 // DEFAULT: load <4 x double>, ptr %p, align 8

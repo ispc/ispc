@@ -12,3 +12,8 @@ varying E load_enum(varying E *uniform p) { return *p; }
 // CHECK: load <8 x {{i64|ptr}}>, ptr %p, align 8
 // ALIGNED: load <8 x {{i64|ptr}}>, ptr %p, align 32
 varying float *varying load_ptr(varying float *varying *uniform p) { return *p; }
+
+// --opt=force-aligned-memory doesn't claim more than the alignment of the vector.
+// CHECK: load <8 x i16>, ptr %p, align 2
+// ALIGNED: load <8 x i16>, ptr %p, align 16
+varying int16 load_short(varying int16 *uniform p) { return *p; }

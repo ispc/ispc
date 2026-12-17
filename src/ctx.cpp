@@ -2881,9 +2881,11 @@ llvm::Value *FunctionEmitContext::LoadInst(llvm::Value *ptr, llvm::Value *mask, 
 
             // Varying values can start at any element, unlike uniform short vectors.
             if (elType->IsVaryingType() && llvmPtrType->isVectorTy()) {
+                const llvm::DataLayout *dataLayout = g->target->getDataLayout();
                 inst->setAlignment(g->opt.forceAlignedMemory
-                                       ? llvm::Align(g->target->getNativeVectorAlignment())
-                                       : g->target->getDataLayout()->getABITypeAlign(llvmPtrType->getScalarType()));
+                                       ? std::min(dataLayout->getABITypeAlign(llvmPtrType),
+                                                  llvm::Align(g->target->getNativeVectorAlignment()))
+                                       : dataLayout->getABITypeAlign(llvmPtrType->getScalarType()));
             }
 
             AddDebugPos(inst);
