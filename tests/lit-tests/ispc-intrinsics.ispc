@@ -110,6 +110,18 @@ ATTRS void fence() { @llvm.ispc.fence.seq_cst(); }
 // CHECK-DAG:   %calltmp = call <[[WIDTH]] x double> @llvm.ispc.insert.v[[WIDTH]]f64(<[[WIDTH]] x double> {{%v.*}}, i32 {{%i.*}}, double {{%val.*}})
 ATTRS double f_insert(double v, uniform int32 i, uniform double val) { return @llvm.ispc.insert(v, i, val); }
 
+// CHECK-LABEL: @masked_load
+// CHECK-DAG:   %calltmp = call <[[WIDTH]] x i16> @llvm.ispc.masked_load.v[[WIDTH]]i16.v[[WIDTH]][[MASK]]([[PTR]] {{%ptr.*}}, <[[WIDTH]] x [[MASK]]> {{%__mask.*}}, <[[WIDTH]] x i16> {{%passthru.*}})
+unmangled int16 masked_load(uniform int8 *uniform ptr, int16 passthru) {
+    return @llvm.ispc.masked_load(ptr, __mask, passthru);
+}
+
+// CHECK-LABEL: @masked_store
+// CHECK-DAG:   call void @llvm.ispc.masked_store.v[[WIDTH]]f32.v[[WIDTH]][[MASK]](<[[WIDTH]] x float> {{%val.*}}, [[PTR]] {{%ptr.*}}, <[[WIDTH]] x [[MASK]]> {{%__mask.*}})
+unmangled void masked_store(uniform int8 *uniform ptr, float val) {
+    @llvm.ispc.masked_store(val, ptr, __mask);
+}
+
 // CHECK-LABEL: @packmask
 // CHECK-DAG:   %calltmp = call i64 @llvm.ispc.packmask.v[[WIDTH]][[MASK]](<[[WIDTH]] x [[MASK]]> {{%__mask.*}})
 unmangled uniform uint64 packmask() {

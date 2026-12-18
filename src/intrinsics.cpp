@@ -38,6 +38,8 @@ enum class ISPCIntrinsics : unsigned {
     extract,
     fence,
     insert,
+    masked_load,
+    masked_store,
     packmask,
     select,
     stream_load,
@@ -67,6 +69,10 @@ static ISPCIntrinsics lLookupISPCInstrinsic(const std::string &name) {
         return ISPCIntrinsics::extract;
     } else if (name == "llvm.ispc.insert") {
         return ISPCIntrinsics::insert;
+    } else if (name == "llvm.ispc.masked_load") {
+        return ISPCIntrinsics::masked_load;
+    } else if (name == "llvm.ispc.masked_store") {
+        return ISPCIntrinsics::masked_store;
     } else if (name == "llvm.ispc.packmask") {
         return ISPCIntrinsics::packmask;
     } else if (name == "llvm.ispc.select") {
@@ -349,6 +355,29 @@ static Symbol *lCreateISPCSymbolForLLVMIntrinsic(llvm::Function *func, SymbolTab
     return sym;
 }
 
+/** Create the symbol of llvm.ispc.masked_load or llvm.ispc.masked_store. The
+    mask and the value keep the types of the arguments: a uniform short vector
+    with as many elements as the gang has the LLVM type of a varying value, so
+    the declaration doesn't tell them apart.
+ */
+static Symbol *lCreateMaskedIntrinsicSymbol(llvm::Function *func, ExprList *args) {
+    SourcePos noPos;
+    noPos.name = "LLVM Intrinsic";
+    const llvm::FunctionType *ftype = func->getFunctionType();
+    llvm::SmallVector<const Type *, 8> paramTypes;
+    for (unsigned int i = 0; i < ftype->getNumParams(); ++i) {
+        llvm::Type *llvmType = ftype->getParamType(i);
+        paramTypes.push_back(llvmType->isPointerTy() ? lLLVMTypeToISPCType(llvmType, false)
+                                                     : args->exprs[i]->GetType()->GetAsNonConstType());
+    }
+    // A load returns a value of the type of its last argument.
+    const Type *returnType = ftype->getReturnType()->isVoidTy() ? AtomicType::Void : paramTypes.back();
+    Symbol *sym = new Symbol(std::string(func->getName()), noPos, Symbol::SymbolKind::Function,
+                             new FunctionType(returnType, paramTypes, noPos));
+    sym->function = func;
+    return sym;
+}
+
 // The orderings that LLVM allows for atomicrmw and for the success ordering of
 // cmpxchg.
 static bool lIsAtomicOrdering(llvm::StringRef str) {
@@ -533,6 +562,10 @@ static llvm::Function *lGetISPCIntrinsicsFuncDecl(llvm::Module *M, const std::st
     const char *vector = "a varying or short vector value";
     const char *integer = "a uniform integer value";
     const char *mask = "a bool value or a vector of bool values";
+    const char *vectorMask = "a varying bool value or a vector of bool values";
+    // A bool value has the form of a mask, which is not how bool is stored in memory.
+    const char *stored = "a varying or short vector value other than bool";
+    auto isStored = [&](size_t i) { return isVector(i) && !argTypes[i]->IsBoolType(); };
 
     bool hasUnnamedType = false;
     switch (ID) {
@@ -657,6 +690,24 @@ static llvm::Function *lGetISPCIntrinsicsFuncDecl(llvm::Module *M, const std::st
         }
         retType = TYs[0];
         name += "." + lGetMangledTypeStr(TYs[0], hasUnnamedType);
+        break;
+    }
+    case ISPCIntrinsics::masked_load: {
+        if (!lCheckISPCIntrinsicArgCount(name, argTypes, 3, pos) || !checkArg(0, isPointer(0), pointer) ||
+            !checkArg(1, isVectorMask(1), vectorMask) || !checkArg(2, isStored(2), stored) || !checkMaskWidth(1, 2)) {
+            return nullptr;
+        }
+        retType = TYs[2];
+        name += "." + lGetMangledTypeStr(TYs[2], hasUnnamedType) + "." + lGetMangledTypeStr(TYs[1], hasUnnamedType);
+        break;
+    }
+    case ISPCIntrinsics::masked_store: {
+        if (!lCheckISPCIntrinsicArgCount(name, argTypes, 3, pos) || !checkArg(0, isStored(0), stored) ||
+            !checkArg(1, isPointer(1), pointer) || !checkArg(2, isVectorMask(2), vectorMask) || !checkMaskWidth(2, 0)) {
+            return nullptr;
+        }
+        retType = llvm::Type::getVoidTy(*g->ctx);
+        name += "." + lGetMangledTypeStr(TYs[0], hasUnnamedType) + "." + lGetMangledTypeStr(TYs[2], hasUnnamedType);
         break;
     }
     case ISPCIntrinsics::packmask: {
@@ -1087,5 +1138,9 @@ Symbol *Module::AddLLVMIntrinsicDecl(const std::string &name, ExprList *args, So
         return nullptr;
     }
 
+    ISPCIntrinsics ID = lLookupISPCInstrinsic(name);
+    if (ID == ISPCIntrinsics::masked_load || ID == ISPCIntrinsics::masked_store) {
+        return lCreateMaskedIntrinsicSymbol(funcDecl, args);
+    }
     return lCreateISPCSymbolForLLVMIntrinsic(funcDecl, symbolTable, name, pos);
 }

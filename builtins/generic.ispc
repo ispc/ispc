@@ -1618,11 +1618,7 @@ EXT varying double __streaming_load_varying_double(NOESCAPE uniform int8 *unifor
 
 template <typename T> unmasked varying T __masked_load(varying T *uniform ptr, UIntMaskType mask) {
     varying T passthru;
-#if LLVM_VERSION_MAJOR >= 22
-    return @llvm.masked.load((uniform int8 * uniform) ptr, mask, passthru);
-#else
-    return @llvm.masked.load((uniform int8 * uniform) ptr, 1l, mask, passthru);
-#endif
+    return @llvm.ispc.masked_load((uniform int8 * uniform) ptr, mask, passthru);
 }
 
 #if TARGET_WIDTH == 64
@@ -1670,11 +1666,7 @@ EXT varying double __masked_load_double(varying double *uniform ptr, UIntMaskTyp
 }
 
 template <typename T> unmasked void __masked_store(NOESCAPE varying T *uniform ptr, varying T val, UIntMaskType mask) {
-#if LLVM_VERSION_MAJOR >= 22
-    @llvm.masked.store(val, (uniform int8 * uniform) ptr, mask);
-#else
-    @llvm.masked.store(val, (uniform int8 * uniform) ptr, 1l, mask);
-#endif
+    @llvm.ispc.masked_store(val, (uniform int8 * uniform) ptr, mask);
 }
 
 EXT void __masked_store_i8(NOESCAPE varying int8 *uniform ptr, varying int8 val, UIntMaskType mask) {

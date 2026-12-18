@@ -75,6 +75,25 @@ define <8 x i16> @insert(<8 x i16> %x, i16 %val, i32 %idx) {
   ret <8 x i16> %calltmp
 }
 
+; The pointer is aligned as an element. The alignment is an argument through LLVM 21.
+; CHECK-LABEL: @masked_load
+; CHECK-DAG: [[RES:%.*]] = call <4 x float> @llvm.masked.load.v4f32.p0(ptr {{align 4 %ptr|%ptr, i32 4}}, <4 x i1> %mask, <4 x float> %passthru)
+; CHECK-DAG: ret <4 x float> [[RES]]
+declare <4 x float> @llvm.ispc.masked_load.v4f32.v4i1(ptr, <4 x i1>, <4 x float>)
+define <4 x float> @masked_load(ptr %ptr, <4 x i1> %mask, <4 x float> %passthru) {
+  %res = call <4 x float> @llvm.ispc.masked_load.v4f32.v4i1(ptr %ptr, <4 x i1> %mask, <4 x float> %passthru)
+  ret <4 x float> %res
+}
+
+; CHECK-LABEL: @masked_store
+; CHECK-DAG: [[MASK:%.*]] = trunc <8 x i16> %mask to <8 x i1>
+; CHECK-DAG: call void @llvm.masked.store.v8i16.p0(<8 x i16> %val, ptr {{align 2 %ptr|%ptr, i32 2}}, <8 x i1> [[MASK]])
+declare void @llvm.ispc.masked_store.v8i16.v8i16(<8 x i16>, ptr, <8 x i16>)
+define void @masked_store(<8 x i16> %val, ptr %ptr, <8 x i16> %mask) {
+  call void @llvm.ispc.masked_store.v8i16.v8i16(<8 x i16> %val, ptr %ptr, <8 x i16> %mask)
+  ret void
+}
+
 ; CHECK-LABEL: @packmask
 ; CHECK-DAG: [[BITCAST:%.*]] = bitcast <8 x i1> %mask to [[TYPE:i.*]]
 ; CHECK-DAG: [[RES:%.*]] = zext [[TYPE]] [[BITCAST]] to i64
