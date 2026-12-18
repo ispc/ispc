@@ -217,10 +217,16 @@ void DeclStmt::EmitCode(FunctionEmitContext *ctx) const {
                     // constant artithmetic expressions...
                     initExpr = ::TypeCheckAndOptimize(initExpr);
                 }
+                if (initExpr == nullptr) {
+                    // The conversion was diagnosed; the variable is zero.
+                    AssertPos(pos, m->errorCount > 0);
+                }
 
-                std::pair<llvm::Constant *, bool> cinitPair = initExpr->GetStorageConstant(sym->type);
+                std::pair<llvm::Constant *, bool> cinitPair = initExpr != nullptr
+                                                                  ? initExpr->GetStorageConstant(sym->type)
+                                                                  : std::pair<llvm::Constant *, bool>(nullptr, false);
                 cinit = cinitPair.first;
-                if (cinit == nullptr) {
+                if (cinit == nullptr && initExpr != nullptr) {
                     Error(initExpr->pos,
                           "InitializWer for static variable "
                           "\"%s\" must be a constant.",
@@ -317,6 +323,9 @@ static bool lCheckInit(const Type *type, Expr **init, const std::string &name) {
         // Return error if an initializer expression is malformed, e.g., undeclared symbol is used.
         return true;
     }
+
+    // A single value in braces for a scalar initializes it as the value does.
+    *init = RemoveScalarInitializerBraces(*init, type);
 
     // get the right type for stuff like const float foo = 2; so that
     // the int->float type conversion is in there and we don't return

@@ -653,6 +653,30 @@ Expr *lCreateConstExpr(ExprList *exprList, const AtomicType::BasicType basicType
     return nullptr;
 }
 
+/** Returns true if the constant c refers to a global variable of local
+    linkage, a static one, which each target of a multi-target compilation
+    has in its own module. The dispatch module, which keeps a single copy of
+    the other globals, has none of it. */
+static bool lRefersToLocalGlobal(const llvm::Constant *c, llvm::SmallPtrSetImpl<const llvm::Constant *> &visited) {
+    if (c == nullptr || visited.insert(c).second == false) {
+        return false;
+    }
+    if (const llvm::GlobalVariable *gv = llvm::dyn_cast<llvm::GlobalVariable>(c)) {
+        return gv->hasLocalLinkage();
+    }
+    if (llvm::isa<llvm::GlobalValue>(c)) {
+        return false;
+    }
+    for (const llvm::Use &op : c->operands()) {
+        if (const llvm::Constant *opc = llvm::dyn_cast<llvm::Constant>(op.get())) {
+            if (lRefersToLocalGlobal(opc, visited)) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
 Expr *lConvertExprListToConstExpr(Expr *initExpr, const Type *type, const std::string &name, SourcePos pos) {
     ExprList *exprList = llvm::dyn_cast<ExprList>(initExpr);
     if (type->IsConstType() && type->IsVaryingType() && type->IsAtomicType()) {
@@ -796,7 +820,9 @@ void Module::AddGlobalVariable(Declarator *decl, bool isConst) {
         }
     } else {
         if (initExpr != nullptr) {
-            initExpr = TypeCheck(initExpr);
+            // A single value in braces for a scalar initializes it as the
+            // value does.
+            initExpr = TypeCheck(RemoveScalarInitializerBraces(initExpr, type));
             if (initExpr != nullptr) {
                 // We need to make sure the initializer expression is
                 // the same type as the global.
@@ -843,6 +869,19 @@ void Module::AddGlobalVariable(Declarator *decl, bool isConst) {
                                     "is a constant for single-target compilation "
                                     "but not for multi-target compilation.",
                                     name.c_str());
+                        }
+                        // A global that isn't static has one copy for all the
+                        // targets, which can't hold the address of a static
+                        // global, of which each target has its own.
+                        llvm::SmallPtrSet<const llvm::Constant *, 8> visited;
+                        if (!storageClass.IsStatic() && g->isMultiTargetCompilation == true &&
+                            lRefersToLocalGlobal(llvmInitializer, visited)) {
+                            Error(initExpr->pos,
+                                  "Initializer for global variable \"%s\" refers to a static global, which "
+                                  "each target has its own copy of, so it is not a constant for multi-target "
+                                  "compilation.",
+                                  name.c_str());
+                            llvmInitializer = nullptr;
                         }
 
                         if (type->IsConstType()) {

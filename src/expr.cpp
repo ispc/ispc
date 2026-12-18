@@ -721,6 +721,37 @@ bool ispc::PossiblyResolveFunctionOverloads(Expr *expr, const Type *type) {
     return true;
 }
 
+Expr *ispc::RemoveScalarInitializerBraces(Expr *initExpr, const Type *type) {
+    // The elements of a list for SOA data initialize its lanes.
+    if (type == nullptr || type->IsDependent() || type->IsSOAType()) {
+        return initExpr;
+    }
+    ExprList *el = llvm::dyn_cast_or_null<ExprList>(initExpr);
+    if (Type::IsBasicType(type)) {
+        while (el != nullptr && el->exprs.size() == 1 && el->exprs[0] != nullptr) {
+            initExpr = el->exprs[0];
+            el = llvm::dyn_cast<ExprList>(initExpr);
+        }
+        return initExpr;
+    }
+    // The elements of a struct, an array or a short vector, at any depth.
+    const CollectionType *ct = CastType<CollectionType>(type);
+    if (el == nullptr || ct == nullptr) {
+        return initExpr;
+    }
+    // An unsized array takes its size from the list.
+    int count = (int)el->exprs.size();
+    if (CastType<ArrayType>(ct) == nullptr || ct->GetElementCount() > 0) {
+        count = std::min(count, ct->GetElementCount());
+    }
+    for (int i = 0; i < count; ++i) {
+        if (el->exprs[i] != nullptr) {
+            el->exprs[i] = RemoveScalarInitializerBraces(el->exprs[i], ct->GetElementType(i));
+        }
+    }
+    return initExpr;
+}
+
 // Helper function to handle operator overloading for struct types
 Expr *ispc::PossiblyResolveStructOperatorOverloads(const char *baseOpName, const std::vector<Expr *> &args,
                                                    SourcePos pos, bool isPostfix) {
@@ -5050,7 +5081,11 @@ static std::pair<llvm::Constant *, bool> lGetExprListConstant(const Type *type, 
         if (llvm::dyn_cast<ExprList>(expr) == nullptr) {
             // If there's a simple type conversion from the type of this
             // expression to the type we need, then let the regular type
-            // conversion machinery handle it.
+            // conversion machinery handle it, after an overloaded function
+            // is resolved by the type of the pointer.
+            if (PossiblyResolveFunctionOverloads(exprs[i], elementType) == false) {
+                return std::pair<llvm::Constant *, bool>(nullptr, false);
+            }
             expr = TypeConvertExpr(exprs[i], elementType, "initializer list");
             if (expr == nullptr) {
                 AssertPos(pos, m->errorCount > 0);
@@ -8784,9 +8819,72 @@ static llvm::Constant *lInAddressSpaceOf(llvm::Constant *c, llvm::Type *vectorTy
     return llvm::ConstantExpr::getAddrSpaceCast(c, elementType);
 }
 
+/** Returns the address of expr if it is a global variable or an element of
+    one, through array and vector elements at constant indices and members of
+    uniform structs, and nullptr otherwise. With decay, expr is an array and
+    the address is of its first element. SOA data, whose index isn't a
+    position in memory, gives nullptr. isNotValidForMultiTargetGlobal is set
+    if an index depends on the target. */
+static llvm::Constant *lGlobalElementAddress(const Expr *expr, bool decay, bool &isNotValidForMultiTargetGlobal) {
+    std::vector<llvm::Constant *> gepIndex;
+    if (decay) {
+        gepIndex.push_back(LLVMInt32(0));
+    }
+    while (expr != nullptr && llvm::dyn_cast<SymbolExpr>(expr) == nullptr) {
+        if (const IndexExpr *indexExpr = llvm::dyn_cast<IndexExpr>(expr)) {
+            // An element through a pointer is at an address that depends on
+            // the value of the pointer.
+            const SequentialType *st =
+                indexExpr->baseExpr != nullptr ? CastType<SequentialType>(indexExpr->baseExpr->GetType()) : nullptr;
+            if (st == nullptr || st->IsSOAType() || st->GetElementType() == nullptr ||
+                st->GetElementType()->IsSOAType() || indexExpr->index == nullptr ||
+                indexExpr->index->GetType() == nullptr) {
+                return nullptr;
+            }
+            std::pair<llvm::Constant *, bool> cIndexPair = indexExpr->index->GetConstant(indexExpr->index->GetType());
+            if (cIndexPair.first == nullptr) {
+                return nullptr;
+            }
+            gepIndex.insert(gepIndex.begin(), cIndexPair.first);
+            isNotValidForMultiTargetGlobal = isNotValidForMultiTargetGlobal || cIndexPair.second;
+            expr = indexExpr->baseExpr;
+        } else if (const StructMemberExpr *memberExpr = llvm::dyn_cast<StructMemberExpr>(expr)) {
+            // The members of varying and SOA structs are spread over lanes.
+            const StructType *st =
+                memberExpr->expr != nullptr ? CastType<StructType>(memberExpr->expr->GetType()) : nullptr;
+            int elementNumber = st != nullptr ? memberExpr->getElementNumber() : -1;
+            if (memberExpr->dereferenceExpr || st == nullptr || st->IsUniformType() == false || st->IsSOAType() ||
+                elementNumber < 0) {
+                return nullptr;
+            }
+            gepIndex.insert(gepIndex.begin(), LLVMInt32(elementNumber));
+            expr = memberExpr->expr;
+        } else {
+            return nullptr;
+        }
+    }
+    const SymbolExpr *symExpr = llvm::dyn_cast_or_null<SymbolExpr>(expr);
+    Symbol *sym = symExpr != nullptr ? symExpr->GetBaseSymbol() : nullptr;
+    llvm::GlobalVariable *gv = (sym != nullptr && sym->storageInfo != nullptr)
+                                   ? llvm::dyn_cast<llvm::GlobalVariable>(sym->storageInfo->getPointer())
+                                   : nullptr;
+    if (gv == nullptr) {
+        return nullptr;
+    }
+    if (gepIndex.empty()) {
+        return gv;
+    }
+    gepIndex.insert(gepIndex.begin(), LLVMInt64(0));
+    return LLVMConstGEP(gv->getValueType(), gv, gepIndex);
+}
+
 static llvm::Constant *lConvertPointerConstant(llvm::Constant *c, const Type *constType) {
     if (c == nullptr || constType->IsUniformType()) {
         return c;
+    }
+    // A varying operand gives a pointer per lane already.
+    if (c->getType()->isVectorTy()) {
+        return c->getType() == constType->LLVMType(g->ctx) ? c : nullptr;
     }
 
     const PointerType *pt = CastType<PointerType>(constType);
@@ -8830,25 +8928,21 @@ std::pair<llvm::Constant *, bool> TypeCastExpr::GetConstant(const Type *constTyp
         return std::pair<llvm::Constant *, bool>(nullptr, false);
     }
 
-    llvm::Value *ptr = nullptr;
-    if (GetBaseSymbol()) {
-        ptr = GetBaseSymbol()->storageInfo ? GetBaseSymbol()->storageInfo->getPointer() : nullptr;
-    }
-
-    if (ptr && llvm::dyn_cast<llvm::GlobalVariable>(ptr)) {
-        if (CastType<ArrayType>(expr->GetType())) {
-            if (llvm::Constant *c = llvm::dyn_cast<llvm::Constant>(ptr)) {
-                llvm::Constant *offsets[2] = {LLVMInt32(0), LLVMInt32(0)};
-                llvm::Constant *resultPtr =
-                    LLVMConstGEP(llvm::dyn_cast<llvm::GlobalVariable>(ptr)->getValueType(), c, offsets);
-                if (resultPtr->getType() == constType->LLVMType(g->ctx)) {
-                    return std::pair<llvm::Constant *, bool>(resultPtr, false);
-                }
-            }
+    // An array decays to the address of its first element.
+    if (CastType<ArrayType>(expr->GetType())) {
+        bool isNotValidForMultiTargetGlobal = false;
+        llvm::Constant *resultPtr = lGlobalElementAddress(expr, true, isNotValidForMultiTargetGlobal);
+        if (resultPtr != nullptr && resultPtr->getType() == constType->LLVMType(g->ctx)) {
+            return std::pair<llvm::Constant *, bool>(resultPtr, isNotValidForMultiTargetGlobal);
         }
     }
 
-    std::pair<llvm::Constant *, bool> cPair = expr->GetConstant(constType->GetAsUniformType());
+    // A uniform operand is smeared to a varying type; a varying one has a
+    // pointer per lane.
+    const Type *exprType = expr->GetType();
+    bool isVaryingOperand = exprType != nullptr && exprType->IsVaryingType();
+    std::pair<llvm::Constant *, bool> cPair =
+        expr->GetConstant(isVaryingOperand ? constType : constType->GetAsUniformType());
     llvm::Constant *c = cPair.first;
     return std::pair<llvm::Constant *, bool>(lConvertPointerConstant(c, constType), cPair.second);
 }
@@ -9328,45 +9422,11 @@ std::pair<llvm::Constant *, bool> AddressOfExpr::GetConstant(const Type *type) c
     if (pt->IsSlice() || (exprPtrType != nullptr && exprPtrType->IsSlice())) {
         return std::pair<llvm::Constant *, bool>(nullptr, false);
     }
-    llvm::Value *ptr = nullptr;
-    if (GetBaseSymbol()) {
-        ptr = GetBaseSymbol()->storageInfo ? GetBaseSymbol()->storageInfo->getPointer() : nullptr;
+    if (type->LLVMType(g->ctx) != GetType()->LLVMType(g->ctx)) {
+        return std::pair<llvm::Constant *, bool>(nullptr, false);
     }
-    if (ptr && llvm::dyn_cast<llvm::GlobalVariable>(ptr)) {
-        const Type *eTYPE = GetType();
-        if (type->LLVMType(g->ctx) == eTYPE->LLVMType(g->ctx)) {
-            if (llvm::dyn_cast<SymbolExpr>(expr) != nullptr) {
-                return std::pair<llvm::Constant *, bool>(llvm::cast<llvm::Constant>(ptr),
-                                                         isNotValidForMultiTargetGlobal);
-
-            } else if (IndexExpr *IExpr = llvm::dyn_cast<IndexExpr>(expr)) {
-                std::vector<llvm::Constant *> gepIndex;
-                Expr *mBaseExpr = nullptr;
-                while (IExpr) {
-                    std::pair<llvm::Constant *, bool> cIndexPair = IExpr->index->GetConstant(IExpr->index->GetType());
-                    llvm::Constant *cIndex = cIndexPair.first;
-                    if (cIndex == nullptr) {
-                        return std::pair<llvm::Constant *, bool>(nullptr, false);
-                    }
-                    gepIndex.insert(gepIndex.begin(), cIndex);
-                    mBaseExpr = IExpr->baseExpr;
-                    IExpr = llvm::dyn_cast<IndexExpr>(mBaseExpr);
-                    isNotValidForMultiTargetGlobal = isNotValidForMultiTargetGlobal || cIndexPair.second;
-                }
-                // The base expression needs to be a global symbol so that the
-                // address is a constant.
-                if (llvm::dyn_cast<SymbolExpr>(mBaseExpr) == nullptr) {
-                    return std::pair<llvm::Constant *, bool>(nullptr, false);
-                }
-                gepIndex.insert(gepIndex.begin(), LLVMInt64(0));
-                llvm::Constant *c = llvm::cast<llvm::Constant>(ptr);
-                llvm::Constant *c1 =
-                    LLVMConstGEP(llvm::dyn_cast<llvm::GlobalVariable>(ptr)->getValueType(), c, gepIndex);
-                return std::pair<llvm::Constant *, bool>(c1, isNotValidForMultiTargetGlobal);
-            }
-        }
-    }
-    return std::pair<llvm::Constant *, bool>(nullptr, false);
+    llvm::Constant *c = lGlobalElementAddress(expr, false, isNotValidForMultiTargetGlobal);
+    return std::pair<llvm::Constant *, bool>(c, isNotValidForMultiTargetGlobal);
 }
 
 ///////////////////////////////////////////////////////////////////////////
