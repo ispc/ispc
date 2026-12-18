@@ -5048,7 +5048,7 @@ static std::pair<llvm::Constant *, bool> lGetExprListConstant(const Type *type, 
                 AssertPos(pos, m->errorCount > 0);
                 return std::pair<llvm::Constant *, bool>(nullptr, false);
             }
-            llvm::Type *llvmType = elementType->LLVMType(g->ctx);
+            llvm::Type *llvmType = isStorageType ? elementType->LLVMStorageType(g->ctx) : elementType->LLVMType(g->ctx);
             if (llvmType == nullptr) {
                 AssertPos(pos, m->errorCount > 0);
                 return std::pair<llvm::Constant *, bool>(nullptr, false);
@@ -5059,13 +5059,16 @@ static std::pair<llvm::Constant *, bool> lGetExprListConstant(const Type *type, 
         }
     }
 
+    // For a storage request the elements, also the omitted ones above, are
+    // constants of their storage types, in which a bool is i8, so the
+    // aggregate is built in its storage type too.
+    llvm::Type *lt = isStorageType ? type->LLVMStorageType(g->ctx) : type->LLVMType(g->ctx);
     if (CastType<StructType>(type) != nullptr) {
-        llvm::StructType *llvmStructType = llvm::dyn_cast<llvm::StructType>(collectionType->LLVMType(g->ctx));
+        llvm::StructType *llvmStructType = llvm::dyn_cast<llvm::StructType>(lt);
         AssertPos(pos, llvmStructType != nullptr);
         return std::pair<llvm::Constant *, bool>(llvm::ConstantStruct::get(llvmStructType, cv),
                                                  isNotValidForMultiTargetGlobal);
     } else {
-        llvm::Type *lt = type->LLVMType(g->ctx);
         llvm::ArrayType *lat = llvm::dyn_cast<llvm::ArrayType>(lt);
         if (lat != nullptr) {
             return std::pair<llvm::Constant *, bool>(llvm::ConstantArray::get(lat, cv), isNotValidForMultiTargetGlobal);
