@@ -2617,14 +2617,59 @@ static void lCopyGlobalVariableAttributes(llvm::GlobalVariable *dst, const llvm:
 }
 
 /**
+ * Create in the dispatch module the global variables that the first target
+ * defines, with their initializers and attributes.
+ *
+ * All of them are created before any initializer is copied, so an initializer
+ * can refer to a global that comes later in the module, as one declared
+ * before its definition does. An external global that an initializer refers
+ * to and that is only declared here is declared in the dispatch module too.
+ *
+ * @param msrc Module of the first target
+ * @param mdst Dispatch module
+ */
+static void lExtractGlobals(llvm::Module *msrc, llvm::Module *mdst) {
+    llvm::ValueToValueMapTy VMap;
+    std::vector<llvm::GlobalVariable *> declarations;
+
+    for (llvm::GlobalVariable &gv : msrc->globals()) {
+        if (gv.getLinkage() != llvm::GlobalValue::ExternalLinkage) {
+            continue;
+        }
+        llvm::GlobalVariable *newGlobal = gv.hasInitializer() ? nullptr : mdst->getGlobalVariable(gv.getName());
+        if (newGlobal == nullptr) {
+            newGlobal = new llvm::GlobalVariable(*mdst, gv.getValueType(), gv.isConstant(),
+                                                 llvm::GlobalValue::ExternalLinkage, nullptr, gv.getName());
+            lCopyGlobalVariableAttributes(newGlobal, &gv);
+            if (!gv.hasInitializer()) {
+                declarations.push_back(newGlobal);
+            }
+        }
+        VMap[&gv] = newGlobal;
+    }
+
+    for (llvm::GlobalVariable &gv : msrc->globals()) {
+        if (gv.getLinkage() == llvm::GlobalValue::ExternalLinkage && gv.hasInitializer()) {
+            llvm::cast<llvm::GlobalVariable>(VMap[&gv])->setInitializer(llvm::MapValue(gv.getInitializer(), VMap));
+        }
+    }
+
+    // Keep only the declarations that an initializer refers to.
+    for (llvm::GlobalVariable *declaration : declarations) {
+        if (declaration->use_empty()) {
+            declaration->eraseFromParent();
+        }
+    }
+}
+
+/**
  * Extract or validate global variables across multiple target modules during
  * multi-target compilation.
  *
  * This function handles two critical scenarios in multi-target compilation:
  * 1. Extraction mode (check = false):
- *    - Creates new global variable declarations in the destination module
- *    - Copies initializers from the source module
- *    - Preserves global variable attributes
+ *    - Creates the global variables in the destination module, see
+ *      lExtractGlobals()
  *
  * 2. Validation mode (check = true):
  *    - Verifies that global variables exist in the destination module
@@ -2636,59 +2681,48 @@ static void lCopyGlobalVariableAttributes(llvm::GlobalVariable *dst, const llvm:
  * @param check Flag to determine whether to extract (false) or validate (true)
  */
 static void lExtractOrCheckGlobals(llvm::Module *msrc, llvm::Module *mdst, bool check) {
-    llvm::Module::global_iterator iter;
-    llvm::ValueToValueMapTy VMap;
+    if (!check) {
+        lExtractGlobals(msrc, mdst);
+        return;
+    }
 
-    for (iter = msrc->global_begin(); iter != msrc->global_end(); ++iter) {
-        llvm::GlobalVariable *gv = &*iter;
+    for (llvm::GlobalVariable &global : msrc->globals()) {
+        llvm::GlobalVariable *gv = &global;
         // Is it a global definition?
         if (gv->getLinkage() == llvm::GlobalValue::ExternalLinkage && gv->hasInitializer()) {
-            llvm::Type *type = gv->getValueType();
             Symbol *sym = m->symbolTable->LookupVariable(gv->getName().str().c_str());
             Assert(sym != nullptr);
 
             // Check presence and compatibility for the current global
-            if (check) {
-                llvm::GlobalVariable *exist = mdst->getGlobalVariable(gv->getName());
-                Assert(exist != nullptr);
+            llvm::GlobalVariable *exist = mdst->getGlobalVariable(gv->getName());
+            Assert(exist != nullptr);
 
-                // It is possible that the types may not match: for
-                // example, this happens with varying globals if we
-                // compile to different vector widths
-                if (!lCompatibleTypes(exist->getValueType(), gv->getValueType())) {
-                    Warning(sym->pos,
-                            "Mismatch in size/layout of global "
-                            "variable \"%s\" with different targets. "
-                            "Globals must not include \"varying\" types or arrays "
-                            "with size based on programCount when compiling to "
-                            "targets with differing vector widths.",
-                            gv->getName().str().c_str());
-                } else if (!lSameInitializer(exist->getInitializer(), gv->getInitializer())) {
-                    // The targets share one copy of the global, so its
-                    // initializer can't depend on the target, as one from
-                    // programCount or TARGET_WIDTH does.
-                    Error(sym->pos,
-                          "Initializer for global variable \"%s\" differs between targets, so it is not "
-                          "a constant for multi-target compilation.",
-                          gv->getName().str().c_str());
-                }
-
-                // Upgrade alignment if the source global requires stronger alignment.
-                // This is critical when the first target creates the dispatcher global
-                // with 16-byte alignment, and a later AVX-512 module validates it but
-                // requires 64-byte alignment.
-                lUpgradeGlobalVariableAlignment(exist, gv);
+            // It is possible that the types may not match: for
+            // example, this happens with varying globals if we
+            // compile to different vector widths
+            if (!lCompatibleTypes(exist->getValueType(), gv->getValueType())) {
+                Warning(sym->pos,
+                        "Mismatch in size/layout of global "
+                        "variable \"%s\" with different targets. "
+                        "Globals must not include \"varying\" types or arrays "
+                        "with size based on programCount when compiling to "
+                        "targets with differing vector widths.",
+                        gv->getName().str().c_str());
+            } else if (!lSameInitializer(exist->getInitializer(), gv->getInitializer())) {
+                // The targets share one copy of the global, so its
+                // initializer can't depend on the target, as one from
+                // programCount or TARGET_WIDTH does.
+                Error(sym->pos,
+                      "Initializer for global variable \"%s\" differs between targets, so it is not "
+                      "a constant for multi-target compilation.",
+                      gv->getName().str().c_str());
             }
-            // Alternatively, create it anew and make it match the original
-            else {
-                llvm::GlobalVariable *newGlobal =
-                    new llvm::GlobalVariable(*mdst, type, gv->isConstant(), llvm::GlobalValue::ExternalLinkage,
-                                             (llvm::Constant *)nullptr, gv->getName());
-                VMap[&*iter] = newGlobal;
 
-                newGlobal->setInitializer(llvm::MapValue(iter->getInitializer(), VMap));
-                lCopyGlobalVariableAttributes(newGlobal, gv);
-            }
+            // Upgrade alignment if the source global requires stronger alignment.
+            // This is critical when the first target creates the dispatcher global
+            // with 16-byte alignment, and a later AVX-512 module validates it but
+            // requires 64-byte alignment.
+            lUpgradeGlobalVariableAlignment(exist, gv);
         }
     }
 }
