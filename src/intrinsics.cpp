@@ -540,6 +540,9 @@ static llvm::Function *lGetISPCIntrinsicsFuncDecl(llvm::Module *M, const std::st
     const char *integer = "a uniform integer value";
     const char *mask = "a bool value or a vector of bool values";
     const char *vectorMask = "a varying bool value or a vector of bool values";
+    // A bool value has the form of a mask, which is not how bool is stored in memory.
+    const char *stored = "a varying or short vector value other than bool";
+    auto isStored = [&](size_t i) { return isVector(i) && !argTypes[i]->IsBoolType(); };
 
     bool hasUnnamedType = false;
     switch (ID) {
@@ -668,7 +671,7 @@ static llvm::Function *lGetISPCIntrinsicsFuncDecl(llvm::Module *M, const std::st
     }
     case ISPCIntrinsics::masked_load: {
         if (!lCheckISPCIntrinsicArgCount(name, argTypes, 3, pos) || !checkArg(0, isPointer(0), pointer) ||
-            !checkArg(1, isVectorMask(1), vectorMask) || !checkArg(2, isVector(2), vector) || !checkMaskWidth(1, 2)) {
+            !checkArg(1, isVectorMask(1), vectorMask) || !checkArg(2, isStored(2), stored) || !checkMaskWidth(1, 2)) {
             return nullptr;
         }
         retType = TYs[2];
@@ -676,7 +679,7 @@ static llvm::Function *lGetISPCIntrinsicsFuncDecl(llvm::Module *M, const std::st
         break;
     }
     case ISPCIntrinsics::masked_store: {
-        if (!lCheckISPCIntrinsicArgCount(name, argTypes, 3, pos) || !checkArg(0, isVector(0), vector) ||
+        if (!lCheckISPCIntrinsicArgCount(name, argTypes, 3, pos) || !checkArg(0, isStored(0), stored) ||
             !checkArg(1, isPointer(1), pointer) || !checkArg(2, isVectorMask(2), vectorMask) || !checkMaskWidth(2, 0)) {
             return nullptr;
         }

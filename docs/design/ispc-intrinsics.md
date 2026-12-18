@@ -107,7 +107,7 @@ Loads the elements of a vector that a mask selects.
 - Parameters:
   - ptr: Source memory address, aligned as an element of the vector
   - mask: Vector of boolean values
-  - passthru: Values of the result where mask is false
+  - passthru: Values of the result where mask is false, not of bool type
 
 ### @llvm.ispc.masked_store
 Stores the elements of a vector that a mask selects.
@@ -116,7 +116,7 @@ Stores the elements of a vector that a mask selects.
 ```
 - Lowered to: `llvm.masked.store` with the alignment of one element
 - Parameters:
-  - value: Vector to store
+  - value: Vector to store, not of bool type
   - ptr: Destination memory address, aligned as an element of the vector
   - mask: Vector of boolean values
 
