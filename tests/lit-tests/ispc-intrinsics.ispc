@@ -111,13 +111,13 @@ ATTRS void fence() { @llvm.ispc.fence.seq_cst(); }
 ATTRS double f_insert(double v, uniform int32 i, uniform double val) { return @llvm.ispc.insert(v, i, val); }
 
 // CHECK-LABEL: @masked_load
-// CHECK-DAG:   %calltmp = call <[[WIDTH]] x i16> @llvm.ispc.masked_load.v[[WIDTH]]i16([[PTR]] {{%ptr.*}}, <[[WIDTH]] x [[MASK]]> {{%__mask.*}}, <[[WIDTH]] x i16> {{%passthru.*}})
+// CHECK-DAG:   %calltmp = call <[[WIDTH]] x i16> @llvm.ispc.masked_load.v[[WIDTH]]i16.v[[WIDTH]][[MASK]]([[PTR]] {{%ptr.*}}, <[[WIDTH]] x [[MASK]]> {{%__mask.*}}, <[[WIDTH]] x i16> {{%passthru.*}})
 unmangled int16 masked_load(uniform int8 *uniform ptr, int16 passthru) {
     return @llvm.ispc.masked_load(ptr, __mask, passthru);
 }
 
 // CHECK-LABEL: @masked_store
-// CHECK-DAG:   call void @llvm.ispc.masked_store.v[[WIDTH]]f32(<[[WIDTH]] x float> {{%val.*}}, [[PTR]] {{%ptr.*}}, <[[WIDTH]] x [[MASK]]> {{%__mask.*}})
+// CHECK-DAG:   call void @llvm.ispc.masked_store.v[[WIDTH]]f32.v[[WIDTH]][[MASK]](<[[WIDTH]] x float> {{%val.*}}, [[PTR]] {{%ptr.*}}, <[[WIDTH]] x [[MASK]]> {{%__mask.*}})
 unmangled void masked_store(uniform int8 *uniform ptr, float val) {
     @llvm.ispc.masked_store(val, ptr, __mask);
 }
