@@ -14,6 +14,9 @@
 #include <llvm/Analysis/SimplifyQuery.h>
 #include <llvm/Analysis/TargetTransformInfo.h>
 #include <llvm/Analysis/ValueTracking.h>
+#include <llvm/Analysis/VectorUtils.h>
+#include <llvm/IR/AttributeMask.h>
+#include <llvm/IR/ConstantRange.h>
 #include <llvm/IR/Dominators.h>
 #include <llvm/IR/IRBuilder.h>
 #include <llvm/IR/PatternMatch.h>
@@ -165,6 +168,153 @@ static bool lReplacePseudoMaskedStore(llvm::CallInst *callInst) {
     return true;
 }
 
+/** True if the builtin that the target has, or had, for this gather or
+    scatter comes from builtins/generic.ispc: its addresses are the base plus
+    the offsets added as integers, and it accesses the lanes with byte
+    alignment. The other builtins (util.m4, util-xe.m4) use getelementptr and
+    the alignment of the element. The lowering of the emulated gathers and
+    lane-by-lane scatters builds the addresses and alignment of each one as
+    the builtin it replaces did, so it changes only which lanes access memory:
+
+        targets                  factored       base+offsets   factored
+                                 gathers        gathers        scatters
+        x86                      util.m4        generic.ispc;  util.m4
+                                                util.m4 with
+                                                gathers
+        NEON                     util.m4        generic.ispc   generic.ispc
+        WebAssembly              util.m4        generic.ispc   util.m4
+        Xe                       util-xe.m4     the target     util-xe.m4
+        generic, RISC-V, VSX     generic.ispc   generic.ispc   generic.ispc
+
+    The scatters and masked stores that the x86 targets store lane by lane
+    (lIsPerLaneStore()) came from util.m4. */
+static bool lHasGenericIspcBuiltin(const MemoryOp *op) {
+    ISPCTarget target = g->target->getISPCTarget();
+    bool x86 = ISPCTargetIsX86(target);
+    if (op->kind() == MemoryOpKind::Scatter && op->form() == MemoryOpForm::Factored) {
+        return !x86 && !ISPCTargetIsWasm(target) && !ISPCTargetIsGen(target);
+    }
+    bool m4 = x86 || ISPCTargetIsNeon(target) || ISPCTargetIsWasm(target) || ISPCTargetIsGen(target);
+    if (op->form() == MemoryOpForm::Factored) {
+        return !m4;
+    }
+    if (op->form() == MemoryOpForm::BaseOffsets) {
+        Assert(op->kind() == MemoryOpKind::Gather);
+        return !ISPCTargetIsGen(target) && !(x86 && g->target->hasGather());
+    }
+    return false;
+}
+
+/** The signed range of the lanes of v, an integer or vector of them, at its
+    own width: from its known bits, narrowed through the constants, splats,
+    extensions, additions, subtractions, multiplications and left shifts that
+    compute it. Known bits alone lose the bound of a sign extension of a value
+    that may be negative, as of an int16 stride. */
+static llvm::ConstantRange lSignedRange(llvm::Value *v, const llvm::DataLayout &DL, unsigned depth) {
+    llvm::ConstantRange r = llvm::ConstantRange::fromKnownBits(llvm::computeKnownBits(v, DL), true);
+    if (depth >= 6) {
+        return r;
+    }
+    llvm::ConstantRange exact = r;
+    llvm::Value *splat = llvm::getSplatValue(v);
+    llvm::Value *a = nullptr, *b = nullptr;
+    if (llvm::Constant *c = llvm::dyn_cast<llvm::Constant>(v)) {
+        llvm::ConstantRange lanes = llvm::ConstantRange::getEmpty(r.getBitWidth());
+        unsigned n = llvm::isa<llvm::FixedVectorType>(c->getType())
+                         ? llvm::cast<llvm::FixedVectorType>(c->getType())->getNumElements()
+                         : 1;
+        for (unsigned i = 0; i < n; ++i) {
+            llvm::ConstantInt *lane = llvm::dyn_cast_or_null<llvm::ConstantInt>(n == 1 ? c : c->getAggregateElement(i));
+            if (lane == nullptr) {
+                return r;
+            }
+            lanes = lanes.unionWith(llvm::ConstantRange(lane->getValue()), llvm::ConstantRange::Signed);
+        }
+        exact = lanes;
+    } else if (splat != nullptr) {
+        exact = lSignedRange(splat, DL, depth + 1);
+    } else if (match(v, m_SExt(m_Value(a)))) {
+        exact = lSignedRange(a, DL, depth + 1).signExtend(r.getBitWidth());
+    } else if (match(v, m_ZExt(m_Value(a)))) {
+        exact = lSignedRange(a, DL, depth + 1).zeroExtend(r.getBitWidth());
+    } else if (match(v, m_Add(m_Value(a), m_Value(b)))) {
+        exact = lSignedRange(a, DL, depth + 1).add(lSignedRange(b, DL, depth + 1));
+    } else if (match(v, m_Sub(m_Value(a), m_Value(b)))) {
+        exact = lSignedRange(a, DL, depth + 1).sub(lSignedRange(b, DL, depth + 1));
+    } else if (match(v, m_Mul(m_Value(a), m_Value(b)))) {
+        exact = lSignedRange(a, DL, depth + 1).multiply(lSignedRange(b, DL, depth + 1));
+    } else if (match(v, m_Shl(m_Value(a), m_Value(b)))) {
+        exact = lSignedRange(a, DL, depth + 1).shl(lSignedRange(b, DL, depth + 1));
+    }
+    return r.intersectWith(exact, llvm::ConstantRange::Signed);
+}
+
+/** The signed range of v, a 32-bit integer or vector of them
+    (lSignedRange()), sign extended to 64 bits. */
+static llvm::ConstantRange lSignedRange64(llvm::Value *v, const llvm::DataLayout &DL) {
+    return lSignedRange(v, DL, 0).signExtend(64);
+}
+
+/** True if the range of 64-bit values r holds only values of a signed i32. */
+static bool lFitsInt32(const llvm::ConstantRange &r) {
+    return r.getSignedMin().isSignedIntN(32) && r.getSignedMax().isSignedIntN(32);
+}
+
+/** Sets operand i of call to v. Drops the attributes of the call on the
+    operand that constrain its value, which describe the value it replaces,
+    and those that don't apply to the type of v; the ABI attributes, such as
+    inreg, stay. */
+static void lSetArgOperand(llvm::CallInst *call, unsigned i, llvm::Value *v) {
+    static const llvm::Attribute::AttrKind valueAttrs[] = {llvm::Attribute::NoUndef,
+                                                           llvm::Attribute::NonNull,
+                                                           llvm::Attribute::Alignment,
+                                                           llvm::Attribute::Dereferenceable,
+                                                           llvm::Attribute::DereferenceableOrNull,
+                                                           llvm::Attribute::Range,
+                                                           llvm::Attribute::NoFPClass};
+    llvm::AttributeMask drop = llvm::AttributeFuncs::typeIncompatible(v->getType(), call->getParamAttributes(i));
+    for (llvm::Attribute::AttrKind kind : valueAttrs) {
+        drop.addAttribute(kind);
+    }
+    call->setArgOperand(i, v);
+    call->removeParamAttrs(i, drop);
+}
+
+/** For a factored scatter call with 32-bit offsets of a target whose builtin
+    comes from builtins/generic.ispc (lHasGenericIspcBuiltin()): passes the
+    offsets as offset * scale + delta, summed at 32 bits, with a scale of 1
+    and no delta, where the ranges of the operands prove that neither the
+    product nor the sum overflows. The builtin computes the address at 64
+    bits, so that it doesn't wrap where the 32-bit sum would (#4025), and once
+    its own code adds the delta to the base, the offsets and the delta can't
+    be added at 32 bits after inlining. Summed first, the code generator can
+    use 32-bit multiply-adds (NEON umlal) and extend the sum once, as the
+    32-bit address computation did before #4025. */
+static void lSumFactoredScatterOffsets(llvm::CallInst *call, const MemoryOp *op) {
+    if (op->kind() != MemoryOpKind::Scatter || op->form() != MemoryOpForm::Factored || op->offsetBits() != 32 ||
+        !lHasGenericIspcBuiltin(op)) {
+        return;
+    }
+    const MemoryOpLayout &L = op->layout;
+    llvm::Value *offset = call->getArgOperand(L.offsets);
+    llvm::Value *scale = call->getArgOperand(L.scale);
+    llvm::Value *delta = call->getArgOperand(L.delta);
+    if (match(scale, m_One()) && match(delta, m_Zero())) {
+        return;
+    }
+    const llvm::DataLayout &DL = call->getModule()->getDataLayout();
+    llvm::ConstantRange products = lSignedRange64(offset, DL).multiply(lSignedRange64(scale, DL));
+    if (!lFitsInt32(products) || !lFitsInt32(products.add(lSignedRange64(delta, DL)))) {
+        return;
+    }
+    llvm::IRBuilder<> B(call);
+    unsigned lanes = llvm::cast<llvm::FixedVectorType>(offset->getType())->getNumElements();
+    llvm::Value *product = B.CreateMul(offset, B.CreateVectorSplat(lanes, scale), "", false, true);
+    lSetArgOperand(call, L.offsets, B.CreateNSWAdd(product, delta, llvm::Twine(offset->getName()) + "_sum"));
+    lSetArgOperand(call, L.scale, llvm::ConstantInt::get(scale->getType(), 1));
+    lSetArgOperand(call, L.delta, llvm::Constant::getNullValue(delta->getType()));
+}
+
 static bool lReplacePseudoGS(llvm::CallInst *callInst) {
     const MemoryOp *op = LookupMemoryOp(callInst->getCalledFunction()->getName());
     if (op == nullptr || op->flavor() != MemoryOpFlavor::Pseudo ||
@@ -192,9 +342,28 @@ static bool lReplacePseudoGS(llvm::CallInst *callInst) {
     bool gotPosition = LLVMGetSourcePosFromMetadata(callInst, &pos);
 
     llvm::Module *M = callInst->getModule();
+    // The general pseudo forms take a vector of pointers, their lowerings
+    // integers: of the pointer width for gathers and scatters, of 64 bits
+    // for prefetches.
+    llvm::Value *ints = nullptr;
+    if (op->form() == MemoryOpForm::General && op->offsetBits() == 0) {
+        llvm::Value *ptrs = callInst->getArgOperand(op->layout.addresses);
+        const llvm::DataLayout &DL = M->getDataLayout();
+        unsigned bits = isPrefetch ? 64 : DL.getPointerSizeInBits(ptrs->getType()->getPointerAddressSpace());
+        lowered.offsetBits = bits;
+        llvm::Type *intType =
+            llvm::FixedVectorType::get(llvm::IntegerType::get(M->getContext(), bits),
+                                       llvm::cast<llvm::FixedVectorType>(ptrs->getType())->getNumElements());
+        ints = new llvm::PtrToIntInst(ptrs, intType, llvm::Twine(ptrs->getName()) + "_ptr2int",
+                                      ISPC_INSERTION_POINT_INSTRUCTION(callInst));
+    }
     llvm::Function *target = GetMemoryOpFunction(M, lowered);
     Assert(target != nullptr);
     callInst->setCalledFunction(target);
+    if (ints != nullptr) {
+        lSetArgOperand(callInst, op->layout.addresses, ints);
+    }
+    lSumFactoredScatterOffsets(callInst, op);
     // Check for alloca and if not alloca - generate __gather and change arguments
     if (gotPosition && (g->target->getVectorWidth() > 1) && (g->opt.level > 0)) {
         if (isGather) {
@@ -261,36 +430,6 @@ static bool lIsPerLaneStore(const MemoryOp *op, llvm::CallInst *call) {
     return true;
 }
 
-/** True if the builtin that the target had for this emulated gather or
-    lane-by-lane scatter came from builtins/generic.ispc: its addresses are
-    the base plus the offsets added as integers, and it accesses the lanes
-    with byte alignment. The other builtins (util.m4, util-xe.m4) used
-    getelementptr and the alignment of the element. The lowering builds the
-    addresses and alignment of each one as the builtin it replaces did, so it
-    changes only which lanes access memory:
-
-        targets                  factored       base+offsets gathers
-        x86, NEON, WebAssembly   util.m4        generic.ispc; util.m4 on x86
-                                                with gathers
-        Xe                       util-xe.m4     the gathers of the target
-        generic, RISC-V, VSX     generic.ispc   generic.ispc
-
-    The scatters and masked stores that the x86 targets store lane by lane
-    (lIsPerLaneStore()) came from util.m4. */
-static bool lHasGenericIspcBuiltin(const MemoryOp *op) {
-    ISPCTarget target = g->target->getISPCTarget();
-    bool x86 = ISPCTargetIsX86(target);
-    bool m4 = x86 || ISPCTargetIsNeon(target) || ISPCTargetIsWasm(target) || ISPCTargetIsGen(target);
-    if (op->form() == MemoryOpForm::Factored) {
-        return !m4;
-    }
-    if (op->form() == MemoryOpForm::BaseOffsets) {
-        Assert(op->kind() == MemoryOpKind::Gather);
-        return !ISPCTargetIsGen(target) && !(x86 && g->target->hasGather());
-    }
-    return false;
-}
-
 /** The alignment of the lane accesses of an emulated memory operation on
     elements of type elt, see lHasGenericIspcBuiltin(). */
 static llvm::Align lLaneAlign(const llvm::DataLayout &DL, const MemoryOp *op, llvm::Type *elt) {
@@ -313,18 +452,16 @@ static llvm::Value *lExtendTo64(llvm::IRBuilder<> &B, llvm::Value *v, bool nonNe
 }
 
 /** The address base + offset * scale + delta of one lane of a gather or
-    scatter, computed as the builtin it replaces did (lHasGenericIspcBuiltin()).
-    The builtins of generic.ispc and the base+offsets gathers of util.m4 and
-    util-xe.m4 compute offset * scale + delta at the width of the offsets and
-    sign extend it; with 64-bit offsets, generic.ispc sign extends the scale
-    and util.m4 and util-xe.m4 zero extend it. generic.ispc then adds the
-    result to the base as integers: the address is not based on the base,
+    scatter, computed as the builtin it replaces did (lHasGenericIspcBuiltin()):
+    the offset, the scale and the delta are sign extended to 64 bits and the
+    offset is scaled after the extension, so the address doesn't wrap where
+    the 32-bit product would. The builtins of util.m4 and util-xe.m4 add the
+    offset and the delta to the base with getelementptr. Those of generic.ispc
+    add them to the base as integers: the address is not based on the base,
     which ImproveMemoryOps may have recovered from integer arithmetic that
     reaches another object (#3983), so alias analysis doesn't take it as an
-    access of the base. The other builtins of util.m4 sign
-    extend each operand and scale after the extension, as the hardware does.
-    With vectors of offsets and deltas, it is the vector of the addresses of
-    all lanes. */
+    access of the base. With vectors of offsets and deltas, it is the vector
+    of the addresses of all lanes. */
 static llvm::Value *lOffsetAddress(llvm::IRBuilder<> &B, llvm::CallInst *call, const MemoryOp *op, llvm::Value *offset,
                                    llvm::Value *delta, bool offsetNonNegative = false, bool deltaNonNegative = false) {
     const MemoryOpLayout &L = op->layout;
@@ -335,29 +472,22 @@ static llvm::Value *lOffsetAddress(llvm::IRBuilder<> &B, llvm::CallInst *call, c
         scale = B.CreateVectorSplat(vt->getNumElements(), scale);
     }
     llvm::Type *offset64 = offset->getType()->getWithNewBitWidth(64);
-    bool generic = lHasGenericIspcBuiltin(op);
-    if (generic || (op->kind() == MemoryOpKind::Gather && op->form() == MemoryOpForm::BaseOffsets)) {
-        llvm::Value *bytes = B.CreateMul(offset, generic ? B.CreateSExtOrTrunc(scale, offset->getType())
-                                                         : B.CreateZExtOrTrunc(scale, offset->getType()));
-        if (delta != nullptr) {
-            bytes = B.CreateAdd(bytes, delta);
-        }
-        bytes = B.CreateSExt(bytes, offset64);
-        if (!generic) {
-            return B.CreateGEP(B.getInt8Ty(), base, bytes);
-        }
-        llvm::Value *address = B.CreatePtrToInt(base, B.getInt64Ty());
-        llvm::Type *ptrType = base->getType();
-        if (vt != nullptr) {
-            address = B.CreateVectorSplat(vt->getNumElements(), address);
-            ptrType = llvm::FixedVectorType::get(ptrType, vt->getNumElements());
-        }
-        return B.CreateIntToPtr(B.CreateAdd(address, bytes), ptrType);
-    }
     llvm::Value *offsetBytes = lExtendTo64(B, offset, offsetNonNegative);
     offsetBytes = B.CreateMul(offsetBytes, B.CreateSExt(scale, offset64));
-    llvm::Value *ptr = B.CreateGEP(B.getInt8Ty(), base, offsetBytes);
-    return delta == nullptr ? ptr : B.CreateGEP(B.getInt8Ty(), ptr, lExtendTo64(B, delta, deltaNonNegative));
+    if (!lHasGenericIspcBuiltin(op)) {
+        llvm::Value *ptr = B.CreateGEP(B.getInt8Ty(), base, offsetBytes);
+        return delta == nullptr ? ptr : B.CreateGEP(B.getInt8Ty(), ptr, lExtendTo64(B, delta, deltaNonNegative));
+    }
+    if (delta != nullptr) {
+        offsetBytes = B.CreateAdd(offsetBytes, lExtendTo64(B, delta, deltaNonNegative));
+    }
+    llvm::Value *address = B.CreatePtrToInt(base, B.getInt64Ty());
+    llvm::Type *ptrType = base->getType();
+    if (vt != nullptr) {
+        address = B.CreateVectorSplat(vt->getNumElements(), address);
+        ptrType = llvm::FixedVectorType::get(ptrType, vt->getNumElements());
+    }
+    return B.CreateIntToPtr(B.CreateAdd(address, offsetBytes), ptrType);
 }
 
 /** True if v is a vector constant whose elements are all non-negative

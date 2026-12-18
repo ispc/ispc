@@ -2,9 +2,10 @@
 // A store through origin + integer distance reaches destination: the reload
 // must see it. SSE4 exercises the store kernels; AVX2 and generic exercise
 // the all-off same-block mask, the partial foreach iterations and the gather
-// reload. Check untouched bytes/objects too. The failing cases are
-// address-gap-provenance*.ispc: the same-block (n >= 1) and full-foreach
-// stores on AVX2 and generic, and the gather reload on SSE4.
+// reload, and generic also the same-block store. Check untouched
+// bytes/objects too. The failing cases are address-gap-provenance*.ispc: the
+// same-block (n >= 1) store on AVX2, the full-foreach stores on AVX2 and
+// generic, and the gather reload on SSE4.
 
 // RUN: %{ispc} --pic --target=sse4-i32x4 -O2 --woff -h %t-sse4.h %S/address-provenance.inc -o %t-sse4.o
 // RUN: %{cc} -O2 -x c -c %S/address-provenance.inc --include %t-sse4.h -o %t-sse4.c.o
@@ -29,6 +30,7 @@
 // RUN: %{cc} -O2 -x c -c %S/address-provenance.inc --include %t-generic.h -o %t-generic.c.o
 // RUN: %{cc} %t-generic.o %t-generic.c.o -o %t-generic.bin
 // RUN: %t-generic.bin same_block_off
+// RUN: %t-generic.bin same_block
 // RUN: %t-generic.bin across_blocks
 // RUN: %t-generic.bin gather_reload
 

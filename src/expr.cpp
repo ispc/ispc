@@ -15,6 +15,7 @@
 #include "func.h"
 #include "llvmutil.h"
 #include "module.h"
+#include "opt/MemoryOpRegistry.h"
 #include "sym.h"
 #include "type.h"
 #include "util.h"
@@ -4349,6 +4350,17 @@ static bool lIsImmArgParam(const llvm::Value *callee, unsigned int i) {
            func->hasParamAttribute(i, llvm::Attribute::ImmArg);
 }
 
+/** Returns true if parameter i of the called function is the addresses of a
+    pseudo gather, scatter or prefetch, which may point to any address space. */
+static bool lIsPseudoAddressesParam(const llvm::Value *callee, unsigned int i) {
+    const llvm::Function *func = llvm::dyn_cast<llvm::Function>(callee);
+    if (func == nullptr) {
+        return false;
+    }
+    const MemoryOp *op = LookupMemoryOp(func->getName());
+    return op != nullptr && op->flavor() == MemoryOpFlavor::Pseudo && op->layout.addresses == (int)i;
+}
+
 // Converts a value passed to or returned from an LLVM intrinsic to the given
 // type. ISPC pads uniform short vectors (see VectorType::getVectorMemoryCount()),
 // so they are shortened to the width of the intrinsic and padded back, and
@@ -4440,7 +4452,26 @@ llvm::Value *FunctionCallExpr::GetValue(FunctionEmitContext *ctx) const {
         }
 
         // Do whatever type conversion is needed
+        Expr *origArgExpr = argExpr;
         argExpr = TypeConvertExpr(argExpr, paramType, "function call argument");
+        // The addresses of a pseudo gather, scatter or prefetch keep their
+        // address space here and are cast to the one of the parameter below,
+        // as in the gathers and scatters that ispc emits; the conversion to
+        // the parameter type above only checks the argument. An array, also
+        // through a reference, decays to the pointer to its first element, in
+        // its own address space.
+        const Type *argType = origArgExpr->GetType();
+        const PointerType *argPtrType = argType ? CastType<PointerType>(argType->GetReferenceTarget()) : nullptr;
+        Expr *addresses = origArgExpr;
+        if (argPtrType == nullptr) {
+            if (CastType<ReferenceType>(argType) != nullptr) {
+                addresses = new RefDerefExpr(origArgExpr, origArgExpr->pos);
+            }
+            argPtrType = lArrayDecayPointer(addresses);
+        }
+        if (argExpr != nullptr && argPtrType != nullptr && lIsPseudoAddressesParam(callee, i)) {
+            argExpr = TypeConvertExpr(addresses, argPtrType->GetAsVaryingType(), "function call argument");
+        }
         if (argExpr != nullptr && lIsImmArgParam(callee, i)) {
             // Fold the conversion of a constant (e.g. int to bool), so that
             // the intrinsic gets an immediate value.
@@ -4480,6 +4511,10 @@ llvm::Value *FunctionCallExpr::GetValue(FunctionEmitContext *ctx) const {
             // something went wrong in evaluating the argument's
             // expression, so give up on this
             return nullptr;
+        }
+        if (lIsPseudoAddressesParam(callee, i)) {
+            llvm::Type *paramType = llvm::cast<llvm::Function>(callee)->getFunctionType()->getParamType(i);
+            argValue = ctx->CastToPseudoAddresses(argValue, paramType);
         }
 
         argVals.push_back(argValue);

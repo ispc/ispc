@@ -50,3 +50,22 @@ define <4 x i32> @coalesce_negative_scale(ptr %base, i64 %x) {
   %r = add <4 x i32> %a, %b
   ret <4 x i32> %r
 }
+
+; With 32-bit offsets, the offset and the scale are sign extended to 64 bits
+; before they are multiplied, as the lowering (__gather_elt32_*) does: the
+; 32-bit product may wrap.
+; COAL-LABEL: define <4 x i32> @coalesce_32bit_offsets(
+; COAL-DAG: [[X:%.*]] = sext i32 %x to i64
+; COAL-DAG: [[S:%.*]] = sext i32 4 to i64
+; COAL: mul i64 [[X]], [[S]]
+; COAL-NOT: call
+; COAL: ret
+declare <4 x i32> @__pseudo_gather_factored_base_offsets32_i32(ptr, <4 x i32>, i32, <4 x i32>, <4 x i32>)
+define <4 x i32> @coalesce_32bit_offsets(ptr %base, i32 %x) {
+  %xi = insertelement <4 x i32> poison, i32 %x, i32 0
+  %xs = shufflevector <4 x i32> %xi, <4 x i32> poison, <4 x i32> zeroinitializer
+  %a = call <4 x i32> @__pseudo_gather_factored_base_offsets32_i32(ptr %base, <4 x i32> %xs, i32 4, <4 x i32> <i32 0, i32 8, i32 16, i32 24>, <4 x i32> splat (i32 -1))
+  %b = call <4 x i32> @__pseudo_gather_factored_base_offsets32_i32(ptr %base, <4 x i32> %xs, i32 4, <4 x i32> <i32 4, i32 12, i32 20, i32 28>, <4 x i32> splat (i32 -1))
+  %r = add <4 x i32> %a, %b
+  ret <4 x i32> %r
+}

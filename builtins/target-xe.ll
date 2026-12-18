@@ -1148,20 +1148,16 @@ ifelse(WIDTH, 32,`
 
 define <WIDTH x $1>
 @__gather_base_offsets32_$1(i8 * %ptr, i32 %offset_scale, <WIDTH x i32> %offsets, <WIDTH x MASK> %vecmask) nounwind readonly alwaysinline {
-  %scale = insertelement <WIDTH x i32> poison, i32 %offset_scale, i32 0
-  %scale_shuffle = shufflevector <WIDTH x i32> %scale, <WIDTH x i32> poison, <WIDTH x i32> zeroinitializer
-  %new_offsets_scaled = mul <WIDTH x i32> %offsets, %scale_shuffle
-  %ptr_to_int = ptrtoint i8* %ptr to i32
-  %base = insertelement <WIDTH x i32> poison, i32 %ptr_to_int, i32 0
-  %shuffle = shufflevector <WIDTH x i32> %base, <WIDTH x i32> poison, <WIDTH x i32> zeroinitializer
-  %new_offsets = add <WIDTH x i32> %new_offsets_scaled, %shuffle
-  %res = call <WIDTH x $1> @__gather32_$1(<WIDTH x i32> %new_offsets, <WIDTH x MASK> %vecmask)
+  ;; The pointers are 64-bit: the offsets are sign extended and scaled at 64
+  ;; bits, and added to the whole base.
+  %offsets64 = sext <WIDTH x i32> %offsets to <WIDTH x i64>
+  %res = call <WIDTH x $1> @__gather_base_offsets64_$1(i8 * %ptr, i32 %offset_scale, <WIDTH x i64> %offsets64, <WIDTH x MASK> %vecmask)
   ret <WIDTH x $1> %res
 }
 
 define <WIDTH x $1>
 @__gather_base_offsets64_$1(i8 * %ptr, i32 %offset_scale, <WIDTH x i64> %offsets, <WIDTH x MASK> %vecmask) nounwind readonly alwaysinline {
-  %offset_scale64 = zext i32 %offset_scale to i64
+  %offset_scale64 = sext i32 %offset_scale to i64
   %scale = insertelement <WIDTH x i64> poison, i64 %offset_scale64, i32 0
   %scale_shuffle = shufflevector <WIDTH x i64> %scale, <WIDTH x i64> poison, <WIDTH x i32> zeroinitializer
   %new_offsets_scaled = mul <WIDTH x i64> %offsets, %scale_shuffle
@@ -1245,20 +1241,15 @@ ifelse(WIDTH, 32,`
 ')
 define void
 @__scatter_base_offsets32_$1(i8* %ptr, i32 %offset_scale, <WIDTH x i32> %offsets, <WIDTH x $1> %vals, <WIDTH x MASK> %vecmask) nounwind {
-  %scale = insertelement <WIDTH x i32> poison, i32 %offset_scale, i32 0
-  %scale_shuffle = shufflevector <WIDTH x i32> %scale, <WIDTH x i32> poison, <WIDTH x i32> zeroinitializer
-  %new_offsets_scaled = mul <WIDTH x i32> %offsets, %scale_shuffle
-  %ptr_to_int = ptrtoint i8* %ptr to i32
-  %base = insertelement <WIDTH x i32> poison, i32 %ptr_to_int, i32 0
-  %shuffle = shufflevector <WIDTH x i32> %base, <WIDTH x i32> poison, <WIDTH x i32> zeroinitializer
-  %new_offsets = add <WIDTH x i32> %new_offsets_scaled, %shuffle
-  call void @__scatter32_$1(<WIDTH x i32> %new_offsets, <WIDTH x $1> %vals, <WIDTH x MASK> %vecmask)
+  ;; As __gather_base_offsets32: at 64 bits, from the whole base.
+  %offsets64 = sext <WIDTH x i32> %offsets to <WIDTH x i64>
+  call void @__scatter_base_offsets64_$1(i8* %ptr, i32 %offset_scale, <WIDTH x i64> %offsets64, <WIDTH x $1> %vals, <WIDTH x MASK> %vecmask)
   ret void
 }
 
 define void
 @__scatter_base_offsets64_$1(i8* %ptr, i32 %offset_scale, <WIDTH x i64> %offsets, <WIDTH x $1> %vals, <WIDTH x MASK> %vecmask) nounwind {
-  %offset_scale64 = zext i32 %offset_scale to i64
+  %offset_scale64 = sext i32 %offset_scale to i64
   %scale = insertelement <WIDTH x i64> poison, i64 %offset_scale64, i32 0
   %scale_shuffle = shufflevector <WIDTH x i64> %scale, <WIDTH x i64> poison, <WIDTH x i32> zeroinitializer
   %new_offsets_scaled = mul <WIDTH x i64> %offsets, %scale_shuffle
