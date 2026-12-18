@@ -1,5 +1,5 @@
 // Check that there is no crash when using sizeof in global variables (#3084).
-// RUN: %{ispc} %s --target=host --nostdlib --nowrap -o %t.ll --emit-llvm-text 2>&1 | FileCheck %s
+// RUN: %{ispc} %s --target=host --nostdlib --nowrap -o %t.ll --emit-llvm-text 2>&1 | FileCheck %s --allow-empty
 
 // CHECK-NOT: FATAL ERROR:
 

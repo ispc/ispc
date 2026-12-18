@@ -34,6 +34,7 @@
 #include <set>
 #include <sstream>
 #include <stdio.h>
+#include <type_traits>
 #include <utility>
 
 #include <llvm/ExecutionEngine/GenericValue.h>
@@ -5048,7 +5049,7 @@ static std::pair<llvm::Constant *, bool> lGetExprListConstant(const Type *type, 
                 AssertPos(pos, m->errorCount > 0);
                 return std::pair<llvm::Constant *, bool>(nullptr, false);
             }
-            llvm::Type *llvmType = elementType->LLVMType(g->ctx);
+            llvm::Type *llvmType = isStorageType ? elementType->LLVMStorageType(g->ctx) : elementType->LLVMType(g->ctx);
             if (llvmType == nullptr) {
                 AssertPos(pos, m->errorCount > 0);
                 return std::pair<llvm::Constant *, bool>(nullptr, false);
@@ -5059,13 +5060,16 @@ static std::pair<llvm::Constant *, bool> lGetExprListConstant(const Type *type, 
         }
     }
 
+    // For a storage request the elements, also the omitted ones above, are
+    // constants of their storage types, in which a bool is i8, so the
+    // aggregate is built in its storage type too.
+    llvm::Type *lt = isStorageType ? type->LLVMStorageType(g->ctx) : type->LLVMType(g->ctx);
     if (CastType<StructType>(type) != nullptr) {
-        llvm::StructType *llvmStructType = llvm::dyn_cast<llvm::StructType>(collectionType->LLVMType(g->ctx));
+        llvm::StructType *llvmStructType = llvm::dyn_cast<llvm::StructType>(lt);
         AssertPos(pos, llvmStructType != nullptr);
         return std::pair<llvm::Constant *, bool>(llvm::ConstantStruct::get(llvmStructType, cv),
                                                  isNotValidForMultiTargetGlobal);
     } else {
-        llvm::Type *lt = type->LLVMType(g->ctx);
         llvm::ArrayType *lat = llvm::dyn_cast<llvm::ArrayType>(lt);
         if (lat != nullptr) {
             return std::pair<llvm::Constant *, bool>(llvm::ConstantArray::get(lat, cv), isNotValidForMultiTargetGlobal);
@@ -6860,7 +6864,12 @@ template <typename To> static inline void lConvertElement(llvm::APFloat from, To
 /** When converting numeric types to floating types, create new APFloat. */
 template <typename From>
 static inline void lConvertElement(From from, std::vector<llvm::APFloat> &to, llvm::Type *type) {
-    to.emplace_back(lCreateAPFloat((double)from, type));
+    // Rounded once, to the precision of type: a 64-bit integer converted
+    // through double could round twice.
+    llvm::APFloat value(type->getFltSemantics());
+    value.convertFromAPInt(llvm::APInt(sizeof(From) * 8, (uint64_t)from, std::is_signed<From>::value),
+                           std::is_signed<From>::value, llvm::APFloat::rmNearestTiesToEven);
+    to.push_back(value);
 }
 
 /** floating types -> floating types requires conversion. */
@@ -7017,12 +7026,13 @@ int ConstExpr::Count() const { return GetType()->IsVaryingType() ? g->target->ge
 
 static std::pair<llvm::Constant *, bool> lGetConstExprConstant(const Type *constType, const ConstExpr *cExpr,
                                                                bool isStorageType) {
-    // Caller shouldn't be trying to stuff a varying value here into a
-    // constant type.
+    // A varying value isn't a constant of a uniform type. A single value in
+    // braces, as in { (varying int)4 }, gets here without the conversion
+    // that diagnoses it.
     SourcePos pos = cExpr->pos;
     bool isNotValidForMultiTargetGlobal = false;
-    if (constType->IsUniformType()) {
-        AssertPos(pos, cExpr->Count() == 1);
+    if (constType->IsUniformType() && cExpr->GetType()->IsVaryingType()) {
+        return std::pair<llvm::Constant *, bool>(nullptr, false);
     }
 
     constType = constType->GetAsNonConstType();
@@ -8777,21 +8787,50 @@ static llvm::Constant *lConvertPointerConstant(llvm::Constant *c, const Type *co
     return lSmearConstant(lInAddressSpaceOf(c, constType->LLVMType(g->ctx)), constType);
 }
 
+/** If cast converts a uniform scalar to the uniform short vector type
+    constType, the constant of its operand converted to the element type and
+    splat to every element, in the storage representation if isStorageType
+    is set. A null constant if it doesn't or the operand isn't a constant. */
+static std::pair<llvm::Constant *, bool> lSplatConstant(const TypeCastExpr *cast, const Type *constType,
+                                                        bool isStorageType) {
+    const VectorType *vt = CastType<VectorType>(constType);
+    const Type *fromType = cast->expr != nullptr ? cast->expr->GetType() : nullptr;
+    if (vt == nullptr || !vt->IsUniformType() || fromType == nullptr || !fromType->IsUniformType() ||
+        CastType<VectorType>(fromType) != nullptr) {
+        return std::pair<llvm::Constant *, bool>(nullptr, false);
+    }
+    const Type *elementType = vt->GetElementType();
+    std::pair<llvm::Constant *, bool> element =
+        isStorageType ? cast->expr->GetStorageConstant(elementType) : cast->expr->GetConstant(elementType);
+    llvm::FixedVectorType *vecType = llvm::dyn_cast_or_null<llvm::FixedVectorType>(
+        isStorageType ? vt->LLVMStorageType(g->ctx) : vt->LLVMType(g->ctx));
+    if (element.first == nullptr || vecType == nullptr || element.first->getType() != vecType->getElementType()) {
+        return std::pair<llvm::Constant *, bool>(nullptr, false);
+    }
+    return std::pair<llvm::Constant *, bool>(llvm::ConstantVector::getSplat(vecType->getElementCount(), element.first),
+                                             element.second);
+}
+
 std::pair<llvm::Constant *, bool> TypeCastExpr::GetConstant(const Type *constType) const {
     // We don't need to worry about most the basic cases where the type
     // cast can resolve to a constant here, since the
     // TypeCastExpr::Optimize() method generally ends up doing the type
     // conversion and returning a ConstExpr, which in turn will have its
     // GetConstant() method called.  However, because ConstExpr currently
-    // can't represent pointer values, we have to handle a few cases
-    // related to pointers here:
+    // can't represent pointer values or short vectors, we have to handle a
+    // few cases here:
     //
     // 1. Null pointer (nullptr, 0) valued initializers
     // 2. Converting function types to pointer-to-function types
     // 3. And converting these from uniform to the varying/soa equivalents.
+    // 4. Converting a uniform scalar to a uniform short vector, splat to
+    //    every element.
     //
 
-    if ((CastType<PointerType>(constType) == nullptr) && (llvm::dyn_cast<SizeOfExpr>(expr) == nullptr)) {
+    if (CastType<VectorType>(constType) != nullptr) {
+        return lSplatConstant(this, constType, false);
+    }
+    if (CastType<PointerType>(constType) == nullptr) {
         return std::pair<llvm::Constant *, bool>(nullptr, false);
     }
 
@@ -8816,6 +8855,13 @@ std::pair<llvm::Constant *, bool> TypeCastExpr::GetConstant(const Type *constTyp
     std::pair<llvm::Constant *, bool> cPair = expr->GetConstant(constType->GetAsUniformType());
     llvm::Constant *c = cPair.first;
     return std::pair<llvm::Constant *, bool>(lConvertPointerConstant(c, constType), cPair.second);
+}
+
+std::pair<llvm::Constant *, bool> TypeCastExpr::GetStorageConstant(const Type *constType) const {
+    if (CastType<VectorType>(constType) != nullptr) {
+        return lSplatConstant(this, constType, true);
+    }
+    return GetConstant(constType);
 }
 
 ///////////////////////////////////////////////////////////////////////////
@@ -9421,7 +9467,27 @@ Expr *SizeOfExpr::TypeCheck() {
     return this;
 }
 
-Expr *SizeOfExpr::Optimize() { return this; }
+Expr *SizeOfExpr::Optimize() {
+    // The size is a constant once the type is complete, so it is folded here
+    // and then converts and initializes as any other integer constant does.
+    // Each target of a multi-target compilation folds it to its own size,
+    // and a global that isn't static is checked to have the same initializer
+    // on all of them.
+    const Type *t = expr ? expr->GetType() : type;
+    if (t == nullptr || t->IsDependent()) {
+        return this;
+    }
+    llvm::Type *llvmType = t->GetReferenceTarget()->LLVMType(g->ctx);
+    if (llvmType == nullptr || !llvmType->isSized()) {
+        return this;
+    }
+    uint64_t byteSize = g->target->getDataLayout()->getTypeStoreSize(llvmType);
+    const Type *sizeType = GetType();
+    if (Type::Equal(sizeType, AtomicType::UniformUInt32)) {
+        return new ConstExpr(sizeType, (uint32_t)byteSize, pos);
+    }
+    return new ConstExpr(sizeType, byteSize, pos);
+}
 
 int SizeOfExpr::EstimateCost() const { return 0; }
 
@@ -9434,31 +9500,6 @@ SizeOfExpr *SizeOfExpr::Instantiate(TemplateInstantiation &templInst) const {
         return nullptr;
     }
     return new SizeOfExpr(type->ResolveDependence(templInst), pos);
-}
-
-std::pair<llvm::Constant *, bool> SizeOfExpr::GetConstant(const Type *rtype) const {
-    const Type *t = expr ? expr->GetType() : type;
-    if (t == nullptr) {
-        return std::pair<llvm::Constant *, bool>(nullptr, false);
-    }
-
-    if (CastType<ReferenceType>(t) != nullptr) {
-        t = t->GetReferenceTarget();
-    }
-
-    bool isNotValidForMultiTargetGlobal = false;
-    if (t->IsVaryingType()) {
-        isNotValidForMultiTargetGlobal = true;
-    }
-
-    llvm::Type *llvmType = t->LLVMType(g->ctx);
-    if (llvmType == nullptr) {
-        return std::pair<llvm::Constant *, bool>(nullptr, false);
-    }
-
-    uint64_t byteSize = g->target->getDataLayout()->getTypeStoreSize(llvmType);
-    return std::pair<llvm::Constant *, bool>(llvm::ConstantInt::get(rtype->LLVMType(g->ctx), byteSize),
-                                             isNotValidForMultiTargetGlobal);
 }
 
 ///////////////////////////////////////////////////////////////////////////
