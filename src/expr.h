@@ -1004,6 +1004,14 @@ void InitSymbol(AddressInfo *lvalue, const Type *symType, Expr *initExpr, Functi
 
 bool PossiblyResolveFunctionOverloads(Expr *expr, const Type *type);
 
+/** Returns the value in braces of an initializer list with one element for a
+    scalar, enum or pointer type other than SOA, as in C, which initializes the
+    variable as the value alone does, and initExpr otherwise. The elements of a
+    list for a struct, an array or a short vector are replaced in the same way,
+    at any depth, so that a single value in braces initializes an element as the
+    value does too. */
+Expr *RemoveScalarInitializerBraces(Expr *initExpr, const Type *type);
+
 /** This function encapsulates the common logic for looking up and calling
     overloaded operators when at least one of the operands is a struct type.
     It supports assign, unary and binary operators.
