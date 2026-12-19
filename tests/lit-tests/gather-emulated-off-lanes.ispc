@@ -95,7 +95,8 @@ unmasked int8 readable(int i) {
 // INDEX-NEXT: select <32 x i1> [[ON]], <32 x i32> %i, <32 x i32> [[SPLAT]]
 // A64: [[SHUF:%.*]] = call <16 x i8> @llvm.x86.ssse3.pshuf.b.128(
 // A64-NEXT: [[OFF32:%.*]] = bitcast <16 x i8> [[SHUF]] to <4 x i32>
-// A64-NEXT: sext <4 x i32> [[OFF32]] to <4 x i64>
+// A64-NEXT: [[OFF0:%.*]] = extractelement <4 x i32> [[OFF32]], i64 0
+// A64-NEXT: sext i32 [[OFF0]] to i64
 // CHECK: load i8
 unmasked int8 general(uniform int8 p[], int i) {
     int8 v = 0;

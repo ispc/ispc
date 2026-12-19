@@ -675,24 +675,26 @@ static void lAssembleResultVectors(const std::vector<CoalescedLoadOp> &loadOps,
         }
         // The code for 32 and 64 width may be triggered when --opt=disable-gathers option is used.
         case 32: {
-            llvm::Value *v1 = LLVMConcatVectors(vec4s[4 * i], vec4s[4 * i + 1], insertBefore);
-            llvm::Value *v2 = LLVMConcatVectors(vec4s[4 * i + 2], vec4s[4 * i + 3], insertBefore);
-            llvm::Value *v3 = LLVMConcatVectors(vec4s[4 * i + 4], vec4s[4 * i + 5], insertBefore);
-            llvm::Value *v4 = LLVMConcatVectors(vec4s[4 * i + 6], vec4s[4 * i + 7], insertBefore);
+            // Each result is 8 of the 4-wide vectors.
+            llvm::Value *v1 = LLVMConcatVectors(vec4s[8 * i], vec4s[8 * i + 1], insertBefore);
+            llvm::Value *v2 = LLVMConcatVectors(vec4s[8 * i + 2], vec4s[8 * i + 3], insertBefore);
+            llvm::Value *v3 = LLVMConcatVectors(vec4s[8 * i + 4], vec4s[8 * i + 5], insertBefore);
+            llvm::Value *v4 = LLVMConcatVectors(vec4s[8 * i + 6], vec4s[8 * i + 7], insertBefore);
             llvm::Value *res1 = LLVMConcatVectors(v1, v2, insertBefore);
             llvm::Value *res2 = LLVMConcatVectors(v3, v4, insertBefore);
             result = LLVMConcatVectors(res1, res2, insertBefore);
             break;
         }
         case 64: {
-            llvm::Value *v1 = LLVMConcatVectors(vec4s[4 * i], vec4s[4 * i + 1], insertBefore);
-            llvm::Value *v2 = LLVMConcatVectors(vec4s[4 * i + 2], vec4s[4 * i + 3], insertBefore);
-            llvm::Value *v3 = LLVMConcatVectors(vec4s[4 * i + 4], vec4s[4 * i + 5], insertBefore);
-            llvm::Value *v4 = LLVMConcatVectors(vec4s[4 * i + 6], vec4s[4 * i + 7], insertBefore);
-            llvm::Value *v5 = LLVMConcatVectors(vec4s[4 * i + 8], vec4s[4 * i + 9], insertBefore);
-            llvm::Value *v6 = LLVMConcatVectors(vec4s[4 * i + 10], vec4s[4 * i + 11], insertBefore);
-            llvm::Value *v7 = LLVMConcatVectors(vec4s[4 * i + 12], vec4s[4 * i + 13], insertBefore);
-            llvm::Value *v8 = LLVMConcatVectors(vec4s[4 * i + 14], vec4s[4 * i + 15], insertBefore);
+            // Each result is 16 of the 4-wide vectors.
+            llvm::Value *v1 = LLVMConcatVectors(vec4s[16 * i], vec4s[16 * i + 1], insertBefore);
+            llvm::Value *v2 = LLVMConcatVectors(vec4s[16 * i + 2], vec4s[16 * i + 3], insertBefore);
+            llvm::Value *v3 = LLVMConcatVectors(vec4s[16 * i + 4], vec4s[16 * i + 5], insertBefore);
+            llvm::Value *v4 = LLVMConcatVectors(vec4s[16 * i + 6], vec4s[16 * i + 7], insertBefore);
+            llvm::Value *v5 = LLVMConcatVectors(vec4s[16 * i + 8], vec4s[16 * i + 9], insertBefore);
+            llvm::Value *v6 = LLVMConcatVectors(vec4s[16 * i + 10], vec4s[16 * i + 11], insertBefore);
+            llvm::Value *v7 = LLVMConcatVectors(vec4s[16 * i + 12], vec4s[16 * i + 13], insertBefore);
+            llvm::Value *v8 = LLVMConcatVectors(vec4s[16 * i + 14], vec4s[16 * i + 15], insertBefore);
             llvm::Value *res1 = LLVMConcatVectors(v1, v2, insertBefore);
             llvm::Value *res2 = LLVMConcatVectors(v3, v4, insertBefore);
             llvm::Value *res3 = LLVMConcatVectors(v5, v6, insertBefore);
@@ -774,6 +776,26 @@ static void lExtractConstOffsets(const std::vector<llvm::CallInst *> &coalesceGr
     for (int i = 0; i < (int)constOffsets->size(); ++i) {
         (*constOffsets)[i] /= elementSize;
     }
+}
+
+/** True when the constant offsets of a factored gather are whole elements:
+    the loads that replace the gathers address elements from the base, so an
+    offset between two elements would be rounded to one of them. */
+static bool lConstOffsetsInElements(llvm::CallInst *gather) {
+    const uint64_t elementSize =
+        gather->getModule()->getDataLayout().getTypeStoreSize(gather->getType()->getScalarType());
+    int64_t elts[ISPC_MAX_NVEC];
+    int nElts = 0;
+    if (!LLVMExtractVectorInts(gather->getArgOperand(3), elts, &nElts)) {
+        return false;
+    }
+    // The elements are zero extended; the remainder by 4 or 8 is the same.
+    for (int i = 0; i < nElts; ++i) {
+        if ((uint64_t)elts[i] % elementSize != 0) {
+            return false;
+        }
+    }
+    return true;
 }
 
 /** The loads that replace a group of gathers, as a value. The gathers all
@@ -1030,6 +1052,13 @@ bool GatherCoalescePass::coalesceGathersFactored(llvm::BasicBlock &bb, MemoryPla
             continue;
         }
 
+        if (!lConstOffsetsInElements(callInst)) {
+            if (dump != nullptr) {
+                dump->printKeep(llvm::errs(), callInst, "offsets between elements");
+            }
+            continue;
+        }
+
         // coalesceGroup stores the set of gathers that we're going to try to
         // coalesce over
         std::vector<llvm::CallInst *> coalesceGroup;
@@ -1083,7 +1112,8 @@ bool GatherCoalescePass::coalesceGathersFactored(llvm::BasicBlock &bb, MemoryPla
             }
 
             if (base == fwdCall->getArgOperand(0) && variableOffsets == fwdCall->getArgOperand(1) &&
-                offsetScale == fwdCall->getArgOperand(2) && mask == fwdCall->getArgOperand(4)) {
+                offsetScale == fwdCall->getArgOperand(2) && mask == fwdCall->getArgOperand(4) &&
+                lConstOffsetsInElements(fwdCall)) {
                 Debug(fwdPos, "This gather can be coalesced.");
                 coalesceGroup.push_back(fwdCall);
                 // We deal with a group of instructions handled in a single pass of the optimization.

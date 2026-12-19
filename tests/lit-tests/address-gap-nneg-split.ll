@@ -2,13 +2,14 @@
 ; add i32 x, INT32_MIN wraps to zero, so the original offset is defined and
 ; zero. Splitting it into sext(x) + sext(INT32_MIN) gives -2^32.
 ; Unlike address-gap-minus-const.ispc, this exercises zext nneg, not sext.
+; The split across a sign extension, or a zext nneg, now requires the add to
+; be nsw.
 ; Accept either the original 64-bit %off or the 32-bit %sum itself: nneg
 ; bounds the sum below 2^31. Tie the call operand to those values so dropping
 ; the constant and passing %x cannot satisfy the check.
 ;
 ; RUN: %{ispc-opt} --target=sse4-i32x4 --addressing=64 --passes=improve-memory-ops %s -o - | FileCheck %s
 ; REQUIRES: X86_ENABLED
-; XFAIL: *
 
 declare <4 x i8> @__pseudo_gather_factored_base_offsets64_i8(ptr, <4 x i64>, i32, <4 x i64>, <4 x i32>)
 declare <4 x i8> @__pseudo_gather_factored_base_offsets32_i8(ptr, <4 x i32>, i32, <4 x i32>, <4 x i32>)

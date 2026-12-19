@@ -402,6 +402,11 @@ void ispc::Optimize(llvm::Module *module, int optLevel) {
         optPM.addFunctionPass(llvm::SROAPass(llvm::SROAOptions::ModifyCFG));
         optPM.addFunctionPass(llvm::EarlyCSEPass());
         optPM.addFunctionPass(llvm::LowerExpectIntrinsicPass());
+        // Before Reassociate and InstCombine drop the flags that make the
+        // split exact.
+        if (g->opt.disableGatherScatterOptimizations == false && g->target->getVectorWidth() > 1) {
+            optPM.addFunctionPass(SplitUniformLanesPass());
+        }
 
         // Early optimizations to try to reduce the total amount of code to
         // work with if we can

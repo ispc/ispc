@@ -152,16 +152,17 @@ void store_u16_minus_1(uniform float p[], uniform uint16 b) {
     }
 }
 
-// The constant part of the offset, 2^31, doesn't fit in the 32-bit variants,
-// which sign extend it: the offsets stay 64-bit.
+// The constant part of the byte offset, 2^31, doesn't fit in the 32-bit
+// variants, which sign extend it: it stays in the index j + 2^29, which is
+// known to be non-negative and so is a 32-bit offset whose scale of 4 is
+// applied at 64 bits, and it is never split into the delta.
 // CHECK-LABEL: @gather_large_const___
-// CHECK: getelementptr i8, ptr {{%.*}}, i64 2147483648
 // CHECK-NOT: i64 -2147483648
 // CHECK: {{^}}}
 // AVX2-LABEL: @gather_large_const___
-// AVX2-NOT: @llvm.x86.avx2.gather.d.ps
-// AVX2: @llvm.x86.avx2.gather.q.ps.256
-// AVX2-NOT: @llvm.x86.avx2.gather.d.ps
+// AVX2-NOT: i64 -2147483648
+// AVX2: @llvm.x86.avx2.gather.d.ps.256({{.*}}, i8 4)
+// AVX2-NOT: i64 -2147483648
 // AVX2: {{^}}}
 void gather_large_const(uniform float r[], uniform float p[], uniform uint16 j[]) {
     foreach (k = 0 ... programCount) {

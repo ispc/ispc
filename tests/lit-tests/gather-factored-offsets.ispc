@@ -44,13 +44,13 @@ void table_index(uniform float aFOO[], uniform float r[]) {
 
 // A varying global added to the index keeps the gather. ImproveMemoryOps
 // splits (programIndex + zero) << 2: programIndex << 2 = {0, 4, 8, 12} becomes
-// the constant offset, and the varying offset is a new zero << 2, which gets
-// the nsw flag of the original shift unless --wrap-signed-int is given.
-// TODO(#1256): replace the shift of the varying value zero with scale 4
-// where equivalent (see gather-scale.ispc). Preserve extension order and
-// the distinct overflow semantics with and without --wrap-signed-int.
+// the constant offset, and zero the varying offset with scale 4. With
+// --wrap-signed-int the shift may wrap, so the shifted sum stays the varying
+// offset, without the nsw flag.
 // FAC-LABEL: @plus_zero___
-// FAC: shl nsw <4 x i32> {{%.*}}, splat (i32 2)
+// FAC-NOT: shl {{.*}}<4 x i32>
+// FAC: extractelement <4 x i32> %zero_load, i64 0
+// FAC-NOT: shl {{.*}}<4 x i32>
 // WRAP-LABEL: @plus_zero___
 // WRAP-NOT: shl nsw
 // WRAP: shl <4 x i32> {{%.*}}, splat (i32 2)

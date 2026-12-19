@@ -486,6 +486,84 @@ struct Decoder {
         result.root = p;
     }
 
+    /** For inttoptr(ptrtoint q) with q a vector of pointers of another
+        address space, the pointers q; nullptr otherwise. Xe casts pointers
+        to the space of the pseudo gathers through their integers
+        (FunctionEmitContext::CastToPseudoAddresses()). Where the integer,
+        the pointers of both spaces and their offsets have one width, the
+        integers keep the bits, so the GEPs under q compute the addresses of
+        the lanes. Off Xe, the base of the plan is brought to the space of
+        the gather with an addrspacecast (lBuildDecodedBasedForm() in
+        ImproveMemoryOps), which addresses what the integers do only if the
+        cast is a no-op: an x86 FS-relative pointer (address space 257) and a
+        flat one with the same bits address different memory. */
+    llvm::Value *intToPtrOfPointers(llvm::CastInst *i2p) {
+        llvm::PtrToIntOperator *p2i = llvm::dyn_cast<llvm::PtrToIntOperator>(i2p->getOperand(0));
+        if (p2i == nullptr || !p2i->getPointerOperand()->getType()->isVectorTy()) {
+            return nullptr;
+        }
+        llvm::Value *pointers = p2i->getPointerOperand();
+        const unsigned bits = p2i->getType()->getScalarSizeInBits();
+        const unsigned from = pointers->getType()->getPointerAddressSpace();
+        const unsigned to = i2p->getType()->getPointerAddressSpace();
+        for (unsigned space : {from, to}) {
+            if (DL->getPointerSizeInBits(space) != bits || DL->getIndexSizeInBits(space) != bits) {
+                return nullptr;
+            }
+        }
+        if (!g->target->isXeTarget() && !lIsNoopAddrSpaceCast(from, to, *DL)) {
+            return nullptr;
+        }
+        return pointers;
+    }
+
+    /** For inttoptr(splat(ptrtoint p) + c) with constant lanes c, like
+        (uintptr)p + 4 * programIndex: the uniform base p with c added to the
+        lane offsets. Constant offsets keep the lanes in p's object in a
+        valid program, as for intToPtrOfGlobal(). */
+    bool intToPtrOfPointer(llvm::CastInst *i2p) {
+        llvm::Value *integer = i2p->getOperand(0);
+        llvm::Constant *laneConstants = nullptr;
+        llvm::BinaryOperator *sum = llvm::dyn_cast<llvm::BinaryOperator>(integer);
+        if (sum != nullptr && (sum->getOpcode() == llvm::Instruction::Add || IsOrEquivalentToAdd(sum))) {
+            for (int k = 0; k < 2; ++k) {
+                if (llvm::isa<llvm::ConstantDataVector>(sum->getOperand(k)) ||
+                    llvm::isa<llvm::ConstantVector>(sum->getOperand(k))) {
+                    laneConstants = llvm::cast<llvm::Constant>(sum->getOperand(k));
+                    integer = sum->getOperand(1 - k);
+                    break;
+                }
+            }
+            if (laneConstants == nullptr) {
+                return false;
+            }
+        }
+        LaneRead read = lReadLanes(integer);
+        llvm::Value *scalar = read.undecodable ? nullptr : read.uniform;
+        llvm::PtrToIntOperator *p2i = scalar != nullptr ? llvm::dyn_cast<llvm::PtrToIntOperator>(scalar) : nullptr;
+        if (p2i == nullptr || p2i->getPointerOperand()->getType() != i2p->getType()->getScalarType() ||
+            scalar->getType()->getScalarSizeInBits() !=
+                DL->getPointerTypeSizeInBits(p2i->getPointerOperand()->getType())) {
+            return false;
+        }
+        llvm::SmallVector<llvm::APInt, ISPC_MAX_NVEC> offsets;
+        for (unsigned i = 0; i < lanes; ++i) {
+            llvm::ConstantInt *c =
+                laneConstants != nullptr
+                    ? llvm::dyn_cast_or_null<llvm::ConstantInt>(laneConstants->getAggregateElement(i))
+                    : nullptr;
+            if (laneConstants != nullptr && c == nullptr) {
+                return false;
+            }
+            offsets.push_back(c != nullptr ? c->getValue().sextOrTrunc(indexBits) : llvm::APInt(indexBits, 0));
+        }
+        uniformBase(p2i->getPointerOperand());
+        for (unsigned i = 0; i < lanes; ++i) {
+            result.laneOffsets[i] += offsets[i];
+        }
+        return true;
+    }
+
     /** Decodes a vector of pointers. */
     bool decode(llvm::Value *v) {
         if (!visit()) {
@@ -527,6 +605,12 @@ struct Decoder {
                 }
                 return decode(cast->getOperand(0));
             case llvm::Instruction::IntToPtr:
+                if (llvm::Value *pointers = intToPtrOfPointers(cast)) {
+                    return decode(pointers);
+                }
+                if (intToPtrOfPointer(cast)) {
+                    return true;
+                }
                 result.base = AddressBase::Integer;
                 result.origin = AddressOrigin::IntToPtr;
                 result.root = v;
@@ -551,6 +635,41 @@ struct Decoder {
         return true;
     }
 
+    /** For inttoptr(ptrtoint g + c) or inttoptr(ptrtoint g), a pointer
+        made from the integer of a global and a constant, the global with c
+        added to offset; v otherwise. Constant offsets don't take a lane to
+        another object in a valid program, so the global is the base. */
+    const llvm::Value *intToPtrOfGlobal(const llvm::Value *v, llvm::APInt &offset) {
+        const llvm::ConstantExpr *i2p = llvm::dyn_cast<llvm::ConstantExpr>(v);
+        if (i2p == nullptr || i2p->getOpcode() != llvm::Instruction::IntToPtr) {
+            return v;
+        }
+        const llvm::Constant *integer = i2p->getOperand(0);
+        llvm::APInt add(indexBits, 0);
+        const llvm::ConstantExpr *sum = llvm::dyn_cast<llvm::ConstantExpr>(integer);
+        if (sum != nullptr && sum->getOpcode() == llvm::Instruction::Add) {
+            const llvm::ConstantInt *c = llvm::dyn_cast<llvm::ConstantInt>(sum->getOperand(1));
+            if (c == nullptr) {
+                return v;
+            }
+            add = c->getValue().sextOrTrunc(indexBits);
+            integer = sum->getOperand(0);
+        }
+        const llvm::ConstantExpr *p2i = llvm::dyn_cast<llvm::ConstantExpr>(integer);
+        if (p2i == nullptr || p2i->getOpcode() != llvm::Instruction::PtrToInt ||
+            p2i->getOperand(0)->getType() != v->getType() ||
+            integer->getType()->getScalarSizeInBits() != DL->getPointerTypeSizeInBits(v->getType())) {
+            return v;
+        }
+        llvm::APInt inner(indexBits, 0);
+        const llvm::Value *global = lStripConstantOffsets(p2i->getOperand(0), *DL, inner);
+        if (global == nullptr || !llvm::isa<llvm::GlobalValue>(global)) {
+            return v;
+        }
+        offset += inner + add;
+        return global;
+    }
+
     /** A constant vector whose lanes are pointers into one global, with
         constant offsets. */
     bool constantVector(llvm::Constant *c) {
@@ -566,6 +685,7 @@ struct Decoder {
             if (laneBase == nullptr) {
                 return false;
             }
+            laneBase = intToPtrOfGlobal(laneBase, offset);
             if (base == nullptr) {
                 base = laneBase;
             } else if (laneBase != base) {

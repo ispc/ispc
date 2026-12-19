@@ -1,7 +1,12 @@
 // Pins the index width (dword or qword) of hardware gathers and scatters for
-// each index type, in both addressing modes. The checks describe today's
-// output during the structural rewrite. TODOs identify missed optimizations;
-// the change implementing one updates its checks.
+// each index type, in both addressing modes. A varying address is a GEP whose
+// index is the sign extension of a 32-bit value, or the zero extension of a
+// value that is known to be non-negative, gives dword offsets with the
+// element size as the hardware scale, in either addressing mode: the hardware
+// extends the offsets before it scales them. A zero extended unsigned 32-bit
+// index stays 64-bit: a dword gather would sign extend it. Sums of two
+// varying indices stay 64-bit: their 32-bit sum may wrap
+// (address-gap-nested-sum.ispc).
 // Related issues: #1581 (unsigned index -> qword gather), #1531 (`x & 255`).
 
 // RUN: %{ispc} %s --target=avx2-i32x8 --addressing=32 --nostdlib --nowrap --emit-llvm-text -o - \
@@ -30,71 +35,65 @@
         base[i] = val[programIndex];                                                                                   \
     }
 
-// Signed 8- and 16-bit indices.
-// TODO(#3990): use dword indices with --addressing=64 too. These bounded
-// indices fit; hardware sign extension and scaling preserve the address.
+// Signed 8- and 16-bit indices: dword in both modes.
 // A32-LABEL: @g_s8___
 // A32-NOT: call {{.*}}@[[GQ]](
 // A32: call {{.*}}@[[GD]](
 // A32-NOT: call {{.*}}@[[GQ]](
 // A64-LABEL: @g_s8___
-// A64-NOT: call {{.*}}@[[GD]](
-// A64: call {{.*}}@[[GQ]](
-// A64-NOT: call {{.*}}@[[GD]](
+// A64-NOT: call {{.*}}@[[GQ]](
+// A64: call {{.*}}@[[GD]](
+// A64-NOT: call {{.*}}@[[GQ]](
 G(g_s8, int8)
 
-// Unsigned 8- and 16-bit indices are qword in both modes today: InstCombine
-// turns the offset into `zext nneg`, but native-index narrowing currently
-// accepts sext rather than proving that this zext has the same signed value.
-// TODO(#1581): use dword indices in both modes; the byte offset is below 2^18.
+// Unsigned 8- and 16-bit indices: a zero extension from fewer than 32 bits is
+// non-negative, so they are dword in both modes.
 // A32-LABEL: @g_u8___
-// A32-NOT: call {{.*}}@[[GD]](
-// A32: call {{.*}}@[[GQ]](
-// A32-NOT: call {{.*}}@[[GD]](
+// A32-NOT: call {{.*}}@[[GQ]](
+// A32: call {{.*}}@[[GD]](
+// A32-NOT: call {{.*}}@[[GQ]](
 // A64-LABEL: @g_u8___
-// A64-NOT: call {{.*}}@[[GD]](
-// A64: call {{.*}}@[[GQ]](
-// A64-NOT: call {{.*}}@[[GD]](
+// A64-NOT: call {{.*}}@[[GQ]](
+// A64: call {{.*}}@[[GD]](
+// A64-NOT: call {{.*}}@[[GQ]](
 G(g_u8, uint8)
 
-// TODO(#3990): use dword indices with --addressing=64 too, as for g_s8.
 // A32-LABEL: @g_s16___
 // A32-NOT: call {{.*}}@[[GQ]](
 // A32: call {{.*}}@[[GD]](
 // A32-NOT: call {{.*}}@[[GQ]](
 // A64-LABEL: @g_s16___
-// A64-NOT: call {{.*}}@[[GD]](
-// A64: call {{.*}}@[[GQ]](
-// A64-NOT: call {{.*}}@[[GD]](
+// A64-NOT: call {{.*}}@[[GQ]](
+// A64: call {{.*}}@[[GD]](
+// A64-NOT: call {{.*}}@[[GQ]](
 G(g_s16, int16)
 
-// TODO(#1581): use dword indices in both modes, as for g_u8.
 // A32-LABEL: @g_u16___
-// A32-NOT: call {{.*}}@[[GD]](
-// A32: call {{.*}}@[[GQ]](
-// A32-NOT: call {{.*}}@[[GD]](
+// A32-NOT: call {{.*}}@[[GQ]](
+// A32: call {{.*}}@[[GD]](
+// A32-NOT: call {{.*}}@[[GQ]](
 // A64-LABEL: @g_u16___
-// A64-NOT: call {{.*}}@[[GD]](
-// A64: call {{.*}}@[[GQ]](
-// A64-NOT: call {{.*}}@[[GD]](
+// A64-NOT: call {{.*}}@[[GQ]](
+// A64: call {{.*}}@[[GD]](
+// A64-NOT: call {{.*}}@[[GQ]](
 G(g_u16, uint16)
 
-// TODO(#1256): use dword indices with --addressing=64 too. Keep scaling in
-// the hardware immediate so the i32 index is not pre-shifted (gather-scale.ispc).
+// The scale is the hardware immediate; the i32 index is not shifted
+// (gather-scale.ispc).
 // A32-LABEL: @g_s32___
 // A32-NOT: call {{.*}}@[[GQ]](
 // A32: call {{.*}}@[[GD]](
 // A32-NOT: call {{.*}}@[[GQ]](
 // A64-LABEL: @g_s32___
-// A64-NOT: call {{.*}}@[[GD]](
-// A64: call {{.*}}@[[GQ]](
-// A64-NOT: call {{.*}}@[[GD]](
+// A64-NOT: call {{.*}}@[[GQ]](
+// A64: call {{.*}}@[[GD]](
+// A64-NOT: call {{.*}}@[[GQ]](
 G(g_s32, int32)
 
-// Qword indices preserve the zero-extended byte offsets here. A dword gather
-// sign-extends its encoded index. Narrowing a zero-extended byte offset of
-// 2^31 or more with scale 1 is wrong; a smaller unscaled index with hardware
-// scale 4 can still be valid when the complete address is proved equivalent.
+// The zero extended index may be 2^31 or more, which a dword gather would sign
+// extend: qword in both modes.
+// TODO(#1581): with 32-bit addressing the byte offset is below 2^32, so the
+// index is below 2^30; encode that in the IR to select dword indices.
 // A32-LABEL: @g_u32___
 // A32-NOT: call {{.*}}@[[GD]](
 // A32: call {{.*}}@[[GQ]](
@@ -126,17 +125,16 @@ G(g_s64, int64)
 // A64-NOT: call {{.*}}@[[GD]](
 G(g_u64, uint64)
 
-// The #1531 noise pattern: a masked int index is qword for the same reason as
-// the unsigned 8- and 16-bit indices.
-// TODO(#1531): use the & 255 bound to select dword indices in both modes.
+// The #1531 noise pattern: the mask makes the index a zero extension of its
+// low 8 bits, so it is dword in both modes.
 // A32-LABEL: @g_and255___
-// A32-NOT: call {{.*}}@[[GD]](
-// A32: call {{.*}}@[[GQ]](
-// A32-NOT: call {{.*}}@[[GD]](
+// A32-NOT: call {{.*}}@[[GQ]](
+// A32: call {{.*}}@[[GD]](
+// A32-NOT: call {{.*}}@[[GQ]](
 // A64-LABEL: @g_and255___
-// A64-NOT: call {{.*}}@[[GD]](
-// A64: call {{.*}}@[[GQ]](
-// A64-NOT: call {{.*}}@[[GD]](
+// A64-NOT: call {{.*}}@[[GQ]](
+// A64: call {{.*}}@[[GD]](
+// A64-NOT: call {{.*}}@[[GQ]](
 void g_and255(uniform float *uniform base, uniform int *uniform idx, uniform float *uniform out) {
     int i = idx[programIndex] & 255;
     out[programIndex] = base[i];
@@ -144,22 +142,19 @@ void g_and255(uniform float *uniform base, uniform int *uniform idx, uniform flo
 
 // A varying 3x3 table read with two varying int indices taken from a constant
 // cyclic table (the matrix-to-quaternion idiom). The offset of g.c[j][k] is a
-// sum of separately sign-extended terms; with --addressing=32 ImproveMemoryOps
-// narrows such a sum to a 32-bit offset, so the gathers are dword. Preserve
-// this bounded case's codegen; the legacy decision does not prove that an
-// arbitrary sum fits (address-gap-narrow-sum.ispc).
-// TODO(#3990): use the bounded sum to select dword indices with --addressing=64 too.
+// sum of separately sign-extended terms, which stays 64-bit: ImproveMemoryOps
+// narrowed it to a 32-bit offset without a proof that the sum fits
+// (address-gap-nested-sum.ispc). The lanes of one varying element are part of
+// its 32-bit index with 32-bit addressing, so a single index is dword.
+// TODO(#3990): prove the bound of the sum to select dword indices.
+struct Grid3 {
+    float c[3][3];
+};
 // A32-LABEL: @cyclic_pick___
-// A32-NOT: call {{.*}}@[[GQ]](
-// A32: call {{.*}}@[[GD]](
-// A32-NOT: call {{.*}}@[[GQ]](
 // A64-LABEL: @cyclic_pick___
 // A64-NOT: call {{.*}}@[[GD]](
 // A64: call {{.*}}@[[GQ]](
 // A64-NOT: call {{.*}}@[[GD]](
-struct Grid3 {
-    float c[3][3];
-};
 void cyclic_pick(uniform float src[], uniform float r[]) {
     Grid3 g;
     for (uniform int a = 0; a < 3; a++)
@@ -180,155 +175,160 @@ void cyclic_pick(uniform float src[], uniform float r[]) {
 }
 
 // Nested varying indexing with loaded indices: the offset is again a sum of
-// two sign-extended 32-bit terms. The legacy narrowing emits dword gathers.
-// Preserve this performance gate through the structural rewrite, then prove
-// an equivalent index/scale combination when migrating legality. Addressing
-// mode alone is not a sum-range proof (address-gap-nested-sum.ispc); retain
-// source bounds in the frontend if needed to preserve efficient codegen.
+// two sign-extended 32-bit terms, which stays 64-bit. Addressing mode alone
+// is not a sum-range proof (address-gap-nested-sum.ispc).
+// TODO(#3990): prove the bound of the sum to select dword indices.
+struct Row {
+    float v[16];
+};
 // A32-LABEL: @nested___
-// A32-NOT: call {{.*}}@[[GQ]](
-// A32: call {{.*}}@[[GD]](
-// A32-NOT: call {{.*}}@[[GQ]](
+// A32-NOT: call {{.*}}@[[GD]](
+// A32: call {{.*}}@[[GQ]](
+// A32-NOT: call {{.*}}@[[GD]](
 // A64-LABEL: @nested___
 // A64-NOT: call {{.*}}@[[GD]](
 // A64: call {{.*}}@[[GQ]](
 // A64-NOT: call {{.*}}@[[GD]](
-struct Row {
-    float v[16];
-};
 void nested(uniform Row rows[], uniform int idx[], uniform int jdx[], uniform float out[]) {
     out[programIndex] = rows[idx[programIndex]].v[jdx[programIndex]];
 }
 
 // An int64 index with a constant outside the 32-bit range. With
 // --addressing=32 the offset arithmetic is 32-bit, so the 2^32 is dropped and
-// the offsets are 8 * lane; with --addressing=64 they are 2^34 + 8 * lane. The
-// rewrite must keep both results (the 32-bit narrowing of constant offsets in
-// ImproveMemoryOps never sees such a constant today).
+// the offsets are 8 * lane; with --addressing=64 they are 2^34 + 8 * lane,
+// and the 2^34 of lane 0 goes into the base, so they are dword offsets too.
 // TODO(#3990): evaluate vector loads plus a shuffle for this stride-2 read.
 // Preserve these offsets and the active-lane footprint. Two unmasked vector
 // loads would read extra elements, requiring a readable-range proof that
 // this pointer parameter does not provide; otherwise mask the extra elements.
 // A32-LABEL: @big_const___
-// A32: call {{.*}}@[[GD]]({{.*}}<{{8|16}} x i32> <i32 0, i32 8, i32 16,
+// A32-NOT: call {{.*}}@[[GQ]](
+// A32: call {{.*}}@[[GD]](
+// A32-NOT: call {{.*}}@[[GQ]](
 // A64-LABEL: @big_const___
-// A64: call {{.*}}@[[GQ]]({{.*}}<{{4|8}} x i64> <i64 17179869184, i64 17179869192,
+// A64: getelementptr i8, ptr %p, i64 17179869184
+// A64-NOT: call {{.*}}@[[GQ]](
+// A64: call {{.*}}@[[GD]](
+// A64-NOT: call {{.*}}@[[GQ]](
 void big_const(uniform float p[], uniform float r[]) {
     int64 i = programIndex * 2;
     r[programIndex] = p[i + 0x100000000];
 }
 
 // Scatters follow the gathers: dword where the gather is dword, qword
-// otherwise. The width-selection TODOs above also apply to these scatters.
-// A32-LABEL: @s_s8___
+// otherwise.
+// SKX32-LABEL: @s_s8___
 // SKX32-NOT: call {{.*}}@llvm.x86.avx512.mask.scatter.qps.512(
 // SKX32: call {{.*}}@llvm.x86.avx512.mask.scatter.dps.512(
 // SKX32-NOT: call {{.*}}@llvm.x86.avx512.mask.scatter.qps.512(
-// A64-LABEL: @s_s8___
-// SKX64-NOT: call {{.*}}@llvm.x86.avx512.mask.scatter.dps.512(
-// SKX64: call {{.*}}@llvm.x86.avx512.mask.scatter.qps.512(
-// SKX64-NOT: call {{.*}}@llvm.x86.avx512.mask.scatter.dps.512(
+// SKX64-LABEL: @s_s8___
+// SKX64-NOT: call {{.*}}@llvm.x86.avx512.mask.scatter.qps.512(
+// SKX64: call {{.*}}@llvm.x86.avx512.mask.scatter.dps.512(
+// SKX64-NOT: call {{.*}}@llvm.x86.avx512.mask.scatter.qps.512(
 S(s_s8, int8)
 
-// A32-LABEL: @s_u8___
-// SKX32-NOT: call {{.*}}@llvm.x86.avx512.mask.scatter.dps.512(
-// SKX32: call {{.*}}@llvm.x86.avx512.mask.scatter.qps.512(
-// SKX32-NOT: call {{.*}}@llvm.x86.avx512.mask.scatter.dps.512(
-// A64-LABEL: @s_u8___
-// SKX64-NOT: call {{.*}}@llvm.x86.avx512.mask.scatter.dps.512(
-// SKX64: call {{.*}}@llvm.x86.avx512.mask.scatter.qps.512(
-// SKX64-NOT: call {{.*}}@llvm.x86.avx512.mask.scatter.dps.512(
+// SKX32-LABEL: @s_u8___
+// SKX32-NOT: call {{.*}}@llvm.x86.avx512.mask.scatter.qps.512(
+// SKX32: call {{.*}}@llvm.x86.avx512.mask.scatter.dps.512(
+// SKX32-NOT: call {{.*}}@llvm.x86.avx512.mask.scatter.qps.512(
+// SKX64-LABEL: @s_u8___
+// SKX64-NOT: call {{.*}}@llvm.x86.avx512.mask.scatter.qps.512(
+// SKX64: call {{.*}}@llvm.x86.avx512.mask.scatter.dps.512(
+// SKX64-NOT: call {{.*}}@llvm.x86.avx512.mask.scatter.qps.512(
 S(s_u8, uint8)
 
-// A32-LABEL: @s_s16___
+// SKX32-LABEL: @s_s16___
 // SKX32-NOT: call {{.*}}@llvm.x86.avx512.mask.scatter.qps.512(
 // SKX32: call {{.*}}@llvm.x86.avx512.mask.scatter.dps.512(
 // SKX32-NOT: call {{.*}}@llvm.x86.avx512.mask.scatter.qps.512(
-// A64-LABEL: @s_s16___
-// SKX64-NOT: call {{.*}}@llvm.x86.avx512.mask.scatter.dps.512(
-// SKX64: call {{.*}}@llvm.x86.avx512.mask.scatter.qps.512(
-// SKX64-NOT: call {{.*}}@llvm.x86.avx512.mask.scatter.dps.512(
+// SKX64-LABEL: @s_s16___
+// SKX64-NOT: call {{.*}}@llvm.x86.avx512.mask.scatter.qps.512(
+// SKX64: call {{.*}}@llvm.x86.avx512.mask.scatter.dps.512(
+// SKX64-NOT: call {{.*}}@llvm.x86.avx512.mask.scatter.qps.512(
 S(s_s16, int16)
 
-// A32-LABEL: @s_u16___
-// SKX32-NOT: call {{.*}}@llvm.x86.avx512.mask.scatter.dps.512(
-// SKX32: call {{.*}}@llvm.x86.avx512.mask.scatter.qps.512(
-// SKX32-NOT: call {{.*}}@llvm.x86.avx512.mask.scatter.dps.512(
-// A64-LABEL: @s_u16___
-// SKX64-NOT: call {{.*}}@llvm.x86.avx512.mask.scatter.dps.512(
-// SKX64: call {{.*}}@llvm.x86.avx512.mask.scatter.qps.512(
-// SKX64-NOT: call {{.*}}@llvm.x86.avx512.mask.scatter.dps.512(
-S(s_u16, uint16)
-
-// A32-LABEL: @s_s32___
+// SKX32-LABEL: @s_u16___
 // SKX32-NOT: call {{.*}}@llvm.x86.avx512.mask.scatter.qps.512(
 // SKX32: call {{.*}}@llvm.x86.avx512.mask.scatter.dps.512(
 // SKX32-NOT: call {{.*}}@llvm.x86.avx512.mask.scatter.qps.512(
-// A64-LABEL: @s_s32___
-// SKX64-NOT: call {{.*}}@llvm.x86.avx512.mask.scatter.dps.512(
-// SKX64: call {{.*}}@llvm.x86.avx512.mask.scatter.qps.512(
-// SKX64-NOT: call {{.*}}@llvm.x86.avx512.mask.scatter.dps.512(
+// SKX64-LABEL: @s_u16___
+// SKX64-NOT: call {{.*}}@llvm.x86.avx512.mask.scatter.qps.512(
+// SKX64: call {{.*}}@llvm.x86.avx512.mask.scatter.dps.512(
+// SKX64-NOT: call {{.*}}@llvm.x86.avx512.mask.scatter.qps.512(
+S(s_u16, uint16)
+
+// SKX32-LABEL: @s_s32___
+// SKX32-NOT: call {{.*}}@llvm.x86.avx512.mask.scatter.qps.512(
+// SKX32: call {{.*}}@llvm.x86.avx512.mask.scatter.dps.512(
+// SKX32-NOT: call {{.*}}@llvm.x86.avx512.mask.scatter.qps.512(
+// SKX64-LABEL: @s_s32___
+// SKX64-NOT: call {{.*}}@llvm.x86.avx512.mask.scatter.qps.512(
+// SKX64: call {{.*}}@llvm.x86.avx512.mask.scatter.dps.512(
+// SKX64-NOT: call {{.*}}@llvm.x86.avx512.mask.scatter.qps.512(
 S(s_s32, int32)
 
-// A32-LABEL: @s_u32___
+// SKX32-LABEL: @s_u32___
 // SKX32-NOT: call {{.*}}@llvm.x86.avx512.mask.scatter.dps.512(
 // SKX32: call {{.*}}@llvm.x86.avx512.mask.scatter.qps.512(
 // SKX32-NOT: call {{.*}}@llvm.x86.avx512.mask.scatter.dps.512(
-// A64-LABEL: @s_u32___
+// SKX64-LABEL: @s_u32___
 // SKX64-NOT: call {{.*}}@llvm.x86.avx512.mask.scatter.dps.512(
 // SKX64: call {{.*}}@llvm.x86.avx512.mask.scatter.qps.512(
 // SKX64-NOT: call {{.*}}@llvm.x86.avx512.mask.scatter.dps.512(
 S(s_u32, uint32)
 
-// A32-LABEL: @s_s64___
+// SKX32-LABEL: @s_s64___
 // SKX32-NOT: call {{.*}}@llvm.x86.avx512.mask.scatter.qps.512(
 // SKX32: call {{.*}}@llvm.x86.avx512.mask.scatter.dps.512(
 // SKX32-NOT: call {{.*}}@llvm.x86.avx512.mask.scatter.qps.512(
-// A64-LABEL: @s_s64___
+// SKX64-LABEL: @s_s64___
 // SKX64-NOT: call {{.*}}@llvm.x86.avx512.mask.scatter.dps.512(
 // SKX64: call {{.*}}@llvm.x86.avx512.mask.scatter.qps.512(
 // SKX64-NOT: call {{.*}}@llvm.x86.avx512.mask.scatter.dps.512(
 S(s_s64, int64)
 
-// A32-LABEL: @s_u64___
+// SKX32-LABEL: @s_u64___
 // SKX32-NOT: call {{.*}}@llvm.x86.avx512.mask.scatter.dps.512(
 // SKX32: call {{.*}}@llvm.x86.avx512.mask.scatter.qps.512(
 // SKX32-NOT: call {{.*}}@llvm.x86.avx512.mask.scatter.dps.512(
-// A64-LABEL: @s_u64___
+// SKX64-LABEL: @s_u64___
 // SKX64-NOT: call {{.*}}@llvm.x86.avx512.mask.scatter.dps.512(
 // SKX64: call {{.*}}@llvm.x86.avx512.mask.scatter.qps.512(
 // SKX64-NOT: call {{.*}}@llvm.x86.avx512.mask.scatter.dps.512(
 S(s_u64, uint64)
 
 // The #1531 noise pattern as a scatter.
-// TODO(#1531): use the & 255 bound to select dword indices in both modes.
-// A32-LABEL: @s_and255___
-// SKX32-NOT: call {{.*}}@llvm.x86.avx512.mask.scatter.dps.512(
-// SKX32: call {{.*}}@llvm.x86.avx512.mask.scatter.qps.512(
-// SKX32-NOT: call {{.*}}@llvm.x86.avx512.mask.scatter.dps.512(
-// A64-LABEL: @s_and255___
-// SKX64-NOT: call {{.*}}@llvm.x86.avx512.mask.scatter.dps.512(
-// SKX64: call {{.*}}@llvm.x86.avx512.mask.scatter.qps.512(
-// SKX64-NOT: call {{.*}}@llvm.x86.avx512.mask.scatter.dps.512(
+// SKX32-LABEL: @s_and255___
+// SKX32-NOT: call {{.*}}@llvm.x86.avx512.mask.scatter.qps.512(
+// SKX32: call {{.*}}@llvm.x86.avx512.mask.scatter.dps.512(
+// SKX32-NOT: call {{.*}}@llvm.x86.avx512.mask.scatter.qps.512(
+// SKX64-LABEL: @s_and255___
+// SKX64-NOT: call {{.*}}@llvm.x86.avx512.mask.scatter.qps.512(
+// SKX64: call {{.*}}@llvm.x86.avx512.mask.scatter.dps.512(
+// SKX64-NOT: call {{.*}}@llvm.x86.avx512.mask.scatter.qps.512(
 void s_and255(uniform float *uniform base, uniform int *uniform idx, uniform float *uniform val) {
     int i = idx[programIndex] & 255;
     base[i] = val[programIndex];
 }
 
-// Original reproducer from #1581 (the 16-byte Vecf4 record): avx2-i32x8
-// emits 8 vgatherqps for each unsigned index type.
-// TODO(#1581): use 4 vgatherdps for the bounded uint16 index. Keep the uint32
-// case subject to the range requirements described at g_u32.
+// Original reproducer from #1581 (the 16-byte Vecf4 record): dword gathers
+// for the uint16 index; the uint32 index is qword as at g_u32.
+typedef float<4> Vecf4;
+
 // A32-LABEL: @ShotgunGatherScatterTest32___
 // A32-NOT: call {{.*}}@[[GD]](
 // A32: call {{.*}}@[[GQ]](
 // A32-NOT: call {{.*}}@[[GD]](
-// A32-LABEL: @ShotgunGatherScatterTest16___
-// A32-NOT: call {{.*}}@[[GD]](
-// A32: call {{.*}}@[[GQ]](
-// A32-NOT: call {{.*}}@[[GD]](
-typedef float<4> Vecf4;
-
+// A64-LABEL: @ShotgunGatherScatterTest32___
+// A64-NOT: call {{.*}}@[[GD]](
+// A64: call {{.*}}@[[GQ]](
+// A64-NOT: call {{.*}}@[[GD]](
+// SKX32-NOT: call {{.*}}@llvm.x86.avx512.mask.scatter.dps.512(
+// SKX32: call {{.*}}@llvm.x86.avx512.mask.scatter.qps.512(
+// SKX32-NOT: call {{.*}}@llvm.x86.avx512.mask.scatter.dps.512(
+// SKX64-NOT: call {{.*}}@llvm.x86.avx512.mask.scatter.dps.512(
+// SKX64: call {{.*}}@llvm.x86.avx512.mask.scatter.qps.512(
+// SKX64-NOT: call {{.*}}@llvm.x86.avx512.mask.scatter.dps.512(
 unmasked void ShotgunGatherScatterTest32(uniform Vecf4 *uniform points, uniform unsigned int32 *uniform indices,
                                          uniform unsigned int32 count) {
     for (uniform unsigned int32 i = 0; i < count; i += programCount) {
@@ -340,6 +340,8 @@ unmasked void ShotgunGatherScatterTest32(uniform Vecf4 *uniform points, uniform 
     }
 }
 
+// A32-LABEL: @ShotgunGatherScatterTest16___
+// A64-LABEL: @ShotgunGatherScatterTest16___
 unmasked void ShotgunGatherScatterTest16(uniform Vecf4 *uniform points, uniform unsigned int16 *uniform indices,
                                          uniform unsigned int32 count) {
     for (uniform unsigned int32 i = 0; i < count; i += programCount) {

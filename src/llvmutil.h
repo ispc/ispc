@@ -428,10 +428,9 @@ extern void FixFunctionAttribute(llvm::Function &Fn, llvm::Attribute::AttrKind a
     pointers to the same layout with vectors of pointer-sized integers, and
     their initializers to match. LLVM 23 and later can't emit the
     initializer of a global vector of null pointers (the AsmPrinter asserts
-    on it), and the optimizer, which sees varying addresses as integers,
-    folds loads from the globals only when they hold integers: called before
-    optimization, once the IR is generated and the standard library is
-    linked. */
+    on it), and LLVM folds loads of pointers from the globals only when they
+    hold pointers: called once optimization is done, before the outputs are
+    written. */
 extern void LLVMStorePointerVectorGlobalsAsIntegers(llvm::Module *M);
 
 /** Whether a pointer can be converted from address space fromAS to toAS
@@ -439,4 +438,8 @@ extern void LLVMStorePointerVectorGlobalsAsIntegers(llvm::Module *M);
     the private, global or local one, so on Xe the other conversions keep the
     integer of the address. */
 extern bool LLVMCanAddrSpaceCast(unsigned fromAS, unsigned toAS);
+
+/** The largest of 8, 4, 2 and 1 that divides n: the largest scale of an
+    x86 address that a GEP stepping by n bytes can use. */
+extern uint64_t LLVMLargestHardwareScale(uint64_t n);
 } // namespace ispc
