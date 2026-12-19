@@ -239,6 +239,21 @@ extern bool IsOrEquivalentToAdd(llvm::Value *op);
     */
 extern bool LLVMVectorIsLinear(llvm::Value *v, int stride);
 
+/** Returns true if lane i of the result of cast is computed from lane i of its
+    operand alone. A bitcast that changes the number of lanes doesn't: the
+    lanes of a <4 x i16> splat bitcast to <8 x i8> are its low and high bytes
+    in turn.
+ */
+extern bool LLVMCastKeepsLanes(llvm::CastInst *cast);
+
+/** Returns the constant that v folds to if it is computed from constants
+    only, like the unfolded constant offsets that the optimization passes
+    split off, or nullptr. Folding ignores flags like nuw, so it doesn't go
+    through an instruction with such flags: the lanes where they fail are
+    poison.
+ */
+extern llvm::Constant *LLVMFoldToConstant(llvm::Value *v);
+
 /** Given a vector-typed value v, if the vector is a vector with constant
     element values, this function extracts those element values into the
     ret[] array and returns the number of elements (i.e. the vector type's

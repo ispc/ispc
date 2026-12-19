@@ -14,7 +14,7 @@
 
 // p[i]: the shl nuw by 2 is pulled out as the scale of the 64-bit offsets.
 // CHECK-LABEL: @gather_u___
-// CHECK: [[I:%.*]] = zext <4 x i32> {{%.*}} to <4 x i64>
+// CHECK: [[I:%.*]] = zext{{( nneg)?}} <4 x i32> {{%.*}} to <4 x i64>
 // CHECK: [[LANE:%.*]] = extractelement <4 x i64> [[I]], {{i32|i64}} 0
 // CHECK: shl nuw nsw i64 [[LANE]], 2
 // CHECK-NOT: sext i32
@@ -27,7 +27,7 @@ void gather_u(uniform float p[], uniform unsigned int32 idx[], uniform float r[]
 // p[i - 1]: the 32-bit offset i * 4 - 4 wraps for every i, so it is neither
 // split nor narrowed. Its lanes are zero extended.
 // CHECK-LABEL: @gather_u_minus_1___
-// CHECK: zext <4 x i32> {{%.*}} to <4 x i64>
+// CHECK: zext{{( nneg)?}} <4 x i32> {{%.*}} to <4 x i64>
 // CHECK-NOT: sext i32
 // CHECK: {{^}}}
 void gather_u_minus_1(uniform float p[], uniform unsigned int32 idx[], uniform float r[]) {
@@ -40,12 +40,12 @@ void gather_u_minus_1(uniform float p[], uniform unsigned int32 idx[], uniform f
 // address is computed from the first lane that is on.
 // CHECK-LABEL: @store_u___
 // CHECK: call {{.*}} @llvm.cttz.i4
-// CHECK: zext i32 {{%.*}} to i64
+// CHECK: zext{{( nneg)?}} i32 {{%.*}} to i64
 // CHECK-NOT: sext i32
 // CHECK: {{^}}}
 // AVX2-LABEL: @store_u___
 // AVX2: call {{.*}} @llvm.cttz.i8
-// AVX2: zext i32 {{%.*}} to i64
+// AVX2: zext{{( nneg)?}} i32 {{%.*}} to i64
 // AVX2-NOT: sext i32
 // AVX2: {{^}}}
 void store_u(uniform float p[], uniform unsigned int32 base) { p[base + programIndex] = 3.0f; }
@@ -55,12 +55,12 @@ void store_u(uniform float p[], uniform unsigned int32 base) { p[base + programI
 // address is computed from the first lane that is on.
 // CHECK-LABEL: @store_u_minus_1___
 // CHECK: call {{.*}} @llvm.cttz.i4
-// CHECK: zext i32 {{%.*}} to i64
+// CHECK: zext{{( nneg)?}} i32 {{%.*}} to i64
 // CHECK-NOT: sext i32
 // CHECK: {{^}}}
 // AVX2-LABEL: @store_u_minus_1___
 // AVX2: call {{.*}} @llvm.cttz.i8
-// AVX2: zext i32 {{%.*}} to i64
+// AVX2: zext{{( nneg)?}} i32 {{%.*}} to i64
 // AVX2-NOT: sext i32
 // AVX2: {{^}}}
 void store_u_minus_1(uniform float p[], uniform unsigned int32 base) {
@@ -89,12 +89,12 @@ void loop_u(uniform float a[], uniform float r[], uniform unsigned int32 n) {
 // With all lanes on, the address is computed from the first lane.
 // CHECK-LABEL: @store_u_all_on___
 // CHECK-NOT: @llvm.cttz
-// CHECK: zext i32 %base to i64
+// CHECK: zext{{( nneg)?}} i32 %base to i64
 // CHECK-NOT: sext i32
 // CHECK: {{^}}}
 // AVX2-LABEL: @store_u_all_on___
 // AVX2-NOT: @llvm.cttz
-// AVX2: zext i32 %base to i64
+// AVX2: zext{{( nneg)?}} i32 %base to i64
 // AVX2-NOT: sext i32
 // AVX2: {{^}}}
 void store_u_all_on(uniform float p[], uniform unsigned int32 base) {
@@ -121,14 +121,16 @@ void masked_counter(uniform int16 a[], uniform int16 b[], uniform int n, uniform
     }
 }
 
-// A narrow unsigned index wraps in 8 or 16 bits: lane 0 of (uint8)(j - 1) is
-// 255 for b = 0 while it is off, so the address is computed from the first
-// lane that is on.
+// A narrow unsigned index may wrap in 8 or 16 bits across the lanes that
+// are on too: (uint8)(j - 1) is 249..255, 0 for b = 250. Its zext isn't a
+// contiguous sequence, so the gather stays (#4073).
 // CHECK-LABEL: @load_u8_minus_1___
-// CHECK: call {{.*}} @llvm.cttz.i4
+// CHECK-NOT: @llvm.cttz
+// CHECK-NOT: load <4 x float>
 // CHECK: {{^}}}
 // AVX2-LABEL: @load_u8_minus_1___
-// AVX2: call {{.*}} @llvm.cttz.i8
+// AVX2-NOT: @llvm.cttz
+// AVX2: @llvm.x86.avx2.gather
 // AVX2: {{^}}}
 void load_u8_minus_1(uniform float r[], uniform float p[], uniform uint8 b) {
     uint8 j = b + (uint8)programIndex;
@@ -139,11 +141,14 @@ void load_u8_minus_1(uniform float r[], uniform float p[], uniform uint8 b) {
     r[programIndex] = v;
 }
 
+// And the scatter.
 // CHECK-LABEL: @store_u16_minus_1___
-// CHECK: call {{.*}} @llvm.cttz.i4
+// CHECK-NOT: @llvm.cttz
+// CHECK-NOT: store <4 x float>
 // CHECK: {{^}}}
 // AVX2-LABEL: @store_u16_minus_1___
-// AVX2: call {{.*}} @llvm.cttz.i8
+// AVX2-NOT: @llvm.cttz
+// AVX2-NOT: store <8 x float>
 // AVX2: {{^}}}
 void store_u16_minus_1(uniform float p[], uniform uint16 b) {
     uint16 j = b + (uint16)programIndex;

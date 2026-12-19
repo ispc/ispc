@@ -35,6 +35,18 @@ export void signed_load_i8(uniform int8 r[], uniform int8 p[], uniform int b) {
     r[programIndex] = v;
 }
 
+// The same through a varying pointer with a constant offset: lane 0 of p + i
+// is off, and with --wrap-signed-int its index wraps for b = INT_MIN.
+export void pointer_load_i8(uniform int8 r[], uniform int8 p[], uniform int b) {
+    int8 v = -1;
+    if (programIndex > 0) {
+        int i = b + (programIndex - 1);
+        uniform int8 *varying a = p + i;
+        v = a[3];
+    }
+    r[programIndex] = v;
+}
+
 // All lanes are on. The unsigned index b + programIndex wraps from 2^32 - 1
 // to 0 between two lanes, so the lanes don't access contiguous memory.
 export void wrap_load_i8(uniform int8 r[], uniform int8 p[], uniform unsigned int b) {
@@ -123,7 +135,19 @@ static int c_signed_load_i8(void) {
     signed_load_i8(r, p, INT_MIN);
     ok = r[0] == -1;
     for (int j = 1; j < W; j++)
-        ok &= r[j] == 70 + j;
+        ok &= r[j] == (int8_t)(70 + j);
+    return ok;
+}
+
+static int c_pointer_load_i8(void) {
+    int8_t *p = (int8_t *)P, r[64];
+    int ok;
+    for (int j = 1; j < W; j++)
+        p[(int64_t)INT_MIN + j + 2] = (int8_t)(80 + j);
+    pointer_load_i8(r, p, INT_MIN);
+    ok = r[0] == -1;
+    for (int j = 1; j < W; j++)
+        ok &= r[j] == (int8_t)(80 + j);
     return ok;
 }
 
@@ -229,6 +253,7 @@ static const struct {
     {"signed_load", c_signed_load},
     {"signed_store", c_signed_store},
     {"signed_load_i8", c_signed_load_i8},
+    {"pointer_load_i8", c_pointer_load_i8},
     {"wrap_load_i8", c_wrap_load_i8},
     {"wrap_store_i8", c_wrap_store_i8},
     {"foreach_wrap_load_i8", c_foreach_wrap_load_i8},

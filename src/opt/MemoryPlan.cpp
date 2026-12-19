@@ -155,6 +155,9 @@ void MemoryPlanDump::print(llvm::raw_ostream &os, const MemoryAccess &access, un
         os << " offsets=";
         lPrintLaneType(os, plan->offsets);
         os << " pointer=" << lPointerName(plan->pointer);
+        if (plan->guarded) {
+            os << " guarded";
+        }
         break;
     case PlanShape::Unmasked:
         os << " align=" << plan->align;

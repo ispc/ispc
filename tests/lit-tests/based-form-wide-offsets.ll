@@ -32,7 +32,7 @@ define <8 x i32> @broadcast(ptr %b, i32 %u) {
 define <8 x i32> @load(ptr %b, i32 %u) {
   %s = insertelement <8 x i32> poison, i32 %u, i32 0
   %o0 = shufflevector <8 x i32> %s, <8 x i32> poison, <8 x i32> zeroinitializer
-  %o = add <8 x i32> %o0, <i32 0, i32 1, i32 2, i32 3, i32 4, i32 5, i32 6, i32 7>
+  %o = add nsw <8 x i32> %o0, <i32 0, i32 1, i32 2, i32 3, i32 4, i32 5, i32 6, i32 7>
   %v = call <8 x i32> @__pseudo_gather_factored_base_offsets32_i32(ptr %b, <8 x i32> %o, i32 4, <8 x i32> splat (i32 8), <8 x i32> splat (i32 -1))
   ret <8 x i32> %v
 }
