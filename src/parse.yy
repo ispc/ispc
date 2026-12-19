@@ -164,14 +164,21 @@ struct EnumDefinitionState {
     explicit EnumDefinitionState(EnumType *enumType)
         : type(enumType), enumeratorType(enumType->GetAsConstType()->GetAsUniformType()) {}
 
+    const EnumType *GetDefinedType() const { return type->GetEnumeratorCount() > 0 ? type : nullptr; }
+
+    void Discard() {
+        for (const Symbol *symbol : registeredEnumerators)
+            m->symbolTable->RemoveEnumerator(symbol);
+        type->ClearEnumerators();
+    }
+
     EnumType *type;
     const Type *enumeratorType;
-    std::vector<Symbol *> enumerators;
+    std::vector<Symbol *> registeredEnumerators;
     uint32_t nextValue = 0;
 };
 
 static EnumType *lDeclareEnumType(const char *name, SourcePos pos);
-static const EnumType *lDefineEnumType(const EnumDefinitionState &definition);
 static void lAddEnumerator(EnumDefinitionState &definition, Symbol *symbol);
 
 static const char *lBuiltinTokens[] = {
@@ -363,7 +370,7 @@ struct ForeachDimension {
 %destructor { delete $$; } <attributeList>
 %destructor { delete $$; } <attr>
 %destructor { delete $$; } <attrArg>
-%destructor { delete $$; } <enumDefinitionState>
+%destructor { $$->Discard(); delete $$; } <enumDefinitionState>
 // TODO! destructos for all semantic types that return pointer to heap-allocated memory
 // e.g., tests/lit-tests/2599.ispc
 
@@ -407,8 +414,8 @@ struct ForeachDimension {
 } <structDeclarationList>
 %printer {
   fprintf(yyo, "<");
-  for (const auto *enumerator : $$->enumerators) {
-    fprintf(yyo, "%s,", enumerator->name.c_str());
+  for (int i = 0; i < $$->type->GetEnumeratorCount(); ++i) {
+    fprintf(yyo, "%s,", $$->type->GetEnumerator(i)->name.c_str());
   }
   fprintf(yyo, ">");
 } <enumDefinitionState>
@@ -1907,12 +1914,12 @@ enum_definition_head
 enum_specifier
     : enumerator_list '}'
       {
-          $$ = lDefineEnumType(*$1);
+          $$ = $1->GetDefinedType();
           delete $1;
       }
     | enumerator_list ',' '}'
       {
-          $$ = lDefineEnumType(*$1);
+          $$ = $1->GetDefinedType();
           delete $1;
       }
     | TOKEN_ENUM enum_tag_name
@@ -3946,15 +3953,6 @@ lDeclareEnumType(const char *name, SourcePos pos) {
     return enumType;
 }
 
-static const EnumType *
-lDefineEnumType(const EnumDefinitionState &definition) {
-    if (definition.enumerators.empty())
-        return nullptr;
-
-    definition.type->SetEnumerators(definition.enumerators);
-    return definition.type;
-}
-
 /* Returns true if the given type depends on a template parameter, through
    its element types or its element counts. */
 static bool lIsDependentType(const Type *type, std::unordered_set<const StructIdentity *> &visited) {
@@ -4123,6 +4121,8 @@ lAddEnumerator(EnumDefinitionState &definition, Symbol *symbol) {
     symbol->constValue = new ConstExpr(definition.enumeratorType, value, symbol->pos);
     definition.nextValue = value + 1;
 
-    m->symbolTable->AddEnumerator(symbol);
-    definition.enumerators.push_back(symbol);
+    // A global anonymous enum's mangling uses its first enumerator.
+    definition.type->AddEnumerator(symbol);
+    if (m->symbolTable->AddEnumerator(symbol))
+        definition.registeredEnumerators.push_back(symbol);
 }
