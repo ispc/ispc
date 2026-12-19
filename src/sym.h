@@ -192,6 +192,9 @@ class SymbolTable {
         declared in the template parameter scope are global. */
     bool AddEnumerator(Symbol *symbol);
 
+    /** Removes an enumerator registered while parsing an abandoned enum definition. */
+    void RemoveEnumerator(const Symbol *symbol);
+
     /** Looks for a variable with the given name in the symbol table.  This
         method searches outward from the innermost scope to the outermost,
         returning the first match found.
