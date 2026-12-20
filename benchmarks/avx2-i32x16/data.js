@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797732200401,
+  "lastUpdate": 1797732203335,
   "repoUrl": "https://github.com/ispc/ispc",
   "entries": {
     "avx2-i32x16 (not gated)": [
@@ -44858,6 +44858,1852 @@ window.BENCHMARK_DATA = {
             "value": 4568.721156607122,
             "unit": "ns/iter",
             "extra": "iterations: 5\ncpu: 4527.998142558645 ns\nthreads: 1"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "claude[bot]",
+            "username": "claude[bot]",
+            "email": "209825114+claude[bot]@users.noreply.github.com"
+          },
+          "committer": {
+            "name": "aneshlya",
+            "username": "aneshlya",
+            "email": "arina.neshlyaeva@intel.com"
+          },
+          "id": "e6503aec5dc57552ff919338c7fbfa7d7a8a4b4c",
+          "message": "Fix #1293: Reuse task group memory buffers instead of leaking them\n\nA task group from the pool is reused after Reset(), but AllocMemory()\nallocated a new memBuffers[] entry each time the inline 256-byte buffer\noverflowed, dropping the pointer to the buffer from the previous use.\nEvery launch whose arguments exceeded 256 bytes leaked 8 KB. Keep the\nold buffer if it is large enough and free it otherwise. Also free the\ntaskInfo chunks in ~TaskGroupBase.\n\nCo-authored-by: aneshlya <2833813+aneshlya@users.noreply.github.com>\nCo-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-17T18:21:47Z",
+          "url": "https://github.com/ispc/ispc/commit/e6503aec5dc57552ff919338c7fbfa7d7a8a4b4c"
+        },
+        "date": 1797732202811,
+        "tool": "googlecpp",
+        "benches": [
+          {
+            "name": "01_aossoa/aos_to_soa4_stdlib_int32/4096",
+            "value": 1042.8177170301956,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 1033.417652773971 ns\nthreads: 1"
+          },
+          {
+            "name": "01_aossoa/aos_to_soa4_stdlib_int32/1048576",
+            "value": 407955.3542569989,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 401058.6761904742 ns\nthreads: 1"
+          },
+          {
+            "name": "01_aossoa/aos_to_soa4_stdlib_float/4096",
+            "value": 1043.0109753962345,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 1034.0541924051824 ns\nthreads: 1"
+          },
+          {
+            "name": "01_aossoa/aos_to_soa4_stdlib_float/1048576",
+            "value": 408264.75070345966,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 401148.28571428376 ns\nthreads: 1"
+          },
+          {
+            "name": "01_aossoa/aos_to_soa4_stdlib_int64/4096",
+            "value": 1464.9534086425879,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 1451.6845036319703 ns\nthreads: 1"
+          },
+          {
+            "name": "01_aossoa/aos_to_soa4_stdlib_int64/1048576",
+            "value": 842569.9174404144,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 827795.4599999937 ns\nthreads: 1"
+          },
+          {
+            "name": "01_aossoa/aos_to_soa4_stdlib_double/4096",
+            "value": 1466.9584309547017,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 1453.5581443728047 ns\nthreads: 1"
+          },
+          {
+            "name": "01_aossoa/aos_to_soa4_stdlib_double/1048576",
+            "value": 842352.2333888445,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 828258.8823529348 ns\nthreads: 1"
+          },
+          {
+            "name": "01_aossoa/aos_to_soa4_ispc_int32/4096",
+            "value": 1043.2721835536918,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 1034.4093623531649 ns\nthreads: 1"
+          },
+          {
+            "name": "01_aossoa/aos_to_soa4_ispc_int32/1048576",
+            "value": 408017.1056557447,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 401234.08653846267 ns\nthreads: 1"
+          },
+          {
+            "name": "01_aossoa/aos_to_soa4_ispc_float/4096",
+            "value": 1042.4432896762792,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 1033.3870610527365 ns\nthreads: 1"
+          },
+          {
+            "name": "01_aossoa/aos_to_soa4_ispc_float/1048576",
+            "value": 410095.0497489137,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 402838.8076923099 ns\nthreads: 1"
+          },
+          {
+            "name": "01_aossoa/aos_to_soa4_ispc_int64/4096",
+            "value": 1473.7025761772788,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 1460.510008006389 ns\nthreads: 1"
+          },
+          {
+            "name": "01_aossoa/aos_to_soa4_ispc_int64/1048576",
+            "value": 839606.8816164546,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 825335.2352941055 ns\nthreads: 1"
+          },
+          {
+            "name": "01_aossoa/aos_to_soa4_ispc_double/4096",
+            "value": 1393.3853191228036,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 1381.4059102589474 ns\nthreads: 1"
+          },
+          {
+            "name": "01_aossoa/aos_to_soa4_ispc_double/1048576",
+            "value": 801570.1116748014,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 788209.2452830151 ns\nthreads: 1"
+          },
+          {
+            "name": "01_aossoa/aos_to_soa3_stdlib_int32/3072",
+            "value": 231.18335013372456,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 229.10744821411078 ns\nthreads: 1"
+          },
+          {
+            "name": "01_aossoa/aos_to_soa3_stdlib_int32/786432",
+            "value": 291950.1985410509,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 287098.12328766484 ns\nthreads: 1"
+          },
+          {
+            "name": "01_aossoa/aos_to_soa3_stdlib_float/3072",
+            "value": 230.90251639751068,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 228.9219445264411 ns\nthreads: 1"
+          },
+          {
+            "name": "01_aossoa/aos_to_soa3_stdlib_float/786432",
+            "value": 291997.2526572951,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 287107.46575342474 ns\nthreads: 1"
+          },
+          {
+            "name": "01_aossoa/aos_to_soa3_stdlib_int64/3072",
+            "value": 535.1952753581946,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 530.4629824051042 ns\nthreads: 1"
+          },
+          {
+            "name": "01_aossoa/aos_to_soa3_stdlib_int64/786432",
+            "value": 602238.677101026,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 591914.985915487 ns\nthreads: 1"
+          },
+          {
+            "name": "01_aossoa/aos_to_soa3_stdlib_double/3072",
+            "value": 565.1571137772336,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 560.1633392368403 ns\nthreads: 1"
+          },
+          {
+            "name": "01_aossoa/aos_to_soa3_stdlib_double/786432",
+            "value": 602089.9868609619,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 591869.732394369 ns\nthreads: 1"
+          },
+          {
+            "name": "01_aossoa/aos_to_soa3_ispc_int32/3072",
+            "value": 231.0686044009637,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 228.89571845781853 ns\nthreads: 1"
+          },
+          {
+            "name": "01_aossoa/aos_to_soa3_ispc_int32/786432",
+            "value": 291920.7598172026,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 287070.397260273 ns\nthreads: 1"
+          },
+          {
+            "name": "01_aossoa/aos_to_soa3_ispc_float/3072",
+            "value": 231.86318159987778,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 229.92928125085828 ns\nthreads: 1"
+          },
+          {
+            "name": "01_aossoa/aos_to_soa3_ispc_float/786432",
+            "value": 292046.2395868277,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 287042.21232877014 ns\nthreads: 1"
+          },
+          {
+            "name": "01_aossoa/aos_to_soa3_ispc_int64/3072",
+            "value": 625.2263705617031,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 619.8551917404241 ns\nthreads: 1"
+          },
+          {
+            "name": "01_aossoa/aos_to_soa3_ispc_int64/786432",
+            "value": 661048.0137169361,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 649623.7692307553 ns\nthreads: 1"
+          },
+          {
+            "name": "01_aossoa/aos_to_soa3_ispc_double/3072",
+            "value": 553.562365012322,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 548.1512570697898 ns\nthreads: 1"
+          },
+          {
+            "name": "01_aossoa/aos_to_soa3_ispc_double/786432",
+            "value": 588838.4384141392,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 578663.3698630084 ns\nthreads: 1"
+          },
+          {
+            "name": "01_aossoa/aos_to_soa2_stdlib_int32/2048",
+            "value": 136.0385476172523,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 134.75196232844954 ns\nthreads: 1"
+          },
+          {
+            "name": "01_aossoa/aos_to_soa2_stdlib_int32/524288",
+            "value": 192375.16780817942,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 189322.71493212035 ns\nthreads: 1"
+          },
+          {
+            "name": "01_aossoa/aos_to_soa2_stdlib_float/2048",
+            "value": 131.77748589710671,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 130.45051786526318 ns\nthreads: 1"
+          },
+          {
+            "name": "01_aossoa/aos_to_soa2_stdlib_float/524288",
+            "value": 192374.98631113552,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 189355.63513513532 ns\nthreads: 1"
+          },
+          {
+            "name": "01_aossoa/aos_to_soa2_stdlib_int64/2048",
+            "value": 520.9640982585483,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 516.49873888063 ns\nthreads: 1"
+          },
+          {
+            "name": "01_aossoa/aos_to_soa2_stdlib_int64/524288",
+            "value": 390890.8062981904,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 384370.3669724762 ns\nthreads: 1"
+          },
+          {
+            "name": "01_aossoa/aos_to_soa2_stdlib_double/2048",
+            "value": 520.9463721744803,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 516.4586842396507 ns\nthreads: 1"
+          },
+          {
+            "name": "01_aossoa/aos_to_soa2_stdlib_double/524288",
+            "value": 391017.64986957976,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 384357.2844036783 ns\nthreads: 1"
+          },
+          {
+            "name": "01_aossoa/aos_to_soa2_ispc_int32/2048",
+            "value": 132.12738109645352,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 130.9527558320364 ns\nthreads: 1"
+          },
+          {
+            "name": "01_aossoa/aos_to_soa2_ispc_int32/524288",
+            "value": 192640.62195345087,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 189627.09009009006 ns\nthreads: 1"
+          },
+          {
+            "name": "01_aossoa/aos_to_soa2_ispc_float/2048",
+            "value": 132.20576966058417,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 131.05450835630717 ns\nthreads: 1"
+          },
+          {
+            "name": "01_aossoa/aos_to_soa2_ispc_float/524288",
+            "value": 192925.9955950452,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 189760.59728506565 ns\nthreads: 1"
+          },
+          {
+            "name": "01_aossoa/aos_to_soa2_ispc_int64/2048",
+            "value": 521.0214030157001,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 516.5931807279181 ns\nthreads: 1"
+          },
+          {
+            "name": "01_aossoa/aos_to_soa2_ispc_int64/524288",
+            "value": 390972.07273706933,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 384203.5321100903 ns\nthreads: 1"
+          },
+          {
+            "name": "01_aossoa/aos_to_soa2_ispc_double/2048",
+            "value": 521.0697451945003,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 516.5935643381844 ns\nthreads: 1"
+          },
+          {
+            "name": "01_aossoa/aos_to_soa2_ispc_double/524288",
+            "value": 390704.63363388815,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 384274.1559632942 ns\nthreads: 1"
+          },
+          {
+            "name": "02_soaaos/soa_to_aos4_stdlib_int32/4096",
+            "value": 1042.1533692224612,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 1033.0762417890603 ns\nthreads: 1"
+          },
+          {
+            "name": "02_soaaos/soa_to_aos4_stdlib_int32/1048576",
+            "value": 390450.6709392465,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 383589.7064220179 ns\nthreads: 1"
+          },
+          {
+            "name": "02_soaaos/soa_to_aos4_stdlib_float/4096",
+            "value": 1042.0530231435507,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 1032.9380241509084 ns\nthreads: 1"
+          },
+          {
+            "name": "02_soaaos/soa_to_aos4_stdlib_float/1048576",
+            "value": 389945.31309522624,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 383296.5596330279 ns\nthreads: 1"
+          },
+          {
+            "name": "02_soaaos/soa_to_aos4_stdlib_int64/4096",
+            "value": 1238.4098872115787,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 1227.5873029797947 ns\nthreads: 1"
+          },
+          {
+            "name": "02_soaaos/soa_to_aos4_stdlib_int64/1048576",
+            "value": 784543.8904715356,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 771462.7037037008 ns\nthreads: 1"
+          },
+          {
+            "name": "02_soaaos/soa_to_aos4_stdlib_double/4096",
+            "value": 1238.4694548725233,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 1227.8027312337363 ns\nthreads: 1"
+          },
+          {
+            "name": "02_soaaos/soa_to_aos4_stdlib_double/1048576",
+            "value": 784557.3860255105,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 771241.2222222248 ns\nthreads: 1"
+          },
+          {
+            "name": "02_soaaos/soa_to_aos3_stdlib_int32/3072",
+            "value": 310.7836717120591,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 307.29831376422004 ns\nthreads: 1"
+          },
+          {
+            "name": "02_soaaos/soa_to_aos3_stdlib_int32/786432",
+            "value": 291989.90413944604,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 287131.3972602739 ns\nthreads: 1"
+          },
+          {
+            "name": "02_soaaos/soa_to_aos3_stdlib_float/3072",
+            "value": 309.9456976653482,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 307.26718843893207 ns\nthreads: 1"
+          },
+          {
+            "name": "02_soaaos/soa_to_aos3_stdlib_float/786432",
+            "value": 291766.87789851264,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 287053.0273972608 ns\nthreads: 1"
+          },
+          {
+            "name": "02_soaaos/soa_to_aos3_stdlib_int64/3072",
+            "value": 572.2606889944439,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 567.5013446761839 ns\nthreads: 1"
+          },
+          {
+            "name": "02_soaaos/soa_to_aos3_stdlib_int64/786432",
+            "value": 598646.3527759196,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 588625.1126760531 ns\nthreads: 1"
+          },
+          {
+            "name": "02_soaaos/soa_to_aos3_stdlib_double/3072",
+            "value": 587.0147983378386,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 581.984526377992 ns\nthreads: 1"
+          },
+          {
+            "name": "02_soaaos/soa_to_aos3_stdlib_double/786432",
+            "value": 598950.3672897395,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 588448.8732394249 ns\nthreads: 1"
+          },
+          {
+            "name": "02_soaaos/soa_to_aos2_stdlib_int32/2048",
+            "value": 260.94663524735563,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 258.65268306505993 ns\nthreads: 1"
+          },
+          {
+            "name": "02_soaaos/soa_to_aos2_stdlib_int32/524288",
+            "value": 193354.78746513434,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 190349.0271493209 ns\nthreads: 1"
+          },
+          {
+            "name": "02_soaaos/soa_to_aos2_stdlib_float/2048",
+            "value": 261.0943306126243,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 258.9052060202312 ns\nthreads: 1"
+          },
+          {
+            "name": "02_soaaos/soa_to_aos2_stdlib_float/524288",
+            "value": 193327.10379625068,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 190314.3665158344 ns\nthreads: 1"
+          },
+          {
+            "name": "02_soaaos/soa_to_aos2_stdlib_int64/2048",
+            "value": 521.7646171736222,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 517.147917180185 ns\nthreads: 1"
+          },
+          {
+            "name": "02_soaaos/soa_to_aos2_stdlib_int64/524288",
+            "value": 390932.9358283259,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 384196.2935779843 ns\nthreads: 1"
+          },
+          {
+            "name": "02_soaaos/soa_to_aos2_stdlib_double/2048",
+            "value": 521.6334186018405,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 517.1974210760407 ns\nthreads: 1"
+          },
+          {
+            "name": "02_soaaos/soa_to_aos2_stdlib_double/524288",
+            "value": 391116.21974205424,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 384205.6999999954 ns\nthreads: 1"
+          },
+          {
+            "name": "03_popcnt/popcnt_stdlib_uniform_int32_all/8192",
+            "value": 33407.26961260256,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 33119.57233201584 ns\nthreads: 1"
+          },
+          {
+            "name": "03_popcnt/popcnt_stdlib_varying_int32_all/8192",
+            "value": 33420.03077886052,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 33112.88713496442 ns\nthreads: 1"
+          },
+          {
+            "name": "03_popcnt/popcnt_stdlib_uniform_int32_even/8192",
+            "value": 16703.017362759656,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 16557.94562647753 ns\nthreads: 1"
+          },
+          {
+            "name": "03_popcnt/popcnt_stdlib_varying_int32_even/8192",
+            "value": 16701.383309068646,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 16554.927050473132 ns\nthreads: 1"
+          },
+          {
+            "name": "03_popcnt/popcnt_stdlib_uniform_int64_all/8192",
+            "value": 33416.91713921185,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 33122.19952681397 ns\nthreads: 1"
+          },
+          {
+            "name": "03_popcnt/popcnt_stdlib_varying_int64_all/8192",
+            "value": 33396.620805100145,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 33105.141390205325 ns\nthreads: 1"
+          },
+          {
+            "name": "03_popcnt/popcnt_stdlib_uniform_int64_even/8192",
+            "value": 16703.15616385136,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 16557.55086750787 ns\nthreads: 1"
+          },
+          {
+            "name": "03_popcnt/popcnt_stdlib_varying_int64_even/8192",
+            "value": 16700.609257350727,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 16554.967271293233 ns\nthreads: 1"
+          },
+          {
+            "name": "04_fastdiv/fastdiv_uint64_13/8192",
+            "value": 5316.307689063837,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 5268.955362756192 ns\nthreads: 1"
+          },
+          {
+            "name": "04_fastdiv/fastdiv_int64_13/8192",
+            "value": 9395.930550157296,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 9315.36204217537 ns\nthreads: 1"
+          },
+          {
+            "name": "04_fastdiv/fastdiv_uint32_13/8192",
+            "value": 1286.718853363899,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 1275.7123799198932 ns\nthreads: 1"
+          },
+          {
+            "name": "04_fastdiv/fastdiv_int32_13/8192",
+            "value": 1506.6525201516583,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 1493.600085375831 ns\nthreads: 1"
+          },
+          {
+            "name": "04_fastdiv/fastdiv_uint16_13/8192",
+            "value": 283.8525218375574,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 281.236907580561 ns\nthreads: 1"
+          },
+          {
+            "name": "04_fastdiv/fastdiv_int16_13/8192",
+            "value": 411.8902669380028,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 408.35692582489924 ns\nthreads: 1"
+          },
+          {
+            "name": "04_fastdiv/fastdiv_uint8_13/8192",
+            "value": 789.8472222655572,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 783.1392196510126 ns\nthreads: 1"
+          },
+          {
+            "name": "04_fastdiv/fastdiv_int8_13/8192",
+            "value": 1132.0036294367678,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 1122.065033919131 ns\nthreads: 1"
+          },
+          {
+            "name": "04_fastdiv/fastdiv_uint64_16/8192",
+            "value": 2554.6311091213884,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 2532.5702479339006 ns\nthreads: 1"
+          },
+          {
+            "name": "04_fastdiv/fastdiv_int64_16/8192",
+            "value": 2626.7975457396224,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 2604.9474630939017 ns\nthreads: 1"
+          },
+          {
+            "name": "04_fastdiv/fastdiv_uint32_16/8192",
+            "value": 1210.5149054669398,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 1199.9344749706893 ns\nthreads: 1"
+          },
+          {
+            "name": "04_fastdiv/fastdiv_int32_16/8192",
+            "value": 1201.472586771969,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 1190.7067078702662 ns\nthreads: 1"
+          },
+          {
+            "name": "04_fastdiv/fastdiv_uint16_16/8192",
+            "value": 243.04639475708646,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 240.89926454968526 ns\nthreads: 1"
+          },
+          {
+            "name": "04_fastdiv/fastdiv_int16_16/8192",
+            "value": 394.54854640636023,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 391.1466446890562 ns\nthreads: 1"
+          },
+          {
+            "name": "04_fastdiv/fastdiv_uint8_16/8192",
+            "value": 283.0344063236888,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 280.5964130652616 ns\nthreads: 1"
+          },
+          {
+            "name": "04_fastdiv/fastdiv_int8_16/8192",
+            "value": 638.0953524087164,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 632.7670204426324 ns\nthreads: 1"
+          },
+          {
+            "name": "04_fastdiv/fastdiv_mask_uint64_13/8192",
+            "value": 8785.174351576801,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 8708.23557492733 ns\nthreads: 1"
+          },
+          {
+            "name": "04_fastdiv/fastdiv_mask_int64_13/8192",
+            "value": 14794.271530333197,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 14663.5842931938 ns\nthreads: 1"
+          },
+          {
+            "name": "04_fastdiv/fastdiv_mask_uint32_13/8192",
+            "value": 3213.743416718748,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 3186.3674941167856 ns\nthreads: 1"
+          },
+          {
+            "name": "04_fastdiv/fastdiv_mask_int32_13/8192",
+            "value": 3602.4233727094156,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 3572.2940576383817 ns\nthreads: 1"
+          },
+          {
+            "name": "04_fastdiv/fastdiv_mask_uint16_13/8192",
+            "value": 6633.920695145275,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 6559.076791277173 ns\nthreads: 1"
+          },
+          {
+            "name": "04_fastdiv/fastdiv_mask_int16_13/8192",
+            "value": 6558.223528032056,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 6497.447523219697 ns\nthreads: 1"
+          },
+          {
+            "name": "04_fastdiv/fastdiv_mask_uint8_13/8192",
+            "value": 6180.838936718734,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 6125.744634253134 ns\nthreads: 1"
+          },
+          {
+            "name": "04_fastdiv/fastdiv_mask_int8_13/8192",
+            "value": 6736.071785363767,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 6675.648893840426 ns\nthreads: 1"
+          },
+          {
+            "name": "04_fastdiv/fastdiv_mask_uint64_16/8192",
+            "value": 3304.5121183766123,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 3273.820212433568 ns\nthreads: 1"
+          },
+          {
+            "name": "04_fastdiv/fastdiv_mask_int64_16/8192",
+            "value": 5246.4521678425945,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 5201.619360436225 ns\nthreads: 1"
+          },
+          {
+            "name": "04_fastdiv/fastdiv_mask_uint32_16/8192",
+            "value": 2310.281149984914,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 2289.908555537419 ns\nthreads: 1"
+          },
+          {
+            "name": "04_fastdiv/fastdiv_mask_int32_16/8192",
+            "value": 2785.041070397596,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 2760.6296977661177 ns\nthreads: 1"
+          },
+          {
+            "name": "04_fastdiv/fastdiv_mask_uint16_16/8192",
+            "value": 6505.540539290579,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 6445.098938298319 ns\nthreads: 1"
+          },
+          {
+            "name": "04_fastdiv/fastdiv_mask_int16_16/8192",
+            "value": 6685.650909519279,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 6626.285827269843 ns\nthreads: 1"
+          },
+          {
+            "name": "04_fastdiv/fastdiv_mask_uint8_16/8192",
+            "value": 5750.03195263965,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 5699.702775897171 ns\nthreads: 1"
+          },
+          {
+            "name": "04_fastdiv/fastdiv_mask_int8_16/8192",
+            "value": 6102.356115644115,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 6051.809050295502 ns\nthreads: 1"
+          },
+          {
+            "name": "06_math/sqrt_float/4096",
+            "value": 1563.4238827147735,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 1549.7955225534738 ns\nthreads: 1"
+          },
+          {
+            "name": "06_math/sqrt_double/4096",
+            "value": 6254.799639247661,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 6199.712871287125 ns\nthreads: 1"
+          },
+          {
+            "name": "06_math/rsqrt_float/4096",
+            "value": 811.7506137838767,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 804.841378648234 ns\nthreads: 1"
+          },
+          {
+            "name": "06_math/rsqrt_double/4096",
+            "value": 6680.700545936879,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 6620.113421550064 ns\nthreads: 1"
+          },
+          {
+            "name": "06_math/rsqrt_fast_float/4096",
+            "value": 267.5873452848491,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 265.34563720225117 ns\nthreads: 1"
+          },
+          {
+            "name": "06_math/rsqrt_fast_double/4096",
+            "value": 6677.328078738433,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 6619.663566135954 ns\nthreads: 1"
+          },
+          {
+            "name": "06_math/rcp_float/4096",
+            "value": 551.6767323604676,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 546.8576972159324 ns\nthreads: 1"
+          },
+          {
+            "name": "06_math/rcp_double/4096",
+            "value": 5543.572986074481,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 5494.401491365746 ns\nthreads: 1"
+          },
+          {
+            "name": "06_math/rcp_fast_float/4096",
+            "value": 265.130832095292,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 262.5970979081994 ns\nthreads: 1"
+          },
+          {
+            "name": "06_math/rcp_fast_double/4096",
+            "value": 5542.213162167977,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 5493.394729942297 ns\nthreads: 1"
+          },
+          {
+            "name": "06_math/ldexp_float/4096",
+            "value": 1153.3101862362637,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 1143.1833228976682 ns\nthreads: 1"
+          },
+          {
+            "name": "06_math/ldexp_double/4096",
+            "value": 2041.4389032561107,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 2023.2283677009175 ns\nthreads: 1"
+          },
+          {
+            "name": "06_math/frexp_float/4096",
+            "value": 481.8824364941837,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 477.3850102083875 ns\nthreads: 1"
+          },
+          {
+            "name": "06_math/frexp_double/4096",
+            "value": 2160.958671975328,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 2141.7452680985734 ns\nthreads: 1"
+          },
+          {
+            "name": "06_math/sin_float/4096",
+            "value": 4630.002835793062,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 4589.432379072006 ns\nthreads: 1"
+          },
+          {
+            "name": "06_math/sin_double/4096",
+            "value": 92279.6930225002,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 91476.40522875656 ns\nthreads: 1"
+          },
+          {
+            "name": "06_math/asin_float/4096",
+            "value": 3712.3682590103463,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 3678.471315789535 ns\nthreads: 1"
+          },
+          {
+            "name": "06_math/asin_double/4096",
+            "value": 79818.32521229926,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 79118.61814744705 ns\nthreads: 1"
+          },
+          {
+            "name": "06_math/cos_float/4096",
+            "value": 5603.651022200194,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 5556.8382391938785 ns\nthreads: 1"
+          },
+          {
+            "name": "06_math/cos_double/4096",
+            "value": 90882.9510619648,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 90075.80686695322 ns\nthreads: 1"
+          },
+          {
+            "name": "06_math/acos_float/4096",
+            "value": 1894.2172843728015,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 1878.2641534746513 ns\nthreads: 1"
+          },
+          {
+            "name": "06_math/acos_double/4096",
+            "value": 81444.20042260762,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 80716.76300577998 ns\nthreads: 1"
+          },
+          {
+            "name": "06_math/tan_float/4096",
+            "value": 7817.757746171717,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 7749.212149187624 ns\nthreads: 1"
+          },
+          {
+            "name": "06_math/tan_double/4096",
+            "value": 93412.42622427856,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 92590.07947019933 ns\nthreads: 1"
+          },
+          {
+            "name": "06_math/atan_float/4096",
+            "value": 3001.3650650200907,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 2974.5777982561335 ns\nthreads: 1"
+          },
+          {
+            "name": "06_math/atan_double/4096",
+            "value": 90780.33548849887,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 89909.67741935403 ns\nthreads: 1"
+          },
+          {
+            "name": "06_math/atan2_float/4096",
+            "value": 5412.818505284418,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 5363.232878459412 ns\nthreads: 1"
+          },
+          {
+            "name": "06_math/atan2_double/4096",
+            "value": 115124.02156570359,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 114113.98641304325 ns\nthreads: 1"
+          },
+          {
+            "name": "06_math/exp_float/4096",
+            "value": 3334.4124744092333,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 3304.272125462998 ns\nthreads: 1"
+          },
+          {
+            "name": "06_math/exp_double/4096",
+            "value": 80724.66047423828,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 80025.23282442737 ns\nthreads: 1"
+          },
+          {
+            "name": "06_math/log_float/4096",
+            "value": 4418.681048781424,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 4379.530737918793 ns\nthreads: 1"
+          },
+          {
+            "name": "06_math/log_double/4096",
+            "value": 78164.59218940501,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 77474.2029520296 ns\nthreads: 1"
+          },
+          {
+            "name": "06_math/pow_float/4096",
+            "value": 9952.088759787404,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 9863.41441652956 ns\nthreads: 1"
+          },
+          {
+            "name": "06_math/pow_double/4096",
+            "value": 117922.34832571409,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 116874.79665738167 ns\nthreads: 1"
+          },
+          {
+            "name": "07_loop_unroll_varying/unroll_varying_foreach_uint64_1/4096",
+            "value": 2263.0568254429063,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 2241.0401149180593 ns\nthreads: 1"
+          },
+          {
+            "name": "07_loop_unroll_varying/unroll_varying_foreach_int64_1/4096",
+            "value": 2264.379077138682,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 2243.8652296857476 ns\nthreads: 1"
+          },
+          {
+            "name": "07_loop_unroll_varying/unroll_varying_foreach_uint32_1/4096",
+            "value": 448.48175419945727,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 444.79797862207613 ns\nthreads: 1"
+          },
+          {
+            "name": "07_loop_unroll_varying/unroll_varying_foreach_int32_1/4096",
+            "value": 449.35148998548686,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 445.31743558763435 ns\nthreads: 1"
+          },
+          {
+            "name": "07_loop_unroll_varying/unroll_varying_foreach_uint16_1/4096",
+            "value": 262.287372451325,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 259.81106549267946 ns\nthreads: 1"
+          },
+          {
+            "name": "07_loop_unroll_varying/unroll_varying_foreach_int16_1/4096",
+            "value": 261.9410247379893,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 259.49642292294646 ns\nthreads: 1"
+          },
+          {
+            "name": "07_loop_unroll_varying/unroll_varying_foreach_uint8_1/4096",
+            "value": 170.20089588882203,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 168.75257044629407 ns\nthreads: 1"
+          },
+          {
+            "name": "07_loop_unroll_varying/unroll_varying_foreach_int8_1/4096",
+            "value": 170.22780983619,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 168.7213737393191 ns\nthreads: 1"
+          },
+          {
+            "name": "07_loop_unroll_varying/unroll_varying_foreach_double_1/4096",
+            "value": 2223.0594974022906,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 2203.779538300103 ns\nthreads: 1"
+          },
+          {
+            "name": "07_loop_unroll_varying/unroll_varying_foreach_float_1/4096",
+            "value": 440.67069415111746,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 436.9957152585016 ns\nthreads: 1"
+          },
+          {
+            "name": "07_loop_unroll_varying/unroll_varying_foreach_uint64_2/4096",
+            "value": 2266.7190101407173,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 2247.6222091342092 ns\nthreads: 1"
+          },
+          {
+            "name": "07_loop_unroll_varying/unroll_varying_foreach_int64_2/4096",
+            "value": 2266.6354898705567,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 2246.404098229092 ns\nthreads: 1"
+          },
+          {
+            "name": "07_loop_unroll_varying/unroll_varying_foreach_uint32_2/4096",
+            "value": 449.6803887944281,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 445.81938803716923 ns\nthreads: 1"
+          },
+          {
+            "name": "07_loop_unroll_varying/unroll_varying_foreach_int32_2/4096",
+            "value": 448.8491845195382,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 444.5850095861538 ns\nthreads: 1"
+          },
+          {
+            "name": "07_loop_unroll_varying/unroll_varying_foreach_uint16_2/4096",
+            "value": 253.43529273468965,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 251.24567028996427 ns\nthreads: 1"
+          },
+          {
+            "name": "07_loop_unroll_varying/unroll_varying_foreach_int16_2/4096",
+            "value": 253.1733135508376,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 250.96625748538494 ns\nthreads: 1"
+          },
+          {
+            "name": "07_loop_unroll_varying/unroll_varying_foreach_uint8_2/4096",
+            "value": 170.08253623848447,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 168.58875454223963 ns\nthreads: 1"
+          },
+          {
+            "name": "07_loop_unroll_varying/unroll_varying_foreach_int8_2/4096",
+            "value": 169.97971048143577,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 168.52118642366617 ns\nthreads: 1"
+          },
+          {
+            "name": "07_loop_unroll_varying/unroll_varying_foreach_double_2/4096",
+            "value": 2255.478333809624,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 2235.4700281899927 ns\nthreads: 1"
+          },
+          {
+            "name": "07_loop_unroll_varying/unroll_varying_foreach_float_2/4096",
+            "value": 440.4449478578096,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 436.5226722121214 ns\nthreads: 1"
+          },
+          {
+            "name": "07_loop_unroll_varying/unroll_varying_foreach_uint64_4/4096",
+            "value": 2172.463624639731,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 2153.309203775936 ns\nthreads: 1"
+          },
+          {
+            "name": "07_loop_unroll_varying/unroll_varying_foreach_int64_4/4096",
+            "value": 2172.9085648704586,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 2153.900041050897 ns\nthreads: 1"
+          },
+          {
+            "name": "07_loop_unroll_varying/unroll_varying_foreach_uint32_4/4096",
+            "value": 445.5273255543278,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 441.62075646533987 ns\nthreads: 1"
+          },
+          {
+            "name": "07_loop_unroll_varying/unroll_varying_foreach_int32_4/4096",
+            "value": 448.3615100798079,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 444.3719859919347 ns\nthreads: 1"
+          },
+          {
+            "name": "07_loop_unroll_varying/unroll_varying_foreach_uint16_4/4096",
+            "value": 246.55401471351144,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 244.27012947749853 ns\nthreads: 1"
+          },
+          {
+            "name": "07_loop_unroll_varying/unroll_varying_foreach_int16_4/4096",
+            "value": 245.61465948352665,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 243.49943692386515 ns\nthreads: 1"
+          },
+          {
+            "name": "07_loop_unroll_varying/unroll_varying_foreach_uint8_4/4096",
+            "value": 169.27063971463636,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 167.56947566365642 ns\nthreads: 1"
+          },
+          {
+            "name": "07_loop_unroll_varying/unroll_varying_foreach_int8_4/4096",
+            "value": 169.12924522297075,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 167.6334886817587 ns\nthreads: 1"
+          },
+          {
+            "name": "07_loop_unroll_varying/unroll_varying_foreach_double_4/4096",
+            "value": 2167.1861640860525,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 2148.24184211878 ns\nthreads: 1"
+          },
+          {
+            "name": "07_loop_unroll_varying/unroll_varying_foreach_float_4/4096",
+            "value": 440.45197735738367,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 436.7007216419688 ns\nthreads: 1"
+          },
+          {
+            "name": "07_loop_unroll_varying/unroll_varying_for_uint64_1/4096",
+            "value": 2273.125623988573,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 2252.3439445995577 ns\nthreads: 1"
+          },
+          {
+            "name": "07_loop_unroll_varying/unroll_varying_for_int64_1/4096",
+            "value": 2270.506965425684,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 2249.480171489856 ns\nthreads: 1"
+          },
+          {
+            "name": "07_loop_unroll_varying/unroll_varying_for_uint32_1/4096",
+            "value": 448.9659013187841,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 444.9534755502783 ns\nthreads: 1"
+          },
+          {
+            "name": "07_loop_unroll_varying/unroll_varying_for_int32_1/4096",
+            "value": 448.9193440384076,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 445.10242322227384 ns\nthreads: 1"
+          },
+          {
+            "name": "07_loop_unroll_varying/unroll_varying_for_uint16_1/4096",
+            "value": 261.4344538351842,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 259.26501629388423 ns\nthreads: 1"
+          },
+          {
+            "name": "07_loop_unroll_varying/unroll_varying_for_int16_1/4096",
+            "value": 261.38581874868913,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 259.1326712518973 ns\nthreads: 1"
+          },
+          {
+            "name": "07_loop_unroll_varying/unroll_varying_for_uint8_1/4096",
+            "value": 175.6928349247283,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 174.21197720210418 ns\nthreads: 1"
+          },
+          {
+            "name": "07_loop_unroll_varying/unroll_varying_for_int8_1/4096",
+            "value": 175.56376876406878,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 174.0491257666136 ns\nthreads: 1"
+          },
+          {
+            "name": "07_loop_unroll_varying/unroll_varying_for_double_1/4096",
+            "value": 2270.5305821997304,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 2250.9547450728555 ns\nthreads: 1"
+          },
+          {
+            "name": "07_loop_unroll_varying/unroll_varying_for_float_1/4096",
+            "value": 441.08502810619194,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 437.1434189990672 ns\nthreads: 1"
+          },
+          {
+            "name": "07_loop_unroll_varying/unroll_varying_for_uint64_2/4096",
+            "value": 2280.6398668988377,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 2259.9590936002733 ns\nthreads: 1"
+          },
+          {
+            "name": "07_loop_unroll_varying/unroll_varying_for_int64_2/4096",
+            "value": 2279.181061827035,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 2258.732020870248 ns\nthreads: 1"
+          },
+          {
+            "name": "07_loop_unroll_varying/unroll_varying_for_uint32_2/4096",
+            "value": 450.87809132550746,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 446.9068803919632 ns\nthreads: 1"
+          },
+          {
+            "name": "07_loop_unroll_varying/unroll_varying_for_int32_2/4096",
+            "value": 449.34169781181726,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 445.6616235026856 ns\nthreads: 1"
+          },
+          {
+            "name": "07_loop_unroll_varying/unroll_varying_for_uint16_2/4096",
+            "value": 254.24273885481747,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 251.95770581349439 ns\nthreads: 1"
+          },
+          {
+            "name": "07_loop_unroll_varying/unroll_varying_for_int16_2/4096",
+            "value": 253.49912472798323,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 251.31450115592665 ns\nthreads: 1"
+          },
+          {
+            "name": "07_loop_unroll_varying/unroll_varying_for_uint8_2/4096",
+            "value": 173.42168509259596,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 171.92155416809726 ns\nthreads: 1"
+          },
+          {
+            "name": "07_loop_unroll_varying/unroll_varying_for_int8_2/4096",
+            "value": 173.45892215056804,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 171.83717429732067 ns\nthreads: 1"
+          },
+          {
+            "name": "07_loop_unroll_varying/unroll_varying_for_double_2/4096",
+            "value": 2266.547500843953,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 2245.051859780552 ns\nthreads: 1"
+          },
+          {
+            "name": "07_loop_unroll_varying/unroll_varying_for_float_2/4096",
+            "value": 440.64533224421086,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 436.994393847821 ns\nthreads: 1"
+          },
+          {
+            "name": "07_loop_unroll_varying/unroll_varying_for_uint64_4/4096",
+            "value": 2214.8974411094964,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 2193.733295021131 ns\nthreads: 1"
+          },
+          {
+            "name": "07_loop_unroll_varying/unroll_varying_for_int64_4/4096",
+            "value": 2214.542285311726,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 2195.5645615865883 ns\nthreads: 1"
+          },
+          {
+            "name": "07_loop_unroll_varying/unroll_varying_for_uint32_4/4096",
+            "value": 449.1670417142915,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 445.21788329265144 ns\nthreads: 1"
+          },
+          {
+            "name": "07_loop_unroll_varying/unroll_varying_for_int32_4/4096",
+            "value": 453.09972398842353,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 448.9094080372106 ns\nthreads: 1"
+          },
+          {
+            "name": "07_loop_unroll_varying/unroll_varying_for_uint16_4/4096",
+            "value": 244.83306899540148,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 242.75224620229682 ns\nthreads: 1"
+          },
+          {
+            "name": "07_loop_unroll_varying/unroll_varying_for_int16_4/4096",
+            "value": 245.53517635809607,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 243.38978323146813 ns\nthreads: 1"
+          },
+          {
+            "name": "07_loop_unroll_varying/unroll_varying_for_uint8_4/4096",
+            "value": 174.25842239436082,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 172.6426551582354 ns\nthreads: 1"
+          },
+          {
+            "name": "07_loop_unroll_varying/unroll_varying_for_int8_4/4096",
+            "value": 175.56811814905012,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 174.0712241335462 ns\nthreads: 1"
+          },
+          {
+            "name": "07_loop_unroll_varying/unroll_varying_for_double_4/4096",
+            "value": 2216.410544047401,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 2196.930085300147 ns\nthreads: 1"
+          },
+          {
+            "name": "07_loop_unroll_varying/unroll_varying_for_float_4/4096",
+            "value": 440.4661940226667,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 436.67276602380286 ns\nthreads: 1"
+          },
+          {
+            "name": "08_masked_load_store/masked_load_store_all_on_int8_t/8192",
+            "value": 8372.991864618192,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 8300.439580031667 ns\nthreads: 1"
+          },
+          {
+            "name": "08_masked_load_store/masked_load_store_all_on_int16_t/8192",
+            "value": 8508.941987824994,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 8432.94294897548 ns\nthreads: 1"
+          },
+          {
+            "name": "08_masked_load_store/masked_load_store_all_on_int32_t/8192",
+            "value": 2129.681636752866,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 2110.809194487278 ns\nthreads: 1"
+          },
+          {
+            "name": "08_masked_load_store/masked_load_store_all_on_float/8192",
+            "value": 2042.1659586566461,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 2025.515430900615 ns\nthreads: 1"
+          },
+          {
+            "name": "08_masked_load_store/masked_load_store_all_on_double/8192",
+            "value": 3281.861516310364,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 3252.7151623427067 ns\nthreads: 1"
+          },
+          {
+            "name": "08_masked_load_store/masked_load_store_all_on_int64_t/8192",
+            "value": 3468.292978136977,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 3437.1997242944935 ns\nthreads: 1"
+          },
+          {
+            "name": "08_masked_load_store/masked_load_store_half_on_int8_t/8192",
+            "value": 17101.159806709693,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 16952.166200559313 ns\nthreads: 1"
+          },
+          {
+            "name": "08_masked_load_store/masked_load_store_half_on_int16_t/8192",
+            "value": 15125.17940777519,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 14999.635379061336 ns\nthreads: 1"
+          },
+          {
+            "name": "08_masked_load_store/masked_load_store_half_on_int32_t/8192",
+            "value": 2124.31133560409,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 2105.192623361019 ns\nthreads: 1"
+          },
+          {
+            "name": "08_masked_load_store/masked_load_store_half_on_float/8192",
+            "value": 2006.091676977705,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 1988.0980974744875 ns\nthreads: 1"
+          },
+          {
+            "name": "08_masked_load_store/masked_load_store_half_on_double/8192",
+            "value": 3280.1152157141237,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 3250.040059001636 ns\nthreads: 1"
+          },
+          {
+            "name": "08_masked_load_store/masked_load_store_half_on_int64_t/8192",
+            "value": 3485.2478728903525,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 3452.082206553284 ns\nthreads: 1"
+          },
+          {
+            "name": "09_shuffle/shuffle1_int8_t/4096",
+            "value": 1363.4493441020823,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 1351.6089745656202 ns\nthreads: 1"
+          },
+          {
+            "name": "09_shuffle/shuffle1_int16_t/4096",
+            "value": 1523.0537604852702,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 1509.6221862639402 ns\nthreads: 1"
+          },
+          {
+            "name": "09_shuffle/shuffle1_int/4096",
+            "value": 526.9083468012818,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 522.107564277728 ns\nthreads: 1"
+          },
+          {
+            "name": "09_shuffle/shuffle1___fp16/4096",
+            "value": 2033.7243407202234,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 2016.0851533624518 ns\nthreads: 1"
+          },
+          {
+            "name": "09_shuffle/shuffle1_float/4096",
+            "value": 526.4771508516144,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 521.76169858037 ns\nthreads: 1"
+          },
+          {
+            "name": "09_shuffle/shuffle1_double/4096",
+            "value": 7357.420200874333,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 7291.48289633616 ns\nthreads: 1"
+          },
+          {
+            "name": "09_shuffle/shuffle1_int64_t/4096",
+            "value": 7180.503624513413,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 7113.744514373224 ns\nthreads: 1"
+          },
+          {
+            "name": "09_shuffle/shuffle2_int8_t/4096",
+            "value": 1546.6980322595248,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 1526.2263217261593 ns\nthreads: 1"
+          },
+          {
+            "name": "09_shuffle/shuffle2_int16_t/4096",
+            "value": 1732.2868362455029,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 1717.365718734647 ns\nthreads: 1"
+          },
+          {
+            "name": "09_shuffle/shuffle2_int/4096",
+            "value": 1191.7826553844889,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 1181.3438290694332 ns\nthreads: 1"
+          },
+          {
+            "name": "09_shuffle/shuffle2___fp16/4096",
+            "value": 2783.14903215603,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 2756.721638655462 ns\nthreads: 1"
+          },
+          {
+            "name": "09_shuffle/shuffle2_float/4096",
+            "value": 1195.3132060673954,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 1184.867345499673 ns\nthreads: 1"
+          },
+          {
+            "name": "09_shuffle/shuffle2_double/4096",
+            "value": 3020.516538302764,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 2993.8596891487223 ns\nthreads: 1"
+          },
+          {
+            "name": "09_shuffle/shuffle2_int64_t/4096",
+            "value": 3007.3170576217613,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 2981.224904160155 ns\nthreads: 1"
+          },
+          {
+            "name": "10_cttz_ctlz/cttz_stdlib_uniform_int32/8192",
+            "value": 4184.029565037953,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 4148.292692573908 ns\nthreads: 1"
+          },
+          {
+            "name": "10_cttz_ctlz/cttz_stdlib_varying_int32/8192",
+            "value": 2375.2611676621304,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 2354.784092180335 ns\nthreads: 1"
+          },
+          {
+            "name": "10_cttz_ctlz/cttz_stdlib_uniform_int64/8192",
+            "value": 4189.738150603997,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 4153.149474310639 ns\nthreads: 1"
+          },
+          {
+            "name": "10_cttz_ctlz/cttz_stdlib_varying_int64/8192",
+            "value": 3371.238313943447,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 3341.985718844742 ns\nthreads: 1"
+          },
+          {
+            "name": "10_cttz_ctlz/ctlz_stdlib_uniform_int32/8192",
+            "value": 4183.387024741218,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 4147.347079715875 ns\nthreads: 1"
+          },
+          {
+            "name": "10_cttz_ctlz/ctlz_stdlib_varying_int32/8192",
+            "value": 5830.748588922415,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 5780.831657253038 ns\nthreads: 1"
+          },
+          {
+            "name": "10_cttz_ctlz/ctlz_stdlib_uniform_int64/8192",
+            "value": 4191.787600788632,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 4155.000989707052 ns\nthreads: 1"
+          },
+          {
+            "name": "10_cttz_ctlz/ctlz_stdlib_varying_int64/8192",
+            "value": 6257.736233973437,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 6203.276907155539 ns\nthreads: 1"
+          },
+          {
+            "name": "11_lanemask/lanemask_test/4096",
+            "value": 366.6680474068315,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 363.4256450473116 ns\nthreads: 1"
+          },
+          {
+            "name": "12_broadcast/broadcast_varying_index/4096",
+            "value": 161.56476649416575,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 159.9390563989257 ns\nthreads: 1"
+          },
+          {
+            "name": "12_broadcast/broadcast_with_computation/4096",
+            "value": 181.00916625561686,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 179.45216425244635 ns\nthreads: 1"
+          },
+          {
+            "name": "12_broadcast/broadcast_int8/4096",
+            "value": 149.29499370767027,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 147.87879110128068 ns\nthreads: 1"
+          },
+          {
+            "name": "12_broadcast/broadcast_int16/4096",
+            "value": 121.26147941184782,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 120.21537690600613 ns\nthreads: 1"
+          },
+          {
+            "name": "12_broadcast/broadcast_int32/4096",
+            "value": 147.0727807928987,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 145.87380890528433 ns\nthreads: 1"
+          },
+          {
+            "name": "12_broadcast/broadcast_int64/4096",
+            "value": 1218.7028303849554,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 1208.6275885872099 ns\nthreads: 1"
+          },
+          {
+            "name": "12_broadcast/broadcast_uint8/4096",
+            "value": 152.85794999655033,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 151.40919462214939 ns\nthreads: 1"
+          },
+          {
+            "name": "12_broadcast/broadcast_uint16/4096",
+            "value": 114.364482690521,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 113.2519140770864 ns\nthreads: 1"
+          },
+          {
+            "name": "12_broadcast/broadcast_uint32/4096",
+            "value": 154.2981310764632,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 152.9164010742407 ns\nthreads: 1"
+          },
+          {
+            "name": "12_broadcast/broadcast_uint64/4096",
+            "value": 1215.1479025686092,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 1204.5035173859362 ns\nthreads: 1"
+          },
+          {
+            "name": "12_broadcast/broadcast_float16/4096",
+            "value": 109.51617475314133,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 108.56149034609325 ns\nthreads: 1"
+          },
+          {
+            "name": "12_broadcast/broadcast_float/4096",
+            "value": 145.04850671521967,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 143.80742650003657 ns\nthreads: 1"
+          },
+          {
+            "name": "12_broadcast/broadcast_double/4096",
+            "value": 1218.6890525050715,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 1207.994145469223 ns\nthreads: 1"
+          },
+          {
+            "name": "13_rotate/rotate_int8/4096",
+            "value": 2611.6909218706705,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 2588.688024173653 ns\nthreads: 1"
+          },
+          {
+            "name": "13_rotate/rotate_const_int8/4096",
+            "value": 134.0450145563573,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 132.8799605651075 ns\nthreads: 1"
+          },
+          {
+            "name": "13_rotate/rotate_int16/4096",
+            "value": 2742.516641861149,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 2718.090150142372 ns\nthreads: 1"
+          },
+          {
+            "name": "13_rotate/rotate_const_int16/4096",
+            "value": 261.33241703202395,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 258.9991733089847 ns\nthreads: 1"
+          },
+          {
+            "name": "13_rotate/rotate_int32/4096",
+            "value": 524.2320034365365,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 519.6700649093278 ns\nthreads: 1"
+          },
+          {
+            "name": "13_rotate/rotate_const_int32/4096",
+            "value": 522.8316243738857,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 518.2421562330121 ns\nthreads: 1"
+          },
+          {
+            "name": "13_rotate/rotate_int64/4096",
+            "value": 3458.7034752179475,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 3428.685905820805 ns\nthreads: 1"
+          },
+          {
+            "name": "13_rotate/rotate_const_int64/4096",
+            "value": 1223.9195848413212,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 1213.1288783506384 ns\nthreads: 1"
+          },
+          {
+            "name": "13_rotate/rotate_float16/4096",
+            "value": 2742.8659727732393,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 2719.081644545177 ns\nthreads: 1"
+          },
+          {
+            "name": "13_rotate/rotate_const_float16/4096",
+            "value": 261.2501232670737,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 259.03181941465203 ns\nthreads: 1"
+          },
+          {
+            "name": "13_rotate/rotate_float/4096",
+            "value": 526.9495794764393,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 522.2025036085777 ns\nthreads: 1"
+          },
+          {
+            "name": "13_rotate/rotate_const_float/4096",
+            "value": 306.8046430757818,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 302.72138169755647 ns\nthreads: 1"
+          },
+          {
+            "name": "13_rotate/rotate_double/4096",
+            "value": 3473.649268640037,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 3441.3855332455632 ns\nthreads: 1"
+          },
+          {
+            "name": "13_rotate/rotate_const_double/4096",
+            "value": 1222.4779901133259,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 1211.5976099067525 ns\nthreads: 1"
+          },
+          {
+            "name": "14_shift/shift_int8/4096",
+            "value": 2609.6096550326374,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 2586.9379080941244 ns\nthreads: 1"
+          },
+          {
+            "name": "14_shift/shift_const_int8/4096",
+            "value": 133.14546115780928,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 132.06772261271084 ns\nthreads: 1"
+          },
+          {
+            "name": "14_shift/shift_int16/4096",
+            "value": 2611.2287292960455,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 2587.847163186104 ns\nthreads: 1"
+          },
+          {
+            "name": "14_shift/shift_const_int16/4096",
+            "value": 261.9262017151739,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 259.7060547599624 ns\nthreads: 1"
+          },
+          {
+            "name": "14_shift/shift_int32/4096",
+            "value": 543.5768999361127,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 538.8833979411056 ns\nthreads: 1"
+          },
+          {
+            "name": "14_shift/shift_const_int32/4096",
+            "value": 392.07531039211096,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 388.6911279561139 ns\nthreads: 1"
+          },
+          {
+            "name": "14_shift/shift_int64/4096",
+            "value": 3815.1621926293265,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 3781.5869526040406 ns\nthreads: 1"
+          },
+          {
+            "name": "14_shift/shift_const_int64/4096",
+            "value": 1223.210061031481,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 1212.7833593163546 ns\nthreads: 1"
+          },
+          {
+            "name": "14_shift/shift_float16/4096",
+            "value": 2612.185869847065,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 2589.4092842611635 ns\nthreads: 1"
+          },
+          {
+            "name": "14_shift/shift_const_float16/4096",
+            "value": 2874.293664287777,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 2849.5998643608045 ns\nthreads: 1"
+          },
+          {
+            "name": "14_shift/shift_float/4096",
+            "value": 544.2706272021347,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 539.412295124084 ns\nthreads: 1"
+          },
+          {
+            "name": "14_shift/shift_const_float/4096",
+            "value": 298.8432831815446,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 296.1984518243329 ns\nthreads: 1"
+          },
+          {
+            "name": "14_shift/shift_double/4096",
+            "value": 3812.735255089005,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 3779.3409847871008 ns\nthreads: 1"
+          },
+          {
+            "name": "14_shift/shift_const_double/4096",
+            "value": 1221.858122638971,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 1211.2157852240487 ns\nthreads: 1"
+          },
+          {
+            "name": "15_reduce_equal/reduce_equal_int32/4096",
+            "value": 790.6718416473021,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 783.7080144835547 ns\nthreads: 1"
+          },
+          {
+            "name": "15_reduce_equal/reduce_equal_int64/4096",
+            "value": 1196.8276545775857,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 1185.8994813395016 ns\nthreads: 1"
+          },
+          {
+            "name": "15_reduce_equal/reduce_equal_float/4096",
+            "value": 660.6907338207727,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 654.767649575974 ns\nthreads: 1"
+          },
+          {
+            "name": "15_reduce_equal/reduce_equal_double/4096",
+            "value": 3832.673530211575,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 3797.5721018761774 ns\nthreads: 1"
+          },
+          {
+            "name": "15_reduce_equal/reduce_equal_int8/4096",
+            "value": 2299.6215087871283,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 2279.050682473223 ns\nthreads: 1"
+          },
+          {
+            "name": "15_reduce_equal/reduce_equal_int16/4096",
+            "value": 2285.187087327825,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 2264.4714601412184 ns\nthreads: 1"
+          },
+          {
+            "name": "15_reduce_equal/reduce_equal_float16/4096",
+            "value": 4005.02493803613,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 3966.9418264236724 ns\nthreads: 1"
+          },
+          {
+            "name": "16_dispatcher_overhead/dispatcher_overhead_test/4096",
+            "value": 136467364.8495227,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 135283614.99999985 ns\nthreads: 1"
+          },
+          {
+            "name": "16_dispatcher_overhead/dispatcher_overhead_test_multithread/10000",
+            "value": 1199879082.1526198,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 208404686.99999982 ns\nthreads: 1"
+          },
+          {
+            "name": "test01/test01_1/10000",
+            "value": 20378.866730622514,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 20197.419432419432 ns\nthreads: 1"
+          },
+          {
+            "name": "test01/test01_2/10000",
+            "value": 14935.224317014217,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 14782.626760563362 ns\nthreads: 1"
+          },
+          {
+            "name": "test01/test01_3/10000",
+            "value": 20368.653203989237,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 20192.3357383357 ns\nthreads: 1"
+          },
+          {
+            "name": "test02_array/ArrayMeanISPC/4096",
+            "value": 254.40904735039098,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 252.06794932633358 ns\nthreads: 1"
+          },
+          {
+            "name": "test02_array/ArrayMeanISPC/1048576",
+            "value": 182146.2860983661,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 179250.96153846066 ns\nthreads: 1"
+          },
+          {
+            "name": "test02_array/ArrayMeanCPP/4096",
+            "value": 4082.304540786062,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 4046.706630686212 ns\nthreads: 1"
+          },
+          {
+            "name": "test02_array/ArrayMeanCPP/1048576",
+            "value": 1083406.4107770338,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 1066970.9487179506 ns\nthreads: 1"
+          },
+          {
+            "name": "test03_int_div/ArrayIntDivFullISPC/4096",
+            "value": 12503.502122457558,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 12395.962973933634 ns\nthreads: 1"
+          },
+          {
+            "name": "test03_int_div/ArrayIntDivFullCPP/4096",
+            "value": 12508.92526956702,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 12398.746453900676 ns\nthreads: 1"
+          },
+          {
+            "name": "test03_int_div/ArrayIntDivHalfISPC/4096",
+            "value": 31731.077265920863,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 31454.38381588715 ns\nthreads: 1"
+          },
+          {
+            "name": "test03_int_div/ArrayIntDivHalfCPP/4096",
+            "value": 6658.678485057384,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 6578.8905401086395 ns\nthreads: 1"
+          },
+          {
+            "name": "test03_int_div/ArrayIntDivQuatISPC/4096",
+            "value": 16325.149119943748,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 16178.83619983611 ns\nthreads: 1"
+          },
+          {
+            "name": "test03_int_div/ArrayIntDivQuatCPP/4096",
+            "value": 4616.022512323698,
+            "unit": "ns/iter",
+            "extra": "iterations: 5\ncpu: 4577.154405725684 ns\nthreads: 1"
           }
         ]
       }
