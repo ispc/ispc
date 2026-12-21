@@ -20,6 +20,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <sstream>
+#include <utility>
 #include <vector>
 
 #include <llvm/IR/LLVMContext.h>
@@ -597,6 +598,22 @@ static void lParseInclude(const char *path) {
     }
 }
 
+static void lParseTargets(const char *value, std::vector<ISPCTarget> &targets, ArgErrors &errorHandler) {
+    auto [parsed, invalid] = ParseISPCTargets(value);
+    if (!invalid.empty()) {
+        errorHandler.AddError("Incorrect targets: %s.  Choices are: %s. Use --support-matrix for complete "
+                              "information about supported targets, archs and target OSes.",
+                              invalid.c_str(), g->target_registry->getSupportedTargets().c_str());
+        return;
+    }
+    if (!targets.empty() && !parsed.empty() && targets != parsed) {
+        errorHandler.AddWarning("Overwriting previous --target with --target=%s. "
+                                "Use a comma-separated list for multiple targets.",
+                                value);
+    }
+    targets = std::move(parsed);
+}
+
 // Parse the value of --opt=disable-apx[=<comma-separated-list>].  An empty list
 // disables all APX sub-features.  Returns true on success; on an unknown
 // sub-feature name it reports an error via errorHandler and returns false.
@@ -859,24 +876,12 @@ ArgsParseResult ispc::ParseCommandLineArgs(int argc, char *argv[], std::string &
         } else if (!strcmp(argv[i], "--target")) {
             // FIXME: should remove this way of specifying the target...
             if (++i != argc) {
-                auto result = ParseISPCTargets(argv[i]);
-                targets = result.first;
-                if (!result.second.empty()) {
-                    errorHandler.AddError("Incorrect targets: %s.  Choices are: %s. Use --support-matrix for complete "
-                                          "information about supported targets, archs and target OSes.",
-                                          result.second.c_str(), g->target_registry->getSupportedTargets().c_str());
-                }
+                lParseTargets(argv[i], targets, errorHandler);
             } else {
                 errorHandler.AddError("No target specified after --target option.");
             }
         } else if (!strncmp(argv[i], "--target=", 9)) {
-            auto result = ParseISPCTargets(argv[i] + 9);
-            targets = result.first;
-            if (!result.second.empty()) {
-                errorHandler.AddError("Incorrect targets: %s.  Choices are: %s. Use --support-matrix for complete "
-                                      "information about supported targets, archs and target OSes.",
-                                      result.second.c_str(), g->target_registry->getSupportedTargets().c_str());
-            }
+            lParseTargets(argv[i] + 9, targets, errorHandler);
         } else if (!strncmp(argv[i], "--target-os=", 12)) {
             g->target_os = ParseOS(argv[i] + 12);
             if (g->target_os == TargetOS::error) {
