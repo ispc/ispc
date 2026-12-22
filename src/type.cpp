@@ -1023,7 +1023,9 @@ llvm::DIType *EnumType::GetDIType(llvm::DIScope *scope) const {
     }
 }
 
-void EnumType::SetEnumerators(const std::vector<Symbol *> &e) { identity->enumerators = e; }
+void EnumType::AddEnumerator(Symbol *enumerator) { identity->enumerators.push_back(enumerator); }
+
+void EnumType::ClearEnumerators() { identity->enumerators.clear(); }
 
 int EnumType::GetEnumeratorCount() const { return (int)identity->enumerators.size(); }
 
