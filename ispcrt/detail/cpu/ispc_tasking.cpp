@@ -1,5 +1,5 @@
 /*
-  Copyright (c) 2011-2024, Intel Corporation
+  Copyright (c) 2011-2026, Intel Corporation
 
   SPDX-License-Identifier: BSD-3-Clause
 */
@@ -239,6 +239,9 @@ inline TaskGroupBase::~TaskGroupBase() {
     // the "mem" member!
     for (int i = 1; i < NUM_MEM_BUFFERS; ++i)
         delete[] (memBuffers[i]);
+
+    for (int i = 0; i < MAX_TASK_QUEUE_CHUNKS; ++i)
+        delete[] taskInfo[i];
 }
 
 inline void TaskGroupBase::Reset() {
@@ -290,9 +293,13 @@ inline void *TaskGroupBase::AllocMemory(int64_t size, int32_t alignment) {
 
     int allocSize = 1 << (12 + curMemBuffer);
     allocSize = std::max(int(size + alignment), allocSize);
-    char *newBuf = new char[allocSize];
-    memBufferSize[curMemBuffer] = allocSize;
-    memBuffers[curMemBuffer] = newBuf;
+    // The task group may be reused after Reset(), so keep the buffer of a
+    // previous launch if it is large enough and free it otherwise.
+    if (memBufferSize[curMemBuffer] < allocSize) {
+        delete[] memBuffers[curMemBuffer];
+        memBuffers[curMemBuffer] = new char[allocSize];
+        memBufferSize[curMemBuffer] = allocSize;
+    }
     return AllocMemory(size, alignment);
 }
 
