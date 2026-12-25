@@ -6,7 +6,7 @@
 // mulps   %xmm0, %xmm1
 // movups  %xmm1, (%rdi,%rcx)
 
-// CHECK-LABEL: {{.*}}LBB0_3: {{.*}}
+// CHECK-LABEL: {{.*}}LBB0_{{[0-9]+}}: {{.*}}=>This Inner Loop Header
 // CHECK-NEXT: movups  ([[REG_1:%[a-z0-9]+]],[[REG_2:%[a-z0-9]+]],4), [[REG_v1:%xmm[0-9]+]]
 // CHECK-NEXT: movups  ([[REG_3:%[a-z0-9]+]],[[REG_2]],4), [[REG_v2:%xmm[0-9]+]]
 // CHECK-NEXT: mulps   [[REG_v1]], [[REG_v2]]

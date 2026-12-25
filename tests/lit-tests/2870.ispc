@@ -2,13 +2,13 @@
 
 // REQUIRES: X86_ENABLED
 
-// CHECK-LABEL: {{.*}}LBB0_3: {{.*}} %foreach_full_body
+// CHECK: [[LOOP:\.?LBB0_[0-9]+]]: {{.*}} %foreach_full_body
 // CHECK-NEXT: {{.*}}  =>This Inner Loop Header: Depth=1
 // CHECK-NEXT:         vaddps  [[NEW:ymm.*]], [[ONE:ymm.*]], ymmword ptr [[[BASE:r.*]] + 4*[[COUNTER:r.*]]]
 // CHECK-NEXT:         vmovups ymmword ptr [[[BASE]] + 4*[[COUNTER]]], [[NEW]]
 // CHECK-NEXT:         add     [[COUNTER]], 8
 // CHECK-NEXT:         cmp     [[COUNTER]], [[N:r.*]]
-// CHECK-NEXT:         jb      {{.*}}LBB0_3
+// CHECK-NEXT:         jb      [[LOOP]]
 
 unmasked void foo(uniform float Data[], const uniform int N) {
         foreach(i = 0 ... N) {
