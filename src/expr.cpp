@@ -4457,6 +4457,10 @@ llvm::Value *FunctionCallExpr::GetValue(FunctionEmitContext *ctx) const {
     for (int i = callargs.size(); i < ft->GetNumParameters(); ++i) {
         Expr *paramDefault = ft->GetParameterDefault(i);
         const Type *paramType = ft->GetParameterType(i);
+        if (llvm::dyn_cast_or_null<ExprList>(paramDefault) != nullptr) {
+            callargs.push_back(paramDefault);
+            continue;
+        }
         // FIXME: this type conv should happen when we create the function
         // type!
         Expr *d = TypeConvertExpr(paramDefault, paramType, "function call default argument");
@@ -4475,7 +4479,16 @@ llvm::Value *FunctionCallExpr::GetValue(FunctionEmitContext *ctx) const {
             return nullptr;
         }
 
-        llvm::Value *argValue = argExpr->GetValue(ctx);
+        llvm::Value *argValue = nullptr;
+        if (llvm::isa<ExprList>(argExpr)) {
+            AssertPos(pos, (int)i < ft->GetNumParameters());
+            const Type *paramType = ft->GetParameterType(i);
+            AddressInfo *tmpPtr = ctx->AllocaInst(paramType, "default_arg");
+            InitSymbol(tmpPtr, paramType, argExpr, ctx, pos);
+            argValue = ctx->LoadInst(tmpPtr, paramType, "default_arg_load");
+        } else {
+            argValue = argExpr->GetValue(ctx);
+        }
         if (argValue == nullptr) {
             // something went wrong in evaluating the argument's
             // expression, so give up on this
@@ -5002,6 +5015,8 @@ static std::pair<llvm::Constant *, bool> lGetExprListConstant(const Type *type, 
         return std::pair<llvm::Constant *, bool>(nullptr, false);
     }
 
+    bool elementIsStorage =
+        isStorageType || CastType<StructType>(type) != nullptr || CastType<ArrayType>(type) != nullptr;
     std::vector<llvm::Constant *> cv;
     for (unsigned int i = 0; i < exprs.size(); ++i) {
         if (exprs[i] == nullptr) {
@@ -5023,9 +5038,13 @@ static std::pair<llvm::Constant *, bool> lGetExprListConstant(const Type *type, 
             }
             // Re-establish const-ness if possible
             expr = ::TypeCheckAndOptimize(expr);
+            if (expr == nullptr) {
+                AssertPos(pos, m->errorCount > 0);
+                return std::pair<llvm::Constant *, bool>(nullptr, false);
+            }
         }
         std::pair<llvm::Constant *, bool> cPair;
-        if (isStorageType) {
+        if (elementIsStorage) {
             cPair = expr->GetStorageConstant(elementType);
         } else {
             cPair = expr->GetConstant(elementType);
@@ -5048,7 +5067,8 @@ static std::pair<llvm::Constant *, bool> lGetExprListConstant(const Type *type, 
                 AssertPos(pos, m->errorCount > 0);
                 return std::pair<llvm::Constant *, bool>(nullptr, false);
             }
-            llvm::Type *llvmType = elementType->LLVMType(g->ctx);
+            llvm::Type *llvmType =
+                elementIsStorage ? elementType->LLVMStorageType(g->ctx) : elementType->LLVMType(g->ctx);
             if (llvmType == nullptr) {
                 AssertPos(pos, m->errorCount > 0);
                 return std::pair<llvm::Constant *, bool>(nullptr, false);
@@ -5065,7 +5085,7 @@ static std::pair<llvm::Constant *, bool> lGetExprListConstant(const Type *type, 
         return std::pair<llvm::Constant *, bool>(llvm::ConstantStruct::get(llvmStructType, cv),
                                                  isNotValidForMultiTargetGlobal);
     } else {
-        llvm::Type *lt = type->LLVMType(g->ctx);
+        llvm::Type *lt = isStorageType ? type->LLVMStorageType(g->ctx) : type->LLVMType(g->ctx);
         llvm::ArrayType *lat = llvm::dyn_cast<llvm::ArrayType>(lt);
         if (lat != nullptr) {
             return std::pair<llvm::Constant *, bool>(llvm::ConstantArray::get(lat, cv), isNotValidForMultiTargetGlobal);
