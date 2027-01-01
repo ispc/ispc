@@ -146,6 +146,35 @@ static llvm::Value *lLowerBlendStore(llvm::CallInst *CI) {
     return SI;
 }
 
+// The memory of a masked load or store holds the elements of the vector one
+// after another, so it is only aligned as a single element.
+static llvm::Align lGetElementAlign(llvm::CallInst *CI, llvm::Type *T) {
+    return CI->getModule()->getDataLayout().getABITypeAlign(T->getScalarType());
+}
+
+static llvm::Value *lLowerMaskedLoadIntrinsic(llvm::CallInst *CI) {
+    llvm::IRBuilder<> builder(CI);
+    Assert(CI->arg_size() == 3);
+
+    llvm::Value *P = CI->getArgOperand(0);
+    llvm::Value *M = lTruncVectorToi1(builder, CI->getArgOperand(1));
+    llvm::Value *V = CI->getArgOperand(2);
+
+    llvm::Type *T = V->getType();
+    return builder.CreateMaskedLoad(T, P, lGetElementAlign(CI, T), M, V);
+}
+
+static llvm::Value *lLowerMaskedStoreIntrinsic(llvm::CallInst *CI) {
+    llvm::IRBuilder<> builder(CI);
+    Assert(CI->arg_size() == 3);
+
+    llvm::Value *V = CI->getArgOperand(0);
+    llvm::Value *P = CI->getArgOperand(1);
+    llvm::Value *M = lTruncVectorToi1(builder, CI->getArgOperand(2));
+
+    return builder.CreateMaskedStore(V, P, lGetElementAlign(CI, V->getType()), M);
+}
+
 static llvm::Value *lLowerStreamStoreIntrinsic(llvm::CallInst *CI) {
     // generate store with !nontemporal metadata attached
     llvm::IRBuilder<> builder(CI);
@@ -367,6 +396,10 @@ static bool lRunOnBasicBlock(llvm::BasicBlock &BB, std::vector<llvm::AtomicRMWIn
                     D = lLowerBitcastIntrinsic(CI);
                 } else if (Callee->getName().starts_with("llvm.ispc.blend_store.")) {
                     D = lLowerBlendStore(CI);
+                } else if (Callee->getName().starts_with("llvm.ispc.masked_load.")) {
+                    D = lLowerMaskedLoadIntrinsic(CI);
+                } else if (Callee->getName().starts_with("llvm.ispc.masked_store.")) {
+                    D = lLowerMaskedStoreIntrinsic(CI);
                 } else if (Callee->getName().starts_with("llvm.ispc.stream_store.")) {
                     D = lLowerStreamStoreIntrinsic(CI);
                 } else if (Callee->getName().starts_with("llvm.ispc.stream_load.")) {

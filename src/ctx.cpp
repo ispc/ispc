@@ -2839,6 +2839,36 @@ llvm::Value *FunctionEmitContext::loadUniformFromSOA(llvm::Value *ptr, llvm::Val
     }
 }
 
+/** Returns the alignment of a value of the given type behind a uniform
+    pointer. The elements of a varying value are only aligned as single
+    elements, as in a C array, wherever they are in a struct or an array.
+    Other values, including uniform short vectors, have the alignment of
+    their LLVM type. With --opt=force-aligned-memory a varying value is
+    aligned as a vector, up to the native vector alignment.
+ */
+static llvm::Align lGetPointeeAlignment(const Type *type) {
+    const SequentialType *seqType = CastType<SequentialType>(type);
+    if (seqType != nullptr && !(CastType<VectorType>(type) != nullptr && type->IsUniformType())) {
+        return lGetPointeeAlignment(seqType->GetElementType());
+    }
+    if (const StructType *structType = CastType<StructType>(type)) {
+        llvm::Align align;
+        for (int i = 0; i < structType->GetElementCount(); ++i) {
+            align = std::max(align, lGetPointeeAlignment(structType->GetElementType(i)));
+        }
+        return align;
+    }
+
+    llvm::Type *llvmType = type->LLVMStorageType(g->ctx);
+    const llvm::DataLayout *dataLayout = g->target->getDataLayout();
+    llvm::Align align = dataLayout->getABITypeAlign(llvmType);
+    if (!type->IsVaryingType() || !llvmType->isVectorTy()) {
+        return align;
+    }
+    return g->opt.forceAlignedMemory ? std::min(align, llvm::Align(g->target->getNativeVectorAlignment()))
+                                     : dataLayout->getABITypeAlign(llvmType->getScalarType());
+}
+
 llvm::Value *FunctionEmitContext::LoadInst(llvm::Value *ptr, llvm::Value *mask, const Type *ptrRefType,
                                            const llvm::Twine &name, bool one_elem) {
     if (ptr == nullptr) {
@@ -2874,29 +2904,12 @@ llvm::Value *FunctionEmitContext::LoadInst(llvm::Value *ptr, llvm::Value *mask, 
             return loadUniformFromSOA(ptr, mask, ptrType,
                                       name.isTriviallyEmpty() ? (llvm::Twine(ptr->getName()) + "_load") : name);
         } else {
-            // FIXME: same issue as above load inst regarding alignment...
-            //
-            // If the ptr is a straight up regular pointer, then just issue
-            // a regular load.  First figure out the alignment; in general we
-            // can just assume the natural alignment (0 here), but for varying
-            // atomic types, we need to make sure that the compiler emits
-            // unaligned vector loads, so we specify a reduced alignment here.
-            const AtomicType *atomicType = CastType<AtomicType>(ptrType->GetBaseType());
-
             llvm::Type *llvmPtrType = AddressInfo::GetPointeeLLVMType(ptrType);
             llvm::LoadInst *inst = new llvm::LoadInst(
                 llvmPtrType, ptr, name.isTriviallyEmpty() ? (llvm::Twine(ptr->getName()) + "_load") : name,
                 false /* not volatile */, bblock);
 
-            if (atomicType != nullptr && atomicType->IsVaryingType()) {
-                // We actually just want to align to the vector element
-                // alignment, but can't easily get that here, so just tell LLVM
-                // it's totally unaligned.  (This shouldn't make any difference
-                // vs the proper alignment in practice.)
-                int align = 1;
-
-                inst->setAlignment(llvm::MaybeAlign(align).valueOrOne());
-            }
+            inst->setAlignment(lGetPointeeAlignment(ptrType->GetBaseType()));
 
             AddDebugPos(inst);
             llvm::Value *loadVal = inst;

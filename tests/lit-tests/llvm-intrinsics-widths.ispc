@@ -78,6 +78,26 @@ void blend_store_short(uniform float<4> v, uniform int8 *uniform p, uniform bool
     @llvm.ispc.blend_store(v, p, m);
 }
 
+// A uniform bool<N> mask or a uniform short vector keeps its type when N is
+// the width of the gang.
+// CHECK-LABEL: @masked_store_gang_mask___
+// CHECK: call void @llvm.masked.store.v[[WIDTH]]f32.p0(<[[WIDTH]] x float> %v, ptr {{.*}}%p, {{.*}}<[[WIDTH]] x i1> %m)
+unmasked void masked_store_gang_mask(uniform int8 *uniform p, float v, uniform bool<TARGET_WIDTH> m) {
+    @llvm.ispc.masked_store(v, p, m);
+}
+
+// CHECK-LABEL: @masked_load_gang_mask___
+// CHECK: call <[[WIDTH]] x float> @llvm.masked.load.v[[WIDTH]]f32.p0(ptr {{.*}}%p, {{.*}}<[[WIDTH]] x i1> %m, <[[WIDTH]] x float> %v)
+unmasked float masked_load_gang_mask(uniform int8 *uniform p, float v, uniform bool<TARGET_WIDTH> m) {
+    return @llvm.ispc.masked_load(p, m, v);
+}
+
+// CHECK-LABEL: @masked_load_gang_value___
+// CHECK: call <[[WIDTH]] x i16> @llvm.masked.load.v[[WIDTH]]i16.p0(ptr {{.*}}%p, {{.*}}<[[WIDTH]] x i1> {{.*}}, <[[WIDTH]] x i16> %v)
+uniform int16<TARGET_WIDTH> masked_load_gang_value(uniform int8 *uniform p, uniform int16<TARGET_WIDTH> v) {
+    return @llvm.ispc.masked_load(p, __mask, v);
+}
+
 // CHECK-LABEL: @packmask_short___
 // CHECK: zext i4 %{{.*}} to i64
 uniform int64 packmask_short(uniform bool<4> m) { return @llvm.ispc.packmask(m); }
