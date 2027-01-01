@@ -1053,14 +1053,17 @@ void Declarator::InitFromType(const Type *baseType, DeclSpecs *ds) {
                 }
             }
 
-            args.push_back(decl->type);
-            argNames.push_back(decl->name);
+            const Type *paramType = decl->type;
+            const std::string &paramName = decl->name;
+            args.push_back(paramType);
+            argNames.push_back(paramName);
             argPos.push_back(decl->pos);
 
             Expr *init = nullptr;
             // Try to find an initializer expression.
             while (decl != nullptr) {
                 if (decl->initExpr != nullptr) {
+                    int prevErrors = m->errorCount;
                     decl->initExpr = TypeCheckAndOptimize(decl->initExpr);
                     if (decl->initExpr != nullptr) {
                         init = llvm::dyn_cast<ConstExpr>(decl->initExpr);
@@ -1068,10 +1071,21 @@ void Declarator::InitFromType(const Type *baseType, DeclSpecs *ds) {
                             init = llvm::dyn_cast<NullPointerExpr>(decl->initExpr);
                         }
                         if (init == nullptr) {
+                            ExprList *exprList = llvm::dyn_cast<ExprList>(decl->initExpr);
+                            if (exprList != nullptr && paramType != nullptr && !paramType->IsDependent() &&
+                                paramType->IsCompleteType() &&
+                                (CastType<StructType>(paramType) != nullptr ||
+                                 CastType<VectorType>(paramType) != nullptr)) {
+                                if (exprList->GetStorageConstant(paramType).first != nullptr) {
+                                    init = exprList;
+                                }
+                            }
+                        }
+                        if (init == nullptr && m->errorCount == prevErrors) {
                             Error(decl->initExpr->pos,
                                   "Default value for parameter "
                                   "\"%s\" must be a compile-time constant.",
-                                  decl->name.c_str());
+                                  paramName.c_str());
                         }
                     }
                     break;
