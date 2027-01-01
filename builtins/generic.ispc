@@ -2522,7 +2522,7 @@ EXT varying int32 __atomic_and_int32_global(uniform int8 *uniform ptr, varying i
         elt = __insert(elt, i, red);
         red = red & ei;
     }
-    uniform int32 final = @llvm.ispc.atomicrmw.sub.seq_cst(ptr, red);
+    uniform int32 final = @llvm.ispc.atomicrmw.and.seq_cst(ptr, red);
     return elt & final;
 }
 EXT varying int64 __atomic_and_int64_global(uniform int8 *uniform ptr, varying int64 val, UIntMaskType mask) {
@@ -2534,7 +2534,7 @@ EXT varying int64 __atomic_and_int64_global(uniform int8 *uniform ptr, varying i
         elt = __insert(elt, i, red);
         red = red & ei;
     }
-    uniform int64 final = @llvm.ispc.atomicrmw.sub.seq_cst(ptr, red);
+    uniform int64 final = @llvm.ispc.atomicrmw.and.seq_cst(ptr, red);
     return elt & final;
 }
 EXT varying int32 __atomic_or_int32_global(uniform int8 *uniform ptr, varying int32 val, UIntMaskType mask) {
