@@ -1,5 +1,5 @@
 /*
-  Copyright (c) 2024-2025, Intel Corporation
+  Copyright (c) 2024-2026, Intel Corporation
 
   SPDX-License-Identifier: BSD-3-Clause
 */
@@ -37,4 +37,10 @@ llvm::StringRef getStdlibISPHRef() {
     llvm::StringRef ref(stdlib_isph_cpp_header, stdlib_isph_cpp_length);
 
     return ref;
+}
+
+extern const char constexpr_builtins_isph_cpp_header[];
+extern int constexpr_builtins_isph_cpp_length;
+llvm::StringRef getConstexprBuiltinsISPHRef() {
+    return llvm::StringRef(constexpr_builtins_isph_cpp_header, constexpr_builtins_isph_cpp_length);
 }

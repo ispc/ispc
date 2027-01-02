@@ -1,0 +1,94 @@
+// -*- mode: c++ -*-
+// Copyright (c) 2026, Intel Corporation
+// SPDX-License-Identifier: BSD-3-Clause
+
+#pragma once
+
+// The standard library uses these builtins for both runtime and constant evaluation.
+#define ISPC_CONSTEXPR_BUILTIN __attribute__((unmangled)) __attribute__((cdecl)) unmasked
+#define ISPC_CONSTEXPR_BUILTIN_READNONE ISPC_CONSTEXPR_BUILTIN inline __attribute__((memory("none")))
+
+// Bit conversions
+ISPC_CONSTEXPR_BUILTIN_READNONE uniform double __doublebits_uniform_int64(uniform int64);
+ISPC_CONSTEXPR_BUILTIN_READNONE varying double __doublebits_varying_int64(varying int64);
+ISPC_CONSTEXPR_BUILTIN_READNONE uniform float __floatbits_uniform_int32(uniform int32);
+ISPC_CONSTEXPR_BUILTIN_READNONE varying float __floatbits_varying_int32(varying int32);
+ISPC_CONSTEXPR_BUILTIN_READNONE uniform float16 __halfbits_uniform_int16(uniform int16);
+ISPC_CONSTEXPR_BUILTIN_READNONE varying float16 __halfbits_varying_int16(varying int16);
+ISPC_CONSTEXPR_BUILTIN_READNONE uniform int64 __intbits_uniform_double(uniform double);
+ISPC_CONSTEXPR_BUILTIN_READNONE uniform int32 __intbits_uniform_float(uniform float);
+ISPC_CONSTEXPR_BUILTIN_READNONE uniform int16 __intbits_uniform_half(uniform float16);
+ISPC_CONSTEXPR_BUILTIN_READNONE varying int64 __intbits_varying_double(varying double);
+ISPC_CONSTEXPR_BUILTIN_READNONE varying int32 __intbits_varying_float(varying float);
+ISPC_CONSTEXPR_BUILTIN_READNONE varying int16 __intbits_varying_half(varying float16);
+
+// Integer minimum and maximum
+ISPC_CONSTEXPR_BUILTIN_READNONE uniform int8 __max_uniform_int8(uniform int8, uniform int8);
+ISPC_CONSTEXPR_BUILTIN_READNONE uniform int16 __max_uniform_int16(uniform int16, uniform int16);
+ISPC_CONSTEXPR_BUILTIN_READNONE uniform int32 __max_uniform_int32(uniform int32, uniform int32);
+ISPC_CONSTEXPR_BUILTIN_READNONE uniform int64 __max_uniform_int64(uniform int64, uniform int64);
+ISPC_CONSTEXPR_BUILTIN_READNONE uniform uint8 __max_uniform_uint8(uniform uint8, uniform uint8);
+ISPC_CONSTEXPR_BUILTIN_READNONE uniform uint16 __max_uniform_uint16(uniform uint16, uniform uint16);
+ISPC_CONSTEXPR_BUILTIN_READNONE uniform uint32 __max_uniform_uint32(uniform uint32, uniform uint32);
+ISPC_CONSTEXPR_BUILTIN_READNONE uniform uint64 __max_uniform_uint64(uniform uint64, uniform uint64);
+ISPC_CONSTEXPR_BUILTIN_READNONE varying int8 __max_varying_int8(varying int8, varying int8);
+ISPC_CONSTEXPR_BUILTIN_READNONE varying int16 __max_varying_int16(varying int16, varying int16);
+ISPC_CONSTEXPR_BUILTIN_READNONE varying int32 __max_varying_int32(varying int32, varying int32);
+ISPC_CONSTEXPR_BUILTIN_READNONE varying int64 __max_varying_int64(varying int64, varying int64);
+ISPC_CONSTEXPR_BUILTIN_READNONE varying uint8 __max_varying_uint8(varying uint8, varying uint8);
+ISPC_CONSTEXPR_BUILTIN_READNONE varying uint16 __max_varying_uint16(varying uint16, varying uint16);
+ISPC_CONSTEXPR_BUILTIN_READNONE varying uint32 __max_varying_uint32(varying uint32, varying uint32);
+ISPC_CONSTEXPR_BUILTIN_READNONE varying uint64 __max_varying_uint64(varying uint64, varying uint64);
+ISPC_CONSTEXPR_BUILTIN_READNONE uniform int8 __min_uniform_int8(uniform int8, uniform int8);
+ISPC_CONSTEXPR_BUILTIN_READNONE uniform int16 __min_uniform_int16(uniform int16, uniform int16);
+ISPC_CONSTEXPR_BUILTIN_READNONE uniform int32 __min_uniform_int32(uniform int32, uniform int32);
+ISPC_CONSTEXPR_BUILTIN_READNONE uniform int64 __min_uniform_int64(uniform int64, uniform int64);
+ISPC_CONSTEXPR_BUILTIN_READNONE uniform uint8 __min_uniform_uint8(uniform uint8, uniform uint8);
+ISPC_CONSTEXPR_BUILTIN_READNONE uniform uint16 __min_uniform_uint16(uniform uint16, uniform uint16);
+ISPC_CONSTEXPR_BUILTIN_READNONE uniform uint32 __min_uniform_uint32(uniform uint32, uniform uint32);
+ISPC_CONSTEXPR_BUILTIN_READNONE uniform uint64 __min_uniform_uint64(uniform uint64, uniform uint64);
+ISPC_CONSTEXPR_BUILTIN_READNONE varying int8 __min_varying_int8(varying int8, varying int8);
+ISPC_CONSTEXPR_BUILTIN_READNONE varying int16 __min_varying_int16(varying int16, varying int16);
+ISPC_CONSTEXPR_BUILTIN_READNONE varying int32 __min_varying_int32(varying int32, varying int32);
+ISPC_CONSTEXPR_BUILTIN_READNONE varying int64 __min_varying_int64(varying int64, varying int64);
+ISPC_CONSTEXPR_BUILTIN_READNONE varying uint8 __min_varying_uint8(varying uint8, varying uint8);
+ISPC_CONSTEXPR_BUILTIN_READNONE varying uint16 __min_varying_uint16(varying uint16, varying uint16);
+ISPC_CONSTEXPR_BUILTIN_READNONE varying uint32 __min_varying_uint32(varying uint32, varying uint32);
+ISPC_CONSTEXPR_BUILTIN_READNONE varying uint64 __min_varying_uint64(varying uint64, varying uint64);
+
+// Saturating integer arithmetic
+ISPC_CONSTEXPR_BUILTIN uniform int16 __padds_ui16(uniform int16, uniform int16);
+ISPC_CONSTEXPR_BUILTIN uniform int32 __padds_ui32(uniform int32, uniform int32);
+ISPC_CONSTEXPR_BUILTIN uniform int64 __padds_ui64(uniform int64, uniform int64);
+ISPC_CONSTEXPR_BUILTIN uniform int8 __padds_ui8(uniform int8, uniform int8);
+ISPC_CONSTEXPR_BUILTIN varying int16 __padds_vi16(varying int16, varying int16);
+ISPC_CONSTEXPR_BUILTIN varying int32 __padds_vi32(varying int32, varying int32);
+ISPC_CONSTEXPR_BUILTIN varying int64 __padds_vi64(varying int64, varying int64);
+ISPC_CONSTEXPR_BUILTIN varying int8 __padds_vi8(varying int8, varying int8);
+ISPC_CONSTEXPR_BUILTIN uniform uint16 __paddus_ui16(uniform uint16, uniform uint16);
+ISPC_CONSTEXPR_BUILTIN uniform uint32 __paddus_ui32(uniform uint32, uniform uint32);
+ISPC_CONSTEXPR_BUILTIN uniform uint64 __paddus_ui64(uniform uint64, uniform uint64);
+ISPC_CONSTEXPR_BUILTIN uniform uint8 __paddus_ui8(uniform uint8, uniform uint8);
+ISPC_CONSTEXPR_BUILTIN varying uint16 __paddus_vi16(varying uint16, varying uint16);
+ISPC_CONSTEXPR_BUILTIN varying uint32 __paddus_vi32(varying uint32, varying uint32);
+ISPC_CONSTEXPR_BUILTIN varying uint64 __paddus_vi64(varying uint64, varying uint64);
+ISPC_CONSTEXPR_BUILTIN varying uint8 __paddus_vi8(varying uint8, varying uint8);
+ISPC_CONSTEXPR_BUILTIN uniform int16 __psubs_ui16(uniform int16, uniform int16);
+ISPC_CONSTEXPR_BUILTIN uniform int32 __psubs_ui32(uniform int32, uniform int32);
+ISPC_CONSTEXPR_BUILTIN uniform int64 __psubs_ui64(uniform int64, uniform int64);
+ISPC_CONSTEXPR_BUILTIN uniform int8 __psubs_ui8(uniform int8, uniform int8);
+ISPC_CONSTEXPR_BUILTIN varying int16 __psubs_vi16(varying int16, varying int16);
+ISPC_CONSTEXPR_BUILTIN varying int32 __psubs_vi32(varying int32, varying int32);
+ISPC_CONSTEXPR_BUILTIN varying int64 __psubs_vi64(varying int64, varying int64);
+ISPC_CONSTEXPR_BUILTIN varying int8 __psubs_vi8(varying int8, varying int8);
+ISPC_CONSTEXPR_BUILTIN uniform uint16 __psubus_ui16(uniform uint16, uniform uint16);
+ISPC_CONSTEXPR_BUILTIN uniform uint32 __psubus_ui32(uniform uint32, uniform uint32);
+ISPC_CONSTEXPR_BUILTIN uniform uint64 __psubus_ui64(uniform uint64, uniform uint64);
+ISPC_CONSTEXPR_BUILTIN uniform uint8 __psubus_ui8(uniform uint8, uniform uint8);
+ISPC_CONSTEXPR_BUILTIN varying uint16 __psubus_vi16(varying uint16, varying uint16);
+ISPC_CONSTEXPR_BUILTIN varying uint32 __psubus_vi32(varying uint32, varying uint32);
+ISPC_CONSTEXPR_BUILTIN varying uint64 __psubus_vi64(varying uint64, varying uint64);
+ISPC_CONSTEXPR_BUILTIN varying uint8 __psubus_vi8(varying uint8, varying uint8);
+
+#undef ISPC_CONSTEXPR_BUILTIN_READNONE
+#undef ISPC_CONSTEXPR_BUILTIN
