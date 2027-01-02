@@ -480,10 +480,9 @@ struct EnumIdentity {
         other enums with the same name; see EnumType::Mangle(). */
     int localIndex = 0;
 
-    /** The enumerators, which are set once all of them are parsed.  Variants
-        of the enum may be created before that, e.g. by "sizeof(uniform E)"
-        in an enumerator value, so they are kept here rather than in each
-        variant. */
+    /** The enumerators, added as they are parsed. All variants share this
+        list so they can use the first enumerator for mangling while the enum
+        definition is still being parsed. */
     std::vector<Symbol *> enumerators;
 };
 
@@ -510,9 +509,11 @@ class EnumType : public Type {
     /** Returns the identity of the enum, shared by all of its variants. */
     std::shared_ptr<const EnumIdentity> GetIdentity() const { return identity; }
 
-    /** Provides the enumerators defined in the enum definition. */
-    void SetEnumerators(const std::vector<Symbol *> &enumerators);
-    /** Returns the total number of enuemrators in this enum type. */
+    /** Records an enumerator on the shared enum identity. */
+    void AddEnumerator(Symbol *enumerator);
+    /** Resets the shared enumerator list when parsing abandons the definition. */
+    void ClearEnumerators();
+    /** Returns the total number of enumerators in this enum type. */
     int GetEnumeratorCount() const;
     /** Returns the symbol for the given enumerator number. */
     const Symbol *GetEnumerator(int i) const;

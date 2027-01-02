@@ -148,6 +148,16 @@ bool SymbolTable::AddEnumerator(Symbol *symbol) {
     return true;
 }
 
+void SymbolTable::RemoveEnumerator(const Symbol *symbol) {
+    for (auto *scope : variables) {
+        auto iter = scope->find(symbol->name);
+        if (iter != scope->end() && iter->second == symbol) {
+            scope->erase(iter);
+            return;
+        }
+    }
+}
+
 Symbol *SymbolTable::LookupVariable(const char *name) {
     // Note that we iterate through the variables vectors backwards, since
     // we want to search from the innermost scope to the outermost, so that

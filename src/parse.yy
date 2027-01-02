@@ -60,6 +60,7 @@ We can safely suppress these conflicts since both paths produce identical ASTs *
         }                                                              \
     while (0)
 
+struct EnumDefinitionState;
 struct ForeachDimension;
 
 struct PragmaAttributes {
@@ -159,10 +160,26 @@ static bool lIsTemplateParameterName(const char *name);
 enum class TemplateType { Template, Instantiation, Specialization };
 static void lCheckTemplateDeclSpecs(DeclSpecs *ds, SourcePos pos, TemplateType type, const char* name);
 
+struct EnumDefinitionState {
+    explicit EnumDefinitionState(EnumType *enumType)
+        : type(enumType), enumeratorType(enumType->GetAsConstType()->GetAsUniformType()) {}
+
+    const EnumType *GetDefinedType() const { return type->GetEnumeratorCount() > 0 ? type : nullptr; }
+
+    void Discard() {
+        for (const Symbol *symbol : registeredEnumerators)
+            m->symbolTable->RemoveEnumerator(symbol);
+        type->ClearEnumerators();
+    }
+
+    EnumType *type;
+    const Type *enumeratorType;
+    std::vector<Symbol *> registeredEnumerators;
+    uint32_t nextValue = 0;
+};
+
 static EnumType *lDeclareEnumType(const char *name, SourcePos pos);
-static const EnumType *lDefineEnumType(EnumType *enumType, std::vector<Symbol *> *enums);
-static void lFinalizeEnumeratorSymbols(std::vector<Symbol *> &enums,
-                                       const EnumType *enumType);
+static void lAddEnumerator(EnumDefinitionState &definition, Symbol *symbol);
 
 static const char *lBuiltinTokens[] = {
     "assert", "alloca", "bool", "break", "case", "cdo",
@@ -222,7 +239,7 @@ struct ForeachDimension {
     const EnumType *enumType;
     EnumType *enumDefinition;
     Symbol *symbol;
-    std::vector<Symbol *> *symbolList;
+    EnumDefinitionState *enumDefinitionState;
     ForeachDimension *foreachDimension;
     std::vector<ForeachDimension *> *foreachDimensionList;
     std::pair<std::string, SourcePos> *declspecPair;
@@ -300,7 +317,7 @@ struct ForeachDimension {
 %type <structDeclaration> struct_declaration
 %type <structDeclarationList> struct_declaration_list
 
-%type <symbolList> enumerator_list
+%type <enumDefinitionState> enumerator_list
 %type <symbol> enumerator foreach_identifier foreach_active_identifier template_int_parameter template_typename_parameter
 %type <enumType> enum_specifier
 %type <enumDefinition> enum_definition_head
@@ -353,6 +370,7 @@ struct ForeachDimension {
 %destructor { delete $$; } <attributeList>
 %destructor { delete $$; } <attr>
 %destructor { delete $$; } <attrArg>
+%destructor { $$->Discard(); delete $$; } <enumDefinitionState>
 // TODO! destructos for all semantic types that return pointer to heap-allocated memory
 // e.g., tests/lit-tests/2599.ispc
 
@@ -396,11 +414,11 @@ struct ForeachDimension {
 } <structDeclarationList>
 %printer {
   fprintf(yyo, "<");
-  for(auto &i : *$$) {
-    fprintf(yyo, "%s,", SAFE_ACCESS(i, name.c_str()));
+  for (int i = 0; i < $$->type->GetEnumeratorCount(); ++i) {
+    fprintf(yyo, "%s,", $$->type->GetEnumerator(i)->name.c_str());
   }
   fprintf(yyo, ">");
-} <symbolList>
+} <enumDefinitionState>
 %printer { fprintf(yyo, "%s", SAFE_ACCESS($$, name.c_str())); } <symbol>
 %printer { fprintf(yyo, "%s", SAFE_ACCESS($$, GetString().c_str())); } <enumType>
 %printer { fprintf(yyo, "%s", SAFE_ACCESS($$, GetString().c_str())); } <type>
@@ -1894,17 +1912,15 @@ enum_definition_head
     ;
 
 enum_specifier
-    : enum_definition_head enumerator_list '}'
+    : enumerator_list '}'
       {
-          $$ = lDefineEnumType($1, $2);
-          // enumerator_list returns aux vector that is not needed anymore.
-          delete $2;
+          $$ = $1->GetDefinedType();
+          delete $1;
       }
-    | enum_definition_head enumerator_list ',' '}'
+    | enumerator_list ',' '}'
       {
-          $$ = lDefineEnumType($1, $2);
-          // enumerator_list returns aux vector that is not needed anymore.
-          delete $2;
+          $$ = $1->GetDefinedType();
+          delete $1;
       }
     | TOKEN_ENUM enum_tag_name
       {
@@ -1931,26 +1947,15 @@ enum_specifier
     ;
 
 enumerator_list
-    : enumerator
+    : enum_definition_head enumerator
       {
-          if ($1 == nullptr)
-              $$ = nullptr;
-          else {
-              std::vector<Symbol *> *el = new std::vector<Symbol *>;
-              el->push_back($1);
-              $$ = el;
-          }
+          $$ = new EnumDefinitionState($1);
+          lAddEnumerator(*$$, $2);
       }
     | enumerator_list ',' enumerator
       {
-          std::vector<Symbol *> *symList = $1;
-          if (symList == nullptr) {
-              AssertPos(@1, m->errorCount > 0);
-              symList = new std::vector<Symbol *>;
-          }
-          if ($3 != nullptr)
-              symList->push_back($3);
-          $$ = symList;
+          $$ = $1;
+          lAddEnumerator(*$$, $3);
       }
     ;
 
@@ -1963,24 +1968,17 @@ enumerator
       }
     | enum_identifier '=' constant_expression
       {
+          $$ = nullptr;
           std::variant<std::monostate, int, Symbol*> value;
           if ($1 != nullptr && $3 != nullptr &&
               lGetConstantIntOrSymbol($3, &value, @3, "Enumerator value")) {
-              Symbol *sym = new Symbol($1, @1, Symbol::SymbolKind::Enumerator);
-
-              // Check if value holds an int
-              if (std::holds_alternative<int>(value)) {
-                  int intValue = std::get<int>(value);
-                  sym->constValue = new ConstExpr(AtomicType::UniformUInt32->GetAsConstType(),
-                                                  (uint32_t)intValue, @3);
+              if (const int *intValue = std::get_if<int>(&value)) {
+                  $$ = new Symbol($1, @1, Symbol::SymbolKind::Enumerator);
+                  $$->constValue = new ConstExpr(AtomicType::UniformUInt32->GetAsConstType(),
+                                                 static_cast<uint32_t>(*intValue), @3);
               } else {
                   Error(@3, "Enumerator value must be a compile-time constant.");
-                  $$ = nullptr;
               }
-              $$ = sym;
-          }
-          else {
-              $$ = nullptr;
           }
 
           // allocated by strdup in enum_identifier
@@ -3955,18 +3953,6 @@ lDeclareEnumType(const char *name, SourcePos pos) {
     return enumType;
 }
 
-static const EnumType *
-lDefineEnumType(EnumType *enumType, std::vector<Symbol *> *enums) {
-    if (enums == nullptr)
-        return nullptr;
-
-    enumType->SetEnumerators(*enums);
-    lFinalizeEnumeratorSymbols(*enums, enumType);
-    for (unsigned int i = 0; i < enums->size(); ++i)
-        m->symbolTable->AddEnumerator((*enums)[i]);
-    return enumType;
-}
-
 /* Returns true if the given type depends on a template parameter, through
    its element types or its element counts. */
 static bool lIsDependentType(const Type *type, std::unordered_set<const StructIdentity *> &visited) {
@@ -4120,51 +4106,23 @@ static const Type *lDeclareStructInCurrentScope(const char *name, SourcePos pos,
     return ust;
 }
 
-/** Given an array of enumerator symbols, make sure each of them has a
-    ConstExpr * in their Symbol::constValue member that stores their
-    unsigned integer value.  Symbols that had values explicitly provided
-    in the source file will already have ConstExpr * set; we just need
-    to set the values for the others here.
-*/
 static void
-lFinalizeEnumeratorSymbols(std::vector<Symbol *> &enums,
-                           const EnumType *enumType) {
-    const Type *constUniformType = enumType->GetAsConstType()->GetAsUniformType();
+lAddEnumerator(EnumDefinitionState &definition, Symbol *symbol) {
+    if (symbol == nullptr)
+        return;
 
-    /* nextVal tracks the value for the next enumerant.  It starts from
-       zero and goes up with each successive enumerant.  If any of them
-       has a value specified, then nextVal is ignored for that one and is
-       set to one plus that one's value for the default value for the next
-       one. */
-    uint32_t nextVal = 0;
-
-    for (unsigned int i = 0; i < enums.size(); ++i) {
-        enums[i]->type = constUniformType;
-        if (enums[i]->constValue != nullptr) {
-            /* Already has a value, so first update nextVal with it. */
-            int count = enums[i]->constValue->GetValues(&nextVal);
-            AssertPos(enums[i]->pos, count == 1);
-            ++nextVal;
-
-            /* When the source file as being parsed, the ConstExpr for any
-               enumerant with a specified value was set to have unsigned
-               int32 type, since we haven't created the parent EnumType
-               by then.  Therefore, add a little type cast from uint32 to
-               the actual enum type here and optimize it, which will have
-               us end up with a ConstExpr with the desired EnumType... */
-            Expr *castExpr = new TypeCastExpr(constUniformType, enums[i]->constValue,
-                                              enums[i]->pos);
-            castExpr = TypeCheckAndOptimize(castExpr);
-            if (castExpr == nullptr) {
-                AssertPos(enums[i]->pos, m->errorCount > 0);
-                continue;
-            }
-            enums[i]->constValue = llvm::dyn_cast<ConstExpr>(castExpr);
-            AssertPos(enums[i]->pos, enums[i]->constValue != nullptr);
-        }
-        else {
-            enums[i]->constValue = new ConstExpr(constUniformType, nextVal++,
-                                                 enums[i]->pos);
-        }
+    uint32_t value = definition.nextValue;
+    if (symbol->constValue != nullptr) {
+        int count = symbol->constValue->GetValues(&value);
+        AssertPos(symbol->pos, count == 1);
     }
+
+    symbol->type = definition.enumeratorType;
+    symbol->constValue = new ConstExpr(definition.enumeratorType, value, symbol->pos);
+    definition.nextValue = value + 1;
+
+    // A global anonymous enum's mangling uses its first enumerator.
+    definition.type->AddEnumerator(symbol);
+    if (m->symbolTable->AddEnumerator(symbol))
+        definition.registeredEnumerators.push_back(symbol);
 }
